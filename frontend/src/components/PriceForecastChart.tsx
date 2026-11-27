@@ -50,7 +50,35 @@ type Props = {
 }
 
 export const BAND_LEGEND = `예측 범위(${COVERAGE_PHRASE}) · 점선은 예상 중간값`
-export const NO_DIRECTION_NOTE = '예측 띠는 변동 폭만 참고하세요. 오를지 내릴지는 우위 없음입니다.'
+export const NO_DIRECTION_NOTE =
+  '예측 띠는 변동 폭만 참고하세요. 위로 갈지 아래로 갈지는 단순한 통계 기준보다 잘 맞힌다고 확인되지 않았어요.'
+
+/** Share of the x range within which the 52-week-high dot counts as "beside" today's line. */
+const NEAR_TODAY = 0.2
+
+/**
+ * "오늘" above the plot, centred on today's line, in the chart's top margin. Nothing else is
+ * drawn there, so it cannot land on a mark or on another label, whichever side of the line they
+ * are on, and at the right edge half of it fits in the right margin.
+ */
+const TODAY_LABEL = { value: '오늘', position: 'top', fill: 'var(--muted)', fontSize: 11 } as const
+
+/**
+ * Where the "52주 최고" label goes. Above its dot by default. "오늘" is written above the plot,
+ * centred on today's line (`TODAY_LABEL`), and a high set in the last few bars sits right under
+ * the plot's top edge beside that line: a label above the dot would touch "오늘" on a phone (the
+ * plot is about 240px wide at 390px). There the high is labelled to the left of its dot, at the
+ * dot's own height, which is clear of the top margin where "오늘" is.
+ *
+ * ISSUE-065: an earlier fix moved only this label and assumed "오늘" was drawn to the right of
+ * its line. It was not (`insideTopRight` on a zero-width line puts the text on the left), so the
+ * two still met. The test now lays the chart out and compares the drawn boxes.
+ */
+// oxlint-disable-next-line react/only-export-components -- pure placement rule, exported for its test
+export function highLabelPosition(highT: number, todayT: number, first: number, last: number): 'top' | 'left' {
+  const span = last - first
+  return span > 0 && Math.abs(todayT - highT) <= span * NEAR_TODAY ? 'left' : 'top'
+}
 
 export function PriceForecastChart({ bars, prevClose, ma, horizons = [], avgCost, extremes, format, compact }: Props) {
   const rows = buildRows(bars, ma, horizons, prevClose)
@@ -175,7 +203,7 @@ export function PriceForecastChart({ bars, prevClose, ma, horizons = [], avgCost
               stroke="var(--axis)"
               strokeDasharray="3 3"
               ifOverflow="extendDomain"
-              label={{ value: '오늘', position: 'insideTopRight', fill: 'var(--muted)', fontSize: 11 }}
+              label={TODAY_LABEL}
             />
             {showAvg && (
               <ReferenceLine
@@ -193,7 +221,12 @@ export function PriceForecastChart({ bars, prevClose, ma, horizons = [], avgCost
                 fill="var(--surface)"
                 stroke="var(--ink-2)"
                 strokeWidth={2}
-                label={{ value: '52주 최고', position: 'top', fill: 'var(--ink-2)', fontSize: 11 }}
+                label={{
+                  value: '52주 최고',
+                  position: highLabelPosition(dayStart(extremes.highDate), todayT, first, lastT),
+                  fill: 'var(--ink-2)',
+                  fontSize: 11,
+                }}
               />
             )}
             {showLow && (

@@ -1,8 +1,25 @@
 import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, beforeAll, describe, expect, it } from 'vitest'
+import type { ReactElement } from 'react'
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { daysAgo } from '../lib/format'
 import { buildRows } from '../lib/priceChart'
-import { NO_DIRECTION_NOTE, PriceForecastChart, PriceTooltipContent } from './PriceForecastChart'
+import { highLabelPosition, NO_DIRECTION_NOTE, PriceForecastChart, PriceTooltipContent } from './PriceForecastChart'
+
+// jsdom has no layout, so the real ResponsiveContainer measures 0 x 0 and the chart draws nothing.
+// Handing the chart the box it gets on a 390px phone (318px inside the card) makes recharts lay
+// its marks and labels out for real, and the tests below read where each label was put.
+const CHART_WIDTH = 318
+const CHART_HEIGHT = 320
+vi.mock('recharts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('recharts')>()
+  const { cloneElement } = await import('react')
+  return {
+    ...actual,
+    ResponsiveContainer: ({ children }: { children: ReactElement<{ width?: number; height?: number }> }) =>
+      cloneElement(children, { width: CHART_WIDTH, height: CHART_HEIGHT }),
+  }
+})
 
 const bar = (
   date: string,
@@ -105,6 +122,135 @@ describe('PriceForecastChart', () => {
     expect(legend).toHaveTextContent('거래량')
     expect(legend).not.toHaveTextContent('예측 범위')
     expect(screen.queryByText(NO_DIRECTION_NOTE)).toBeNull()
+  })
+})
+
+describe('labels drawn in the plot (laid out at a phone width)', () => {
+  afterEach(cleanup)
+
+  beforeAll(() => {
+    if (!('ResizeObserver' in globalThis)) {
+      class RO {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+      Object.assign(globalThis, { ResizeObserver: RO })
+    }
+  })
+
+  type Box = { left: number; right: number; top: number; bottom: number }
+  /** Rough advance widths: a Hangul syllable is about one em, a digit about 0.6, a space 0.3. */
+  const textWidth = (text: string, size: number) =>
+    Array.from(text).reduce((w, ch) => w + (/[가-힣]/.test(ch) ? 1 : ch === ' ' ? 0.3 : 0.6), 0) * size
+  /** The box a drawn label covers, from the attributes recharts gave its <text>. */
+  function drawn(container: HTMLElement, text: string): Box {
+    const el = Array.from(container.querySelectorAll('svg text')).find((t) => t.textContent === text)
+    if (!el) throw new Error(`label not drawn: ${text}`)
+    const size = Number(el.getAttribute('font-size'))
+    const x = Number(el.getAttribute('x'))
+    const y = Number(el.getAttribute('y'))
+    expect([size, x, y].every(Number.isFinite), `${text}: x/y/size are numbers`).toBe(true)
+    const width = textWidth(text, size)
+    const anchor = el.getAttribute('text-anchor')
+    const left = anchor === 'middle' ? x - width / 2 : anchor === 'end' ? x - width : x
+    // The first <tspan> shifts the baseline by `dy` (in em) for the vertical anchor.
+    const baseline = y + parseFloat(el.querySelector('tspan')?.getAttribute('dy') ?? '0') * size
+    return { left, right: left + width, top: baseline - size * 0.85, bottom: baseline + size * 0.25 }
+  }
+  const overlap = (a: Box, b: Box) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom
+
+  // Sixty daily bars ending today, rising: the last bar is the 52-week high. This is the case a
+  // phone showed with the two labels on top of each other.
+  const rising = Array.from({ length: 60 }, (_, i) => bar(daysAgo(59 - i), 100 + i))
+  const fmt = (v: number) => `$${v}`
+  const compact = (v: number) => `${Math.round(v)}`
+  const renderChart = (highIndex: number, horizons?: Parameters<typeof PriceForecastChart>[0]['horizons']) =>
+    render(
+      <PriceForecastChart
+        bars={rising}
+        ma={[]}
+        horizons={horizons}
+        extremes={{ high: rising[highIndex].close, highDate: rising[highIndex].date, low: 60, lowDate: daysAgo(300) }}
+        format={fmt}
+        compact={compact}
+      />,
+    )
+
+  it('writes "오늘" above the plot, in the top margin, where no mark or label is drawn', () => {
+    const { container } = renderChart(59)
+    const today = drawn(container, '오늘')
+    // The chart's top margin is 20px: the label ends above the plot area and starts inside the chart.
+    expect(today.bottom).toBeLessThanOrEqual(20)
+    expect(today.top).toBeGreaterThanOrEqual(0)
+    // Centred on today's line, and not cut off at the right edge when today is the last bar.
+    expect(today.right).toBeLessThanOrEqual(CHART_WIDTH)
+    expect(today.left).toBeGreaterThan(CHART_WIDTH / 2)
+  })
+
+  it.each([
+    ['today itself', 59],
+    ['yesterday', 58],
+    ['three bars ago', 56],
+    ['a week ago', 52],
+  ])('keeps "52주 최고" and "오늘" apart when the high was set %s', (_, highIndex) => {
+    const { container } = renderChart(highIndex)
+    const today = drawn(container, '오늘')
+    const high = drawn(container, '52주 최고')
+    expect(overlap(today, high), JSON.stringify({ today, high })).toBe(false)
+    // Not merely apart by a hair: a few pixels of air between them.
+    const pad = 3
+    expect(overlap({ ...today, top: today.top - pad, bottom: today.bottom + pad }, high)).toBe(false)
+    // The high's label stays inside the chart.
+    expect(high.left).toBeGreaterThanOrEqual(0)
+    expect(high.right).toBeLessThanOrEqual(CHART_WIDTH)
+  })
+
+  it('keeps them apart with a forecast after today too (a held symbol)', () => {
+    const horizons = [{ target_date: daysAgo(-30), base_price: rising[59].close, p10: 150, p50: 160, p90: 172 }]
+    const { container } = renderChart(59, horizons)
+    const today = drawn(container, '오늘')
+    const high = drawn(container, '52주 최고')
+    expect(overlap(today, high), JSON.stringify({ today, high })).toBe(false)
+    // With a month of forecast to its right, today's line is no longer at the edge.
+    expect(today.right).toBeLessThan(CHART_WIDTH - 20)
+  })
+
+  it('labels a high from long ago above its dot, far from today', () => {
+    const { container } = renderChart(10)
+    const today = drawn(container, '오늘')
+    const high = drawn(container, '52주 최고')
+    expect(overlap(today, high)).toBe(false)
+    expect(high.right).toBeLessThan(today.left)
+  })
+})
+
+describe('highLabelPosition', () => {
+  const DAY = 86_400_000
+  // A three-month window (90 days of bars) followed by a one-month forecast: today is day 90 of 120.
+  const first = 0
+  const today = 90 * DAY
+  const last = 120 * DAY
+
+  it('labels a 52-week high above its dot when it is well before today', () => {
+    expect(highLabelPosition(30 * DAY, today, first, last)).toBe('top')
+    expect(highLabelPosition(60 * DAY, today, first, last)).toBe('top')
+  })
+
+  it("moves the label to the dot's left when the high sits beside today's line, where 오늘 is drawn", () => {
+    // Set today, or within the last few bars: "52주 최고" above the dot would land on "오늘".
+    expect(highLabelPosition(today, today, first, last)).toBe('left')
+    expect(highLabelPosition(87 * DAY, today, first, last)).toBe('left')
+    // The boundary is a fifth of the window (24 of 120 days here).
+    expect(highLabelPosition(67 * DAY, today, first, last)).toBe('left')
+    expect(highLabelPosition(65 * DAY, today, first, last)).toBe('top')
+  })
+
+  it('scales with the window rather than a number of days, and survives an empty window', () => {
+    // One month of bars, no forecast: 6 of 30 days.
+    expect(highLabelPosition(25 * DAY, 30 * DAY, 0, 30 * DAY)).toBe('left')
+    expect(highLabelPosition(20 * DAY, 30 * DAY, 0, 30 * DAY)).toBe('top')
+    expect(highLabelPosition(5, 5, 5, 5)).toBe('top')
   })
 })
 

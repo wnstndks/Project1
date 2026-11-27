@@ -48,9 +48,10 @@ NoteCode = Literal[
 SOURCE_KO = "Yahoo Finance"
 # `AM_MARKET_PROVIDER=fake`: the numbers are synthetic and the screen has to say so.
 SOURCE_FAKE_KO = "합성 데이터(오프라인 데모용)"
+# "투자 조언이 아닙니다" is not here: the app frame's footer says it once under every page, and a
+# second copy on the same screen only adds noise.
 DISCLAIMER_KO = (
-    "공개된 재무 숫자이며 투자 조언이 아닙니다. "
-    "이 숫자만으로 매수·매도를 판단할 수 없습니다. 업종마다 기준이 다릅니다."
+    "공개된 재무 숫자예요. 이 숫자만으로 매수·매도를 판단할 수 없어요. 업종마다 기준이 달라요."
 )
 
 
@@ -110,3 +111,25 @@ class HeldFundamentalsOut(BaseModel):
     as_of: date | None
     source_ko: str
     disclaimer_ko: str
+
+
+class AssetKindOut(BaseModel):
+    """What a holding is (plan L, part B): the badge and one plain line from the static ETF
+    and sector catalog (`data.etf_catalog`). `one_line_ko` is None when nothing checked can be
+    said (an ETF outside the catalog, a stock whose sector is unknown or failed to load).
+    `caution_ko` is the daily-reset caution of a leveraged or inverse ETF and must be shown
+    next to it."""
+
+    symbol: str
+    kind: Literal["stock", "etf", "coin"]
+    label_ko: str
+    one_line_ko: str | None
+    caution_ko: str | None
+    name_ko: str | None
+    # `name_ko` without the issuer ("미국 배당주 ETF"), for phone-width rows.
+    short_ko: str | None
+    sector_ko: str | None
+
+
+class AssetKindsOut(BaseModel):
+    items: list[AssetKindOut]

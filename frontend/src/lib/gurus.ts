@@ -32,8 +32,15 @@ export const shortName = (g: Pick<Guru, 'id' | 'name_ko'>) => SHORT_NAME[g.id] ?
 export const sourceLabel = (source: Guru['source']) =>
   source === 'ark' ? 'ARK 일일 공개' : 'SEC 13F 분기 보고'
 
-/** The backend's marker for 13F investors it cannot fetch without a SEC User-Agent. */
-export const needsSecUserAgent = (g: Pick<Guru, 'error'>) => g.error?.includes('AM_SEC_USER_AGENT') === true
+/**
+ * The backend's marker for 13F investors it cannot fetch without a SEC User-Agent (its error names
+ * the setting). Only matched here, never shown: the screen says `SEC_SETUP_KO` instead (ISSUE-077).
+ */
+export const needsSecUserAgent = (g: Pick<Guru, 'error'>) => g.error?.includes('SEC_USER_AGENT') === true
+
+/** What the screen says instead of the setting's name when the 13F investors cannot be fetched. */
+export const SEC_SETUP_KO =
+  '유명 투자자 공시(SEC 13F)를 받으려면 이 PC에서 설정이 하나 필요해요. 설정하면 버핏 등 13F 투자자도 비교할 수 있어요.'
 
 /** Investors whose snapshot is usable: loaded without an error (stale data still counts). */
 export const isLoaded = (g: Pick<Guru, 'synced_at' | 'error' | 'holdings_count'>) =>

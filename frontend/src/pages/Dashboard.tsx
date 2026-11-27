@@ -1,289 +1,218 @@
-import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
-import type { HistoryPoint, Holding, Summary } from '../api/client'
-import { useCorporateActions, useHoldings, usePortfolioHistory, useSparklines, useSummary } from '../api/hooks'
-import { AllocationBar } from '../components/AllocationBar'
-import { CoachCard } from '../components/CoachCard'
-import { CompareCard } from '../components/CompareCard'
-import { FundamentalsSummary } from '../components/FundamentalsSummary'
-import { HoldingsList } from '../components/HoldingsList'
-import { KimchiPremium } from '../components/KimchiPremium'
-import { LearnCard } from '../components/LearnCard'
-import { PortfolioForecastCard } from '../components/PortfolioForecastCard'
-import { RulesBanner } from '../components/RulesBanner'
-import { Card, Disclosure, ErrorBox, InfoRow, Muted, PnL, SegmentedControl, Skeleton } from '../components/ui'
-import { HistoryEmpty, ValueHistoryChart } from '../components/ValueHistoryChart'
+import type { Summary } from '../api/client'
+import { useBenchmark, useHeldForecasts, useHoldings, useSparklines, useSummary } from '../api/hooks'
+import { AttentionList } from '../components/AttentionList'
+import { HoldingsCard } from '../components/HoldingsList'
+import { ImportIcon, PlusIcon } from '../components/homeIcons'
+import { Term } from '../components/Term'
+import { Card, CARD_PAD, ErrorBox, Muted, PnL, Skeleton } from '../components/ui'
+import { sameMoneyIn } from '../lib/benchmarks'
 import { useMoney } from '../lib/currency'
 import { formatKrwShort } from '../lib/format'
-import { MIN_HISTORY_DAYS, historySpanDays, shortestCoveringRange } from '../lib/history'
-import { isSuspiciousCost } from '../lib/holdings'
-import { changeLabel, latestAsOf } from '../lib/quoteTime'
-import { RANGE_OPTIONS, rangeStart, type RangeKey } from '../lib/ranges'
+import { HERO_TEXT, HOLDINGS_TEXT, PORTFOLIO_PATH, START_LINKS, START_TEXT } from '../lib/home'
+import { sameMoneyParts } from '../lib/welcome'
+
+const SPY = ['SPY']
 
 /** Won totals from one 억 up get a short reading beside the full number. */
 const SHORT_FROM_KRW = 1e8
 
+const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+/** The one primary action of a card: ink, not the accent, so blue keeps meaning "link". */
+const PRIMARY_BUTTON = `flex h-11 items-center justify-center gap-1.5 rounded-xl bg-ink px-5 text-[15px] font-semibold text-surface hover:opacity-90 ${FOCUS}`
+
 /**
- * Home: total value and today's move, holdings with 30-day sparklines, the one-month portfolio
- * forecast, then the value history. Side cards (asset mix, kimchi premium) appear only when they say
- * something: two asset classes, or a coin position.
+ * Home, kept short (phone first): the total with the P&L so far and the S&P500 line, at most
+ * three things that want a look now, and the holdings. Everything else (the latest move, the
+ * money put in, P&L breakdown, value history, forecast, asset mix, company figures, investor
+ * comparison) is one tap away on `/portfolio`.
  */
 export function Dashboard() {
   const summary = useSummary()
   const holdings = useHoldings()
   const sparklines = useSparklines()
-  const actions = useCorporateActions()
 
   if (summary.error) return <ErrorBox error={summary.error} />
   if (!summary.data) return <DashboardSkeleton />
   const s = summary.data
 
-  if (s.holdings_count === 0 && s.realized_pnl === 0) {
-    return (
-      <Card>
-        <Muted>
-          아직 거래 내역이 없습니다.{' '}
-          <Link to="/transactions" className="text-accent underline">
-            첫 거래를 입력
-          </Link>
-          해 보세요.
-        </Muted>
-      </Card>
-    )
-  }
-
-  const pendingActions = actions.data?.filter((a) => a.status === 'detected').length ?? 0
-  const suspicious = holdings.data?.filter((h) => isSuspiciousCost(h.avg_cost, h.price)).length ?? 0
-  const classes = s.allocation.filter((a) => a.market_value > 0)
-  const showAllocation = classes.length >= 2
-  const showKimchi = classes.some((a) => a.asset_type === 'crypto')
-  const sideCards = Number(showAllocation) + Number(showKimchi)
+  if (s.holdings_count === 0 && s.realized_pnl === 0) return <StartCard />
 
   return (
-    <div className="space-y-6">
-      <SummaryHeader s={s} holdings={holdings.data} />
+    <div className="space-y-4">
+      {s.holdings_count > 0 && <ForecastRecord />}
 
-      {pendingActions > 0 && (
-        <Banner
-          to="/transactions"
-          title={`확인이 필요한 배당·액면분할 ${pendingActions}건`}
-          body="반영하기 전까지 보유 수량이나 손익이 실제와 다를 수 있습니다 →"
-        />
-      )}
-      {suspicious > 0 && (
-        <Banner
-          to="/transactions?check=1"
-          title={`평균단가 확인 필요 ${suspicious}종목`}
-          body="스크린샷에서 단가를 잘못 읽었을 수 있어요. 거래 페이지에서 고쳐 주세요 →"
-        />
-      )}
-      <RulesBanner />
-      <CoachCard />
-      <LearnCard />
+      <SummaryHeader s={s} />
 
-      <Card title="보유 종목">
-        {holdings.error ? (
+      {/* Draws nothing, heading included, when no row has anything to say. */}
+      <AttentionList />
+
+      {/* One title for every state of the card (lib/home.ts), so the wording test covers them all. */}
+      {holdings.error ? (
+        <Card title={HOLDINGS_TEXT.title}>
           <ErrorBox error={holdings.error} />
-        ) : !holdings.data ? (
-          <HoldingsSkeleton />
-        ) : holdings.data.length ? (
-          <HoldingsList holdings={holdings.data} sparklines={sparklines.data} />
-        ) : (
-          <Muted>보유 중인 종목이 없습니다.</Muted>
-        )}
-      </Card>
-
-      {/* Folded; renders nothing while loading, on an error or when no stock is held. */}
-      <FundamentalsSummary />
-
-      <Card title="앞으로의 예상 자산">
-        <PortfolioForecastCard usdKrw={s.usd_krw} />
-      </Card>
-
-      <HistorySection />
-
-      <CompareCard />
-
-      {sideCards > 0 && (
-        <div className={`grid gap-6 ${sideCards === 2 ? 'lg:grid-cols-2' : ''}`}>
-          {showAllocation && (
-            <Card title="자산군 비중">
-              <AllocationBar allocation={s.allocation} />
-            </Card>
-          )}
-          {showKimchi && (
-            <Card title="김치 프리미엄">
-              <KimchiPremium />
-            </Card>
-          )}
-        </div>
+        </Card>
+      ) : holdings.data?.length ? (
+        <HoldingsCard holdings={holdings.data} sparklines={sparklines.data} />
+      ) : (
+        <Card title={HOLDINGS_TEXT.title}>
+          {holdings.data ? <Muted>{HOLDINGS_TEXT.empty}</Muted> : <HoldingsSkeleton />}
+        </Card>
       )}
     </div>
   )
 }
 
 /**
- * Hero number (the page title), the latest session's move and the total return as sentences;
- * the breakdown folds under "손익 구성 자세히". `holdings` only dates the quotes: during the
- * Korean day the US close is yesterday's, so the move is labelled by that date, not "오늘".
+ * Draws nothing. Home no longer shows a forecast, but asking for the held symbols' forecasts is
+ * what makes the server write them to the forecast record that the forward test ("실전 검증")
+ * is scored from; someone who only ever opens home would otherwise stop feeding it. The same
+ * request warms the cache the asset pages read. Its result, loading state and errors are
+ * deliberately not used: nothing on home depends on it. Mounted only when something is held, so
+ * the first-run page asks for nothing.
  */
-function SummaryHeader({ s, holdings }: { s: Summary; holdings?: Holding[] }) {
+function ForecastRecord() {
+  useHeldForecasts()
+  return null
+}
+
+/**
+ * Hero card (plan L §3): the total (the page's h1), one line with the P&L so far, one line with
+ * the same money in the S&P500, and the two things to do next. Everything else (the latest move,
+ * the money put in, the breakdown) is behind "자세히" on `/portfolio`.
+ */
+function SummaryHeader({ s }: { s: Summary }) {
   const { currency, pick, format, formatOther } = useMoney()
   const unrealizedPct = pick(s.unrealized_pct, s.unrealized_pct_krw)
   // Realized gains and dividends are in the total amount but not in the (unrealized) return rate.
   const hasOtherPnl = s.realized_pnl !== 0 || s.dividends !== 0
-  const moveLabel = changeLabel(holdings && latestAsOf(holdings), 'date')
-  const hasStock = s.allocation.some((a) => a.asset_type === 'stock' && a.market_value > 0)
-  // Display only: the coins' combined weight, to read them as one position (they move together).
-  const coinCount = holdings?.filter((h) => h.asset_type === 'crypto').length ?? 0
-  const coinWeight = s.allocation.find((a) => a.asset_type === 'crypto')?.weight ?? 0
   const krwShort = currency === 'KRW' && s.market_value_krw >= SHORT_FROM_KRW
   return (
-    <section>
-      <h1 className="text-sm font-normal text-muted">총 자산</h1>
+    <section className={`rounded-2xl bg-surface ${CARD_PAD}`}>
+      <div className="flex items-center justify-between gap-3">
+        <h1 className="text-[15px] font-semibold text-ink-2">{HERO_TEXT.title}</h1>
+        <Link
+          to={PORTFOLIO_PATH}
+          aria-label={HERO_TEXT.detailLabel}
+          className={`-mr-1 rounded-md px-1 py-0.5 text-[14px] font-semibold text-accent hover:underline ${FOCUS}`}
+        >
+          {HERO_TEXT.detail} <span aria-hidden="true">›</span>
+        </Link>
+      </div>
       <div className="mt-1 flex flex-wrap items-baseline gap-x-3">
-        <div className="text-4xl font-semibold tracking-tight sm:text-5xl">
+        <div className="num text-[34px] leading-tight font-bold tracking-tight sm:text-5xl">
           {format(pick(s.market_value, s.market_value_krw))}
         </div>
         {krwShort && <div className="num text-lg font-medium text-ink-2">{formatKrwShort(s.market_value_krw)}</div>}
       </div>
-      <dl className="mt-3 space-y-1 text-[15px]">
-        <div className="flex flex-wrap items-baseline gap-x-2">
-          <dt className="text-ink-2">{moveLabel}</dt>
-          <dd className="num font-semibold">
-            <PnL value={pick(s.day_change, s.day_change_krw)} pct={s.day_change_pct} />
-          </dd>
-        </div>
-        <div className="flex flex-wrap items-baseline gap-x-2">
-          <dt className="text-ink-2">총 수익</dt>
-          {hasOtherPnl ? (
-            // The amount includes realized gains and dividends, the rate only the open positions:
-            // two different bases, so they are not written as one "+X원 (+Y%)" pair.
-            <>
-              <dd className="num font-semibold">
-                <PnL value={pick(s.total_pnl, s.total_pnl_krw)} />
-              </dd>
-              <dd className="num font-semibold">
-                <span className="mr-2 font-normal text-ink-2">· 평가 수익률</span>
-                <PnL pctOnly value={0} pct={unrealizedPct} />
-              </dd>
-            </>
-          ) : (
-            <dd className="num font-semibold">
-              <PnL value={pick(s.total_pnl, s.total_pnl_krw)} pct={unrealizedPct} />
-            </dd>
-          )}
-          <dd className="num text-muted">· 투자원금 {format(pick(s.cost_basis, s.cost_basis_krw))}</dd>
-        </div>
-      </dl>
-      <div className="mt-2 text-sm text-muted">
+      <div className="num mt-1 text-[13px] text-muted">
         {formatOther(s.market_value, s.market_value_krw)} · 원/달러 {s.usd_krw.toFixed(2)}
       </div>
-      <div className="mt-3 max-w-md">
-        <Disclosure summary="손익 구성 자세히">
-          <dl className="divide-y divide-line">
-            <InfoRow
-              label="평가손익"
-              value={<PnL value={pick(s.unrealized_pnl, s.unrealized_pnl_krw)} pct={unrealizedPct} />}
-            />
-            <InfoRow label="실현손익" value={<PnL value={pick(s.realized_pnl, s.realized_pnl_krw)} />} />
-            <InfoRow label="배당 (세후)" value={format(pick(s.dividends, s.dividends_krw))} />
-            {currency === 'KRW' && <InfoRow label="환차손익" value={<PnL value={s.fx_pnl_krw} />} />}
-            <InfoRow label="종목 수" value={`${s.holdings_count}개`} />
-          </dl>
-          <p className="mt-2 text-xs text-muted">
-            총 수익은 평가손익 + 실현손익 + 배당입니다.
-            {hasOtherPnl && ' 수익률은 지금 보유 중인 종목의 평가손익 기준이라, 실현손익과 배당은 금액에만 들어 있습니다.'}
-            {currency === 'KRW' && ' 원화 투자원금은 매수일 환율로 계산해 환차손익이 포함됩니다.'}
-            {hasStock &&
-              ' 미국 주식은 한국 시간 밤에 거래되어 낮에는 전날 종가가 최신 시세이고, 변동은 그 종가와 그 전 거래일 종가의 차이입니다.'}
-            {coinCount >= 2 &&
-              ` 코인 ${coinCount}종은 함께 움직이는 편이라 사실상 한 포지션으로 보세요 (비중 합 ${coinWeight.toFixed(1)}%).`}
-          </p>
-        </Disclosure>
+
+      {/* One line for the P&L so far. Realized gains and dividends are in the amount but not in
+          the (unrealized) rate: two bases, so then the rate is named instead of "+X원 (+Y%)". */}
+      <p className="num mt-3 flex flex-wrap items-baseline gap-x-2 text-[17px] font-semibold" data-testid="hero-pnl">
+        <span className="font-medium text-ink-2">{HERO_TEXT.soFar}</span>
+        {hasOtherPnl ? (
+          <>
+            <PnL value={pick(s.total_pnl, s.total_pnl_krw)} />
+            <span className="text-[14px] font-normal text-ink-2">
+              {HERO_TEXT.unrealizedRate} <PnL pctOnly value={0} pct={unrealizedPct} />
+            </span>
+          </>
+        ) : (
+          <PnL value={pick(s.total_pnl, s.total_pnl_krw)} pct={unrealizedPct} />
+        )}
+      </p>
+      {/* The money put in, by name (persona review): the P&L alone does not say what it is on. */}
+      <p className="num mt-1 flex flex-wrap items-baseline gap-x-2 text-[15px]" data-testid="hero-cost">
+        <span className="text-ink-2">{HERO_TEXT.cost}</span>
+        <span className="font-semibold text-ink">{format(pick(s.cost_basis, s.cost_basis_krw))}</span>
+      </p>
+      <SameMoneyLine />
+
+      <div className="mt-4 flex gap-2">
+        <Link to="/transactions" className={`${PRIMARY_BUTTON} flex-1 sm:flex-none`}>
+          <PlusIcon className="size-[18px]" />
+          {HERO_TEXT.addTrade}
+        </Link>
+        <Link
+          to="/import"
+          className={`flex h-11 items-center justify-center gap-1.5 rounded-xl bg-fill px-4 text-[15px] font-semibold text-ink hover:brightness-95 ${FOCUS}`}
+        >
+          <ImportIcon className="size-[18px]" />
+          {HERO_TEXT.importHoldings}
+        </Link>
       </div>
     </section>
   )
 }
 
-/** Attention strip above the cards; the whole strip is one link. */
-function Banner({ to, title, body }: { to: string; title: string; body: ReactNode }) {
+/**
+ * "같은 돈을 S&P500에 넣었다면 ○원": the server's replay of my own cash flows into SPY
+ * (`/api/portfolio/benchmark`), last value. A past comparison, so no gain/loss colour. Draws
+ * nothing while loading, on error, or when every trade is on one day (the welcome page and the
+ * import's date question explain that case; home stays short).
+ */
+function SameMoneyLine() {
+  const { pick, format } = useMoney()
+  const benchmark = useBenchmark(SPY)
+  const same = sameMoneyIn(benchmark.data)
+  if (same?.kind !== 'ok') return null
+  const parts = sameMoneyParts(format(pick(same.other.usd, same.other.krw)))
   return (
-    <Link
-      to={to}
-      className="block rounded-lg border border-line bg-surface px-4 py-3 text-sm hover:bg-hover"
-    >
-      <span className="font-medium">{title}</span>
-      <span className="ml-2 text-ink-2">{body}</span>
-    </Link>
+    <p className="num mt-1 text-[15px] text-ink-2" data-testid="hero-sp500">
+      {parts.before}
+      <Term id="sp500" />
+      {parts.after}
+    </p>
   )
 }
 
 /**
- * Loads the full history first: under a week of data it shows a hint instead of a flat line,
- * otherwise the chart opens on the shortest preset range that covers every point.
+ * First run (no trade yet): one step instead of an empty dashboard (plan L §1) — a photo of the
+ * broker's holdings screen, or typing them in. Rules and policy are not steps: their defaults
+ * already work. The title is this state's h1; nothing here promises a result.
  */
-function HistorySection() {
-  const full = usePortfolioHistory(undefined)
-  if (full.error)
-    return (
-      <Card title="자산 추이">
-        <ErrorBox error={full.error} />
-      </Card>
-    )
-  if (!full.data)
-    return (
-      <Card title="자산 추이">
-        <Skeleton className="h-56" />
-      </Card>
-    )
-  const days = historySpanDays(full.data)
-  if (days < MIN_HISTORY_DAYS)
-    return (
-      <Card title="자산 추이">
-        <HistoryEmpty days={days} />
-      </Card>
-    )
-  return <HistoryChartCard points={full.data} />
-}
-
-function HistoryChartCard({ points }: { points: HistoryPoint[] }) {
-  const [range, setRange] = useState<RangeKey>(() => shortestCoveringRange(points))
-  // For 'ALL' this is the same query as the full history, so it is served from cache.
-  const history = usePortfolioHistory(rangeStart(range))
+function StartCard() {
   return (
-    <Card
-      title="자산 추이"
-      actions={<SegmentedControl label="기간" options={RANGE_OPTIONS} value={range} onChange={setRange} />}
-    >
-      {history.error ? (
-        <ErrorBox error={history.error} />
-      ) : history.data ? (
-        <div className={history.isPlaceholderData ? 'opacity-50 transition-opacity' : ''}>
-          <ValueHistoryChart points={history.data} />
-          <p className="mt-2 text-xs text-muted">시세 × 보유 수량 기준이며, 받은 배당은 포함하지 않습니다.</p>
-        </div>
-      ) : (
-        <Skeleton className="h-56" />
-      )}
-    </Card>
+    <section className={`rounded-2xl bg-surface ${CARD_PAD}`}>
+      <h1 className="text-[22px] font-bold text-ink">{START_TEXT.title}</h1>
+      <p className="mt-1 text-[15px] leading-6 text-ink-2">{START_TEXT.intro}</p>
+      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+        <Link to={START_LINKS.primary} className={`${PRIMARY_BUTTON} h-12 text-[16px]`}>
+          <ImportIcon className="size-[18px]" />
+          {START_TEXT.primary}
+        </Link>
+        <Link
+          to={START_LINKS.secondary}
+          className={`flex h-12 items-center justify-center rounded-xl bg-fill px-5 text-[15px] font-semibold text-ink hover:brightness-95 ${FOCUS}`}
+        >
+          {START_TEXT.secondary}
+        </Link>
+      </div>
+      {/* The not-advice line is the shell's footer, once per screen. */}
+      <p className="mt-3 text-[13px] text-ink-2">{START_TEXT.defaults}</p>
+    </section>
   )
 }
 
 function DashboardSkeleton() {
   return (
-    <div className="space-y-6" aria-busy="true">
+    <div className="space-y-4" aria-busy="true">
       <p role="status" className="sr-only">
         불러오는 중
       </p>
-      <section>
+      <section className={`rounded-2xl bg-surface ${CARD_PAD}`}>
         <Skeleton className="h-4 w-14" />
-        <Skeleton className="mt-2 h-12 w-64" />
-        <Skeleton className="mt-3 h-4 w-48" />
-        <Skeleton className="mt-1.5 h-4 w-60" />
+        <Skeleton className="mt-2 h-11 w-56" />
+        <Skeleton className="mt-2 h-4 w-44" />
+        <Skeleton className="mt-3 h-6 w-52" />
+        <Skeleton className="mt-2 h-5 w-64" />
+        <Skeleton className="mt-4 h-11" />
       </section>
-      <Card title="보유 종목">
+      <Card title={HOLDINGS_TEXT.title}>
         <HoldingsSkeleton />
       </Card>
     </div>

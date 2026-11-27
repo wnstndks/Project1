@@ -1,6 +1,8 @@
 """Ordered lesson catalog for the study page (D-034).
 
-`LESSONS` keeps the order of `PLANNED_LESSON_IDS` (the plan's 14-lesson table). Lessons are
+`LESSONS` keeps the order of `PLANNED_LESSON_IDS` (the D-034 table of 14 lessons, the three
+beginner lessons of plan L-2 and the past-crashes lesson of plan M-B, in beginner reading
+order). Lessons are
 written one file at a time under `content/<id with underscores>.py`, each exporting `LESSON`.
 A planned id whose module does not exist yet is simply not listed (not an error). A module
 that exists but fails — validation `ValueError`, `ImportError`, `TypeError`, anything raised
@@ -20,28 +22,38 @@ from app.learn.model import Lesson, lesson_minutes
 
 log = logging.getLogger(__name__)
 
+# Reading order for a first-time investor (plan L-2, 2026-11-26): what the things in the
+# account are (ETF, index, S&P500) and how deep past crashes went (plan M-B) before how to
+# size and protect them, company numbers and
+# calendar events after that, and the intermediate lessons last. Each watch kind is explained
+# by exactly one lesson, so this order does not change which lesson a week item links to.
 PLANNED_LESSON_IDS: tuple[str, ...] = (
+    "etf-and-index",
+    "sp500-first",
     "diversification-basics",
+    "past-booms-and-busts",
     "position-sizing",
-    "stop-loss-and-rules",
     "chasing-buys",
+    "stop-loss-and-rules",
     "handling-losses",
     "costs-fees-fx-tax",
-    "trade-journal",
-    "holding-period-turnover",
+    "reading-company-numbers",
     "earnings-week",
     "ex-dividend-date",
+    "trade-journal",
+    "holding-period-turnover",
     "rebalancing-bands",
-    "reading-forecasts",
-    "crypto-specifics",
     "fx-and-dollar-assets",
+    "crypto-specifics",
+    "reading-forecasts",
 )
 
-# Reading order when the reader has no trade record (`first_topics_source="default"`).
+# Reading order when the reader has no trade record (`first_topics_source="default"`): a
+# beginner with no record most likely does not yet know what an ETF or the S&P500 is.
 DEFAULT_FIRST_TOPICS: tuple[str, ...] = (
+    "etf-and-index",
+    "sp500-first",
     "diversification-basics",
-    "position-sizing",
-    "stop-loss-and-rules",
 )
 
 

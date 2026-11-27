@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <title>화면 점검용 견본 (개발용)</title>
+    <!-- Development only: the holdings card drawn with synthetic rows (short and nine-digit
+         amounts, every rule chip, the "단가 확인" badge) for `npm run check:screens`, which opens
+         this page at phone widths and compares the rows' heights
+         (http://localhost:5173/layout-check.html). Like phone-preview.html it sits at the Vite
+         root, not in public/, and vite.config.ts has no multi-page input, so `npm run build` does
+         not ship it. It shows no ledger data and asks the backend for nothing. -->
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/testing/layoutCheck.tsx"></script>
+  </body>
+</html>

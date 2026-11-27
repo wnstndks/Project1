@@ -6,6 +6,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.data.assets import normalize_symbol
+from app.data.etf_catalog import etf_info
 from app.db.models import AssetType, CorporateAction, Currency, Transaction
 from app.schemas.transactions import TransactionIn
 from app.services.corporate_actions import confirmed_events
@@ -16,6 +17,21 @@ from app.services.portfolio import quote_symbol
 
 # Note on transactions created by the screenshot import (lets them be removed together).
 IMPORT_NOTE = "스크린샷 가져오기"
+# The same, when the user only picked roughly when they bought ("대략 언제 샀어요?") and the
+# trade date is an estimate. Kept apart so a ledger fact and a guess can be told apart later.
+IMPORT_NOTE_ESTIMATED = "스크린샷 가져오기 · 매수일 추정"
+# Every note the import writes: "only imported" deletes and the learn coach's `origin` read both.
+IMPORT_NOTES = (IMPORT_NOTE, IMPORT_NOTE_ESTIMATED)
+
+
+def current_ticker(asset_type: AssetType, symbol: str) -> str:
+    """The ticker a fund trades under today: an ETF listed under a former ticker (SPLG,
+    renamed SPYM on 2025-10-31; Yahoo has no prices for the old one) is recorded under its
+    current one. Stocks and coins not in the ETF catalog are returned unchanged."""
+    if asset_type != AssetType.STOCK:
+        return symbol
+    info = etf_info(symbol)
+    return info.symbol if info is not None else symbol
 
 
 class TransactionService:
@@ -117,7 +133,7 @@ class TransactionService:
         """
         stmt = select(Transaction)
         if only_imported:
-            stmt = stmt.where(Transaction.note == IMPORT_NOTE)
+            stmt = stmt.where(Transaction.note.in_(IMPORT_NOTES))
         txs = list(self.db.scalars(stmt))
         if only_imported:
             # Removing imported buys must not leave later manual sells overselling.
@@ -138,7 +154,7 @@ class TransactionService:
 
     def _clean(self, data: TransactionIn) -> dict:
         try:
-            symbol = normalize_symbol(data.asset_type, data.symbol)
+            symbol = current_ticker(data.asset_type, normalize_symbol(data.asset_type, data.symbol))
         except ValueError as exc:
             raise DomainError(str(exc)) from exc
         if data.trade_date > self.today():

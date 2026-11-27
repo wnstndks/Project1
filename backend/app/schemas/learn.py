@@ -109,6 +109,54 @@ class LessonsOut(BaseModel):
     caveats: list[str]
 
 
+# --- glossary (plan L-2) -----------------------------------------------------------------------
+
+ExampleKind = Literal["sp500", "concentration", "drawdown", "fx", "etf"]
+
+
+class GlossaryTermOut(BaseModel):
+    """One plain card per word the app uses (`app.learn.glossary`). `example_kind` says
+    whether `/glossary/{id}/mine` can show a "내 돈으로 보면" line for it (None: no example)."""
+
+    id: str
+    name_ko: str
+    short_ko: str
+    body_ko: str
+    example_kind: ExampleKind | None
+    # Related lessons, most relevant first (`/learn/{lesson_id}`).
+    lesson_ids: list[str]
+    # Other words a reader may type or see for the same idea (the search reads them).
+    aliases: list[str]
+    references: list[ReferenceOut]
+
+
+class GlossaryLoadErrorOut(BaseModel):
+    """A term that failed the content contract at import; it is left out of the list."""
+
+    id: str
+    error: str
+
+
+class GlossaryOut(BaseModel):
+    # Beginner reading order.
+    terms: list[GlossaryTermOut]
+    load_errors: list[GlossaryLoadErrorOut]
+
+
+class GlossaryMineOut(BaseModel):
+    """ "내 돈으로 보면" for one term, from my own ledger and past prices. Facts, not a signal or
+    a forecast: no colour or arrow is implied, and the past figures carry `caveat_ko`.
+    `available=false` comes with `reason_ko` (no example for this word, nothing held, every
+    trade on one day, prices not to be had)."""
+
+    term_id: str
+    example_kind: ExampleKind | None
+    available: bool
+    lines_ko: list[str]
+    caveat_ko: str | None
+    reason_ko: str | None
+
+
 # --- habits in my records (skills) -------------------------------------------------------------
 
 

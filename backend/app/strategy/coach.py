@@ -20,8 +20,8 @@ UI (`src/lib/coach.ts`); they avoid "추천·사세요·파세요·오를·예�
 
 import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
-from datetime import date, datetime
+from dataclasses import asdict, dataclass, replace
+from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -41,10 +41,13 @@ from app.strategy.risk import (
 
 if TYPE_CHECKING:
     from app.config import Settings
+    from app.strategy.rules import RuleSettings
 
 Grid = Literal["stock", "all"]
 Severity = Literal["warn", "info"]
 TargetSource = Literal["symbol", "remainder", "scaled", "class_zero"]
+CheckStatus = Literal["ok", "warn", "over", "unknown"]
+Effect = Literal["worse", "same", "better", "unknown"]
 
 # Trading days per year by return grid (D-033): stock sessions, or every calendar day when
 # only coins are held.
@@ -52,18 +55,60 @@ PERIODS_PER_YEAR: dict[Grid, int] = {"stock": 252, "all": 365}
 # The project's own strategy limit (D-002); a looser personal tolerance is allowed but noted.
 PROJECT_MAX_DRAWDOWN_PCT = 20.0
 CLASSES: tuple[str, ...] = ("stock", "crypto", "cash")
+# `pretrade_check`: a value above this share of its limit (the last tenth) is "warn", above
+# the limit "over". A display threshold, not a limit: the limits themselves are the policy's.
+PRETRADE_NEAR_LIMIT = 0.9
+# Percentage-point noise allowed before a value counts as past a limit there, so a buy of
+# exactly the room left lands on the cap and not above it.
+PCT_TOL = 1e-9
+# The loss if every stop-loss fired cannot be more than what is held (a stop price is never
+# below 0), so the rule check's total is at most 100% of the holdings' value. `pretrade_check`
+# refuses anything above: it is not a figure the rule check can produce.
+MAX_TOTAL_RISK_PCT = 100.0
+# A daily variance at or below this is a flat window: no swing to split between symbols.
+FLAT_VARIANCE = 1e-24
+# Slack on the sum of what-if weights (percent) for float noise in the input.
+WHAT_IF_SUM_TOL = 1e-6
+# "급등 뒤 매수": a close more than this much above the close this many rows earlier. One
+# pair of thresholds for the habit check (`chasing_buys`) and the price facts card
+# (`price_facts`), so the two never disagree on what a run-up is.
+CHASING_LOOKBACK = 20
+CHASING_THRESHOLD_PCT = 15.0
 
 # --- Korean labels (single source for the service and src/lib/coach.ts) ----------------
 
+# One name per concept in every sentence below (plan L-7): 평균단가, 손절선, 한 종목 최대
+# 비중, 코인 전체 최대 비중, 흔들림, 고점 대비 하락, 견딜 수 있는 하락, 손절선 손실 (the loss
+# if every stop line were reached); "%포인트", never "%p"; a lookback counted in daily bars
+# is "N거래일" for a stock and "N일" for a coin (it trades every day; `day_unit_ko`), never
+# "봉". A symbol in a sentence is the name the reader sees (`display_symbol`: "BTC-USD" →
+# "BTC", as on the home screen and in `services/learn.display_symbol`).
+DAY_UNIT_KO: dict[str, str] = {"stock": "거래일", "crypto": "일"}
+
+
+def day_unit_ko(asset_class: str) -> str:
+    """ "거래일" for a stock, "일" for a coin (every calendar day is one of its daily closes);
+    ValueError for anything else."""
+    if asset_class not in DAY_UNIT_KO:
+        raise ValueError(f"asset_class must be stock or crypto, not {asset_class!r}")
+    return DAY_UNIT_KO[asset_class]
+
+
+def display_symbol(symbol: str) -> str:
+    """The name a reader sees in a sentence: "BTC-USD" and the won quote "KRW-BTC" are both
+    "BTC" (fields keep the ticker)."""
+    return symbol.removesuffix("-USD").removeprefix("KRW-")
+
+
 VIOLATION_LABELS_KO: dict[str, str] = {
-    "position_over_cap": "종목 비중 상한 초과",
-    "crypto_over_cap": "코인 합산 상한 초과",
-    "class_drift": "자산군 비중 이탈",
-    "drawdown_over_tolerance": "허용 낙폭 초과",
-    "total_risk_over_cap": "손절 합산 손실 상한 초과",
-    "cash_missing": "현금 미입력",
-    "cash_stale": "현금 기준일 오래됨",
-    "targets_exceed_class": "종목 목표 합이 자산군 목표를 넘음",
+    "position_over_cap": "한 종목 최대 비중 넘음",
+    "crypto_over_cap": "코인 전체 최대 비중 넘음",
+    "class_drift": "주식·코인·현금 목표 비중에서 벗어남",
+    "drawdown_over_tolerance": "견딜 수 있는 하락보다 큼",
+    "total_risk_over_cap": "손절선 손실 한도 넘음",
+    "cash_missing": "현금 안 적음",
+    "cash_stale": "현금 적은 날이 오래됨",
+    "targets_exceed_class": "종목 목표 합이 주식·코인 목표보다 큼",
     "kill_switch_tripped": "킬스위치 발동 중",
 }
 PATTERN_LABELS_KO: dict[str, str] = {
@@ -74,28 +119,170 @@ PATTERN_LABELS_KO: dict[str, str] = {
     "quick_rebuy_after_loss": "손실 매도 뒤 재매수",
 }
 CLASS_LABELS_KO: dict[str, str] = {"stock": "주식", "crypto": "코인", "cash": "현금"}
-NO_CASH_NOTE_KO = "현금 기록이 없어 매도 대금 범위에서만 매수를 계산했습니다"
+NO_CASH_NOTE_KO = "현금을 적지 않아 판 돈 안에서만 살 금액을 계산했어요"
 CASH_UNKNOWN_TARGET_NOTE_KO = (
-    "현금 기록이 없어 자산군 목표를 투자금 기준으로 다시 맞췄습니다(현금 목표는 확인 불가)"
+    "현금을 적지 않아 주식·코인 목표 비중을 투자한 돈 기준으로 다시 맞췄어요"
+    "(현금 목표는 확인 못 함)"
 )
 NO_PICK_NOTE_KO = "어떤 종목을 살지는 제안하지 않습니다"
-REBALANCE_HEADLINE_KO = "내 정책과 지금 비중의 차이예요. 예측이 아니고, 주문은 내지 않습니다."
+REBALANCE_HEADLINE_KO = "점검 기준과 지금 비중의 차이예요. 예측이 아니고, 주문은 내지 않습니다."
 DISCLAIMER_KO = "투자 조언이 아닙니다. 수수료·세금 미포함."
 PAST_CAVEAT_KO = "과거 데이터로 추정한 값이며, 과거는 미래를 보장하지 않습니다."
-LOOSER_THAN_PROJECT_KO = "허용 낙폭 {pct}%는 프로젝트 전략 한도(20%)보다 느슨합니다"
+LOOSER_THAN_PROJECT_KO = "견딜 수 있는 하락 {pct}%는 이 앱의 기본 안전 한도(20%)보다 커요"
+# What "견딜 수 있는 하락" means, in one plain sentence for the policy form.
+DRAWDOWN_TOLERANCE_EXPLAIN_KO = (
+    "내 돈 전체가 가장 높았을 때보다 이만큼 줄어도 버틸 수 있다는 뜻이에요"
+)
 GOAL_INCOMPLETE_NOTE_KO = "목표 금액과 목표일을 둘 다 적어야 필요 수익률을 계산합니다"
 NOT_A_FORECAST_KO = "산수이지 예측이 아닙니다"
 # Risk window names as the UI shows them; `window_label_ko` falls back to the name itself.
 WINDOW_LABELS_KO: dict[str, str] = {"1y": "1년", "3y": "3년"}
 REMAINDER_ZERO_NOTE_KO = (
-    "{cls}에서 목표를 적지 않은 종목 {n}개({symbols})는 종목 목표 합이 자산군 목표를 다 채워 "
-    "목표 0%가 됩니다"
+    "{cls}에서 목표를 적지 않은 종목 {n}개({symbols})는 종목 목표 합이 {cls} 전체 목표를 "
+    "다 채워 목표 0%가 됩니다"
 )
-TWR_NEGATIVE_VALUE_KO = "{day}: 평가액이 음수라 시간가중 지수를 만들 수 없습니다"
+TWR_NEGATIVE_VALUE_KO = "{day}: 평가액이 음수라 입금을 뺀 수익 흐름을 계산할 수 없습니다"
 TWR_RETURN_FLOOR_KO = (
-    "{day}: 입금을 뺀 수익률이 -100% 이하라 시간가중 지수를 만들 수 없습니다"
-    "(단가가 틀린 거래가 있는지 거래 페이지에서 확인하세요)"
+    "{day}: 입금을 뺀 수익률이 -100% 이하라 입금을 뺀 수익 흐름을 계산할 수 없습니다"
+    "(단가가 틀린 거래가 있는지 거래 페이지에서 확인해 주세요)"
 )
+# "사기 전 확인" (`pretrade_check`): the buy the user types in against their own policy.
+PRETRADE_LABELS_KO: dict[str, str] = {
+    "position_cap": "한 종목 최대 비중",
+    "crypto_cap": "코인 전체 최대 비중",
+    "class_drift": "주식·코인·현금 목표 비중",
+    "total_risk": "손절선 손실 한도",
+    "below_stop": "이미 손절선 아래",
+    "cash": "현금",
+}
+# The one set of status chips (plan L principle 6), shared with the coach and checklists.
+PRETRADE_STATUS_LABELS_KO: dict[str, str] = {
+    "ok": "기준 안",
+    "warn": "기준 가까움",
+    "over": "기준 넘음",
+    "unknown": "확인 못 함",
+}
+# Neutral "점검 기준": a user who never picked a standard is checked on the default one, so
+# "내 기준" would claim a choice they did not make.
+# "산 뒤", never "사고 난 뒤" (which also reads as "after an accident").
+PRETRADE_HEADLINE_KO = "점검 기준과 산 뒤 모습의 차이예요. 예측이 아니고, 주문은 내지 않습니다."
+PRETRADE_CASH_UNKNOWN_KO = (
+    "현금을 적지 않아 매수 금액을 새로 넣는 돈으로 보고 계산했어요"
+    "(산 뒤 전체 = 지금 투자한 돈 + 매수 금액)"
+)
+PRETRADE_CASH_SHORT_KO = (
+    "적어 둔 현금보다 큰 매수라 모자란 {short}원은 새로 넣는 돈으로 보고 계산했어요"
+)
+PRETRADE_CASH_SHORT_SUB_WON_KO = (
+    "적어 둔 현금보다 1원 미만 큰 매수라 모자란 금액은 새로 넣는 돈으로 보고 계산했어요"
+)
+# How `buy_risk_krw` was found (`PretradeCheck.buy_risk_basis`), one sentence per basis.
+PRETRADE_RISK_BASIS_KO = (
+    "손절선 손실은 내 규칙 점검과 같은 기준(가진 종목 평가액 대비)이에요. 처음 사는 종목이라 "
+    "이 매수분은 매수 금액 × 손절선 {cut}%로 계산했고, 최근 고점 때문에 손절선이 더 높으면 "
+    "실제 손실은 이보다 작아요"
+)
+PRETRADE_RISK_HELD_KO = (
+    "손절선 손실은 내 규칙 점검과 같은 기준(가진 종목 평가액 대비)이에요. 이미 가진 종목이라 "
+    "산 뒤 평균단가로 손절선(평균단가 −{cut}%와 최근 고점 −{trail}% 중 높은 쪽)을 "
+    "다시 계산했어요"
+)
+# A held symbol without its stop basis: buy × cut% is not a bound there (it can be several
+# times too low when the recent-high stop binds), so no figure is shown at all.
+PRETRADE_RISK_NO_BASIS_KO = (
+    "이 종목의 손절선 정보를 받지 못해 이 매수로 늘어나는 손실을 계산하지 못했어요"
+)
+# A held symbol whose price is already at or under its stop line and stays there after the
+# buy: the rule check counts that position's loss as 0, so "늘어나는 손실 0원" would read as
+# "no risk".
+PRETRADE_RISK_BELOW_STOP_KO = (
+    "지금 이미 손절선 아래에 있어요(현재가 {price} · 손절선 {stop}). "
+    "규칙 점검은 손절선 아래 종목의 손실을 따로 세지 않아, 이 매수로 늘어나는 손실을 "
+    "숫자로 보여 줄 수 없어요"
+)
+# The tail of the `total_risk` line in that case: the "below_stop" line says the rest.
+PRETRADE_RISK_NOT_COUNTED_KO = (
+    "이 종목은 이미 손절선 아래라 이 매수로 늘어나는 손실을 따로 세지 않았어요"
+)
+# The same tail in profit: the price is at or under the recent-high stop but above the
+# average cost, which the rule check calls "고점에서 내려옴" (grey, not "손절선 아래";
+# ISSUE-073). Its loss is counted as 0 all the same, so no won figure is given.
+PRETRADE_RISK_OFF_HIGH_KO = (
+    "이 종목은 아직 평균단가보다 높지만 고점에서 내려와 손절선에 닿아 있어(고점에서 내려옴), "
+    "이 매수로 늘어나는 손실을 따로 세지 않았어요"
+)
+# Under the stop before the buy, but the buy pulls the average cost (and so the stop line)
+# down under today's price: the rule check counts the position again, all of it from this
+# buy, so the amount is shown.
+PRETRADE_RISK_STOP_MOVED_KO = (
+    "지금 이미 손절선 아래에 있어요(현재가 {price} · 손절선 {stop}). "
+    "이 매수로 평균단가가 내려가 손절선도 {stop_after}으로 내려가요. 그러면 현재가가 손절선 위가 "
+    "되어, 손절선에 닿을 때 잃는 돈 {added}이 새로 생겨요"
+)
+# The tail of the `total_risk` line in that case.
+PRETRADE_RISK_STOP_MOVED_TAIL_KO = "이 매수로 손절선이 내려가 늘어나는 손실 {added}"
+PRETRADE_RISK_UNKNOWN_KO = "지금의 손절선 손실을 계산하지 못해 한도와 비교하지 못했어요"
+# For a symbol not held yet: the rule check's recent high is the last N daily closes, also
+# the ones before the buy, so a buy far below that high can be under its stop on day one.
+# `{unit}` is the daily-close unit by asset class (`day_unit_ko`: "거래일" for a stock, "일"
+# for a coin, ISSUE-075); `pretrade_new_symbol_trail_ko` fills it.
+PRETRADE_NEW_SYMBOL_TRAIL_UNIT_KO = (
+    "처음 사는 종목도 손절선은 산 날 이전을 포함한 최근 {days}{unit} 고점에서 정해져요. "
+    "그 고점보다 {trail}% 넘게 내린 값에 사면, 사자마자 규칙 점검에 '고점에서 내려옴'이 뜰 수 "
+    "있어요"
+)
+PRETRADE_NEW_SYMBOL_KO = "지금 갖고 있지 않은 종목이에요(사면 {n}종목)"
+# Whether the buy itself moves a check (`PretradeItem.effect`). The generic words fit every
+# line (effect "worse" means the figure moves away from its limit or target, whichever the
+# line has); `pretrade_effect_label_ko(code, effect)` names the figure itself and is what
+# the screen should show (V-4: "기준에서 멀어짐" read wrong on a cap line).
+PRETRADE_EFFECT_LABELS_KO: dict[str, str] = {
+    "worse": "이 매수로 나빠져요",
+    "same": "이 매수로 달라지지 않아요",
+    "better": "이 매수로 나아져요",
+    "unknown": "확인 못 함",
+}
+PRETRADE_EFFECT_BY_CODE_KO: dict[str, dict[str, str]] = {
+    "position_cap": {
+        "worse": "이 매수로 이 종목 비중이 커져요",
+        "better": "이 매수로 이 종목 비중이 작아져요",
+    },
+    "crypto_cap": {
+        "worse": "이 매수로 코인 전체 비중이 커져요",
+        "better": "이 매수로 코인 전체 비중이 작아져요",
+    },
+    "class_drift": {
+        "worse": "이 매수로 목표 비중에서 멀어져요",
+        "better": "이 매수로 목표 비중에 가까워져요",
+    },
+    "total_risk": {
+        "worse": "이 매수로 손절선 손실 비율이 커져요",
+        "better": "이 매수로 손절선 손실 비율이 작아져요",
+    },
+    "below_stop": {
+        "worse": "손절선 아래에서 더 사는 매수예요",
+    },
+    "cash": {
+        "worse": "적어 둔 현금보다 큰 매수예요",
+        "same": "적어 둔 현금 안에서 사는 매수예요",
+    },
+}
+# The plain-words tail of a line that ends outside the policy: was it there already, or
+# does this buy put it there.
+PRETRADE_ALREADY_OUT_KO = "사기 전부터 기준 밖이에요"
+PRETRADE_ALREADY_OUT_BETTER_KO = "사기 전부터 기준 밖이지만, 이 매수로 기준에 가까워져요"
+PRETRADE_ALREADY_OUT_WORSE_KO = "사기 전부터 기준 밖인데, 이 매수로 더 멀어져요"
+PRETRADE_PUSHED_OVER_KO = "이 매수로 기준을 넘어요"
+PRETRADE_PUSHED_OUT_KO = "이 매수로 허용 범위를 벗어나요"
+PRETRADE_SUB_WON_KO = "1원 미만"
+# The smallest buy the check takes (V-5): below one won no line can be worded honestly.
+PRETRADE_MIN_BUY_KRW = 1.0
+# "어느 종목이 흔들림을 만드나" (`risk_contributions`) and the what-if weights.
+FLAT_WINDOW_KO = "이 기간 동안 값이 거의 움직이지 않아 종목별 흔들림 몫을 나눌 수 없습니다"
+WHAT_IF_UNKNOWN_SYMBOL_KO = "보유하지 않은 종목은 넣을 수 없습니다: {symbols}"
+WHAT_IF_OVER_100_KO = "비중의 합이 100%를 넘습니다(합 {total}%)"
+WHAT_IF_ALL_ZERO_KO = "비중이 0보다 큰 종목이 하나는 있어야 합니다"
+WHAT_IF_CASH_NOTE_KO = "비중의 합이 100%보다 작으면 나머지는 수익률 0인 현금으로 계산합니다"
 
 
 # --- validation helpers -----------------------------------------------------------------
@@ -318,6 +505,17 @@ class TradeView:
     trade (`ledger.trade_fx`; 1.0 for KRW trades), None when the caller did not look it up;
     `origin` says where the record came from (the service decides from its note, the pure
     modules never see the magic strings); `note` is the user's own memo, None when empty.
+
+    `date_estimated` (ISSUE-069) is True for a trade whose date the user only picked roughly
+    on import ("3개월쯤"). Such a trade stays in every position replay (quantities and cost
+    must stay right) but is left out of the checks that judge *when* something happened:
+    `chasing_buys` (counted in its `skipped`), `averaging_down_below_cut`,
+    `quick_rebuy_after_loss`, `monthly_trade_counts` here, and the holding-time and rebuy
+    figures of `strategy/skills.py`. `date_estimated_note_ko(n)` is the caveat to show.
+
+    `origin == "import"` (a screenshot or the typed-in holdings list) is a picture of one
+    day, not a trade decided then. It stays in every replay too and is left out of the same
+    checks plus every trade-based habit in `strategy/skills.py`; `imported_note_ko(n)`.
     """
 
     id: int
@@ -334,8 +532,11 @@ class TradeView:
     fx_krw: float | None = None
     origin: str = "manual"
     note: str | None = None
+    date_estimated: bool = False
 
     def __post_init__(self) -> None:
+        if not isinstance(self.date_estimated, bool):
+            raise ValueError(f"trade {self.id}: date_estimated must be True or False")
         if self.side not in ("buy", "sell"):
             raise ValueError(f"trade {self.id}: side must be buy or sell")
         if not isinstance(self.date, date):
@@ -362,6 +563,52 @@ class TradeView:
             raise ValueError(f"trade {self.id}: origin must be one of {', '.join(TRADE_ORIGINS)}")
         if self.note is not None and not isinstance(self.note, str):
             raise ValueError(f"trade {self.id}: note must be a string or None")
+
+
+# Trades whose date was only picked roughly (`TradeView.date_estimated`).
+DATE_ESTIMATED_NOTE_KO = "언제 샀는지 대략 고른 거래 {n}건은 날짜를 따지는 점검에서 뺐어요"
+
+
+def count_date_estimated(trades: Iterable[TradeView]) -> int:
+    """How many of `trades` carry a roughly picked date."""
+    return sum(1 for t in trades if t.date_estimated)
+
+
+def date_estimated_note_ko(n: int) -> str | None:
+    """The caveat for `n` trades left out of date-based checks; None when there are none."""
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise ValueError("n must be a non-negative integer")
+    return DATE_ESTIMATED_NOTE_KO.format(n=n) if n else None
+
+
+# Holdings brought in by an import (`origin == "import"`: a screenshot or the typed-in list)
+# are a picture of one day, not trades the user made then: no habit check judges them.
+IMPORTED_NOTE_KO = (
+    "가져오기로 넣은 보유 {n}건은 그날 가진 것을 옮겨 적은 기록이라 거래 습관을 따질 때 쓰지 않아요"
+)
+
+
+def is_imported(t: TradeView) -> bool:
+    """Whether `t` came from an import (a snapshot of holdings, not a trading decision)."""
+    return t.origin == "import"
+
+
+def count_imported(trades: Iterable[TradeView]) -> int:
+    """How many of `trades` came from an import."""
+    return sum(1 for t in trades if is_imported(t))
+
+
+def imported_note_ko(n: int) -> str | None:
+    """The caveat for `n` imported records left out of the habit checks; None for none."""
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise ValueError("n must be a non-negative integer")
+    return IMPORTED_NOTE_KO.format(n=n) if n else None
+
+
+def _not_judged(t: TradeView) -> bool:
+    """Left out of the checks that judge a decision and its timing: a roughly picked date
+    or an imported snapshot."""
+    return t.date_estimated or is_imported(t)
 
 
 # --- weights, concentration, exposure --------------------------------------------------------
@@ -654,29 +901,40 @@ def _drawdown_points(index: pd.Series) -> tuple[float, date | None, date | None,
     return dd, _to_date(index.index[peak]), trough_date, False
 
 
-def risk_window(
-    returns: pd.DataFrame,
-    weights_pct: Mapping[str, float],
-    equity_krw: float,
-    *,
-    name: str,
-    periods_per_year: int,
-    min_rows: int = 120,
-    min_coverage: float = 0.75,
-    grid: str | None = None,
-) -> RiskWindow:
-    """Risk of holding today's weights through the past returns in `returns` (already cut to
-    the window).
+@dataclass(frozen=True, eq=False)
+class _WindowBasis:
+    """What `risk_window` and `risk_contributions` both stand on, built once by
+    `_window_basis` so the two can never disagree: which symbols are in, the common rows
+    (`data`), their weights as fractions of the base (`w`, the included symbols standing in
+    for the whole invested part) and the covariance Σ = D·C·D (`cov`). `data`, `w` and `cov`
+    are None when nothing can be computed; then `reasons[0]` says why. Otherwise `reasons`
+    lists what makes the window not usable (empty = usable). `flat` is True when the mix has
+    no variance in the window (every included column constant) or the variance is not a
+    finite number: `FLAT_WINDOW_KO` is then among the reasons and both callers report a
+    volatility of 0 instead of a NaN. `cov` never holds a NaN or an infinity."""
 
-    Σ = D·C·D with C the shrunk correlation (`aggregate.correlation`, identity when the
-    window has fewer than `min_rows` common rows) and D the sample standard deviations;
-    `annual_vol = √(wᵀΣw)·√periods_per_year`. The drawdown is that of the fixed-weight index
-    `Π(1 + Σᵢ wᵢ rᵢₜ)` (rebalanced daily, costs ignored). Not usable when the included
-    symbols cover less than `min_coverage` of the invested weight or fewer than `min_rows`
-    rows remain; the reason is spelled out in Korean. Nothing is replaced by a proxy.
-    """
-    frame = _check_returns(returns)
-    equity = _num("equity_krw", equity_krw, lo=0.0)
+    grid: str
+    included: tuple[str, ...]
+    excluded: tuple[Excluded, ...]
+    coverage_pct: float
+    method: str = "none"
+    data: pd.DataFrame | None = None
+    w: np.ndarray | None = None
+    cov: np.ndarray | None = None
+    reasons: tuple[str, ...] = ()
+    flat: bool = False
+
+
+def _window_basis(
+    frame: pd.DataFrame,
+    weights_pct: Mapping[str, float],
+    periods_per_year: int,
+    min_rows: int,
+    min_coverage: float,
+    grid: str | None,
+) -> _WindowBasis:
+    """Inclusion, coverage, weights and covariance for one window; `frame` has already been
+    through `_check_returns`."""
     if periods_per_year <= 0:
         raise ValueError("periods_per_year must be positive")
     grid_name = grid or ("stock" if periods_per_year == PERIODS_PER_YEAR["stock"] else "all")
@@ -695,26 +953,9 @@ def risk_window(
     covered = sum(held[s] for s in included)
     coverage_pct = covered / total * 100 if total > 0 else 0.0
 
-    def empty(reason: str) -> RiskWindow:
-        return RiskWindow(
-            name=name,
-            grid=grid_name,
-            periods_per_year=periods_per_year,
-            rows=0,
-            start=None,
-            end=None,
-            annual_vol_pct=0.0,
-            swing_1sigma_krw=0.0,
-            max_drawdown_pct=0.0,
-            drawdown_peak=None,
-            drawdown_trough=None,
-            peak_at_window_start=False,
-            coverage_pct=coverage_pct,
-            included=tuple(included),
-            excluded=tuple(excluded),
-            method="none",
-            usable=False,
-            reason=reason,
+    def empty(reason: str) -> _WindowBasis:
+        return _WindowBasis(
+            grid_name, tuple(included), tuple(excluded), coverage_pct, reasons=(reason,)
         )
 
     if not held:
@@ -739,13 +980,12 @@ def risk_window(
         corr = correlation(data, min_rows)
         method = "ledoit_wolf" if rows >= min_rows else "identity"
     cov = np.outer(sigma, sigma) * corr
+    # A constant column has no correlation (0/0 in `aggregate.correlation`), and its standard
+    # deviation is exactly 0, so the NaN sits only where the true covariance is 0.
+    cov = np.where(np.isfinite(cov), cov, 0.0)
     variance = float(w @ cov @ w)
-    annual_vol = math.sqrt(max(variance, 0.0)) * math.sqrt(periods_per_year)
-
-    portfolio = data.to_numpy(dtype=float) @ w
-    index = pd.Series(np.cumprod(1.0 + portfolio), index=data.index)
-    index = pd.concat([pd.Series([1.0], index=[data.index[0]]), index])
-    dd, peak, trough, peak_at_start = _drawdown_points(index)
+    # `not >` so a variance that is not a number counts as flat too: fail closed.
+    flat = not (math.isfinite(variance) and variance > FLAT_VARIANCE)
 
     reasons: list[str] = []
     if coverage_pct < min_coverage * 100 - EPS:
@@ -756,6 +996,92 @@ def risk_window(
         )
     if rows < min_rows:
         reasons.append(f"겹치는 날이 {rows}일로 {min_rows}일보다 적습니다")
+    if flat:
+        reasons.append(FLAT_WINDOW_KO)
+    return _WindowBasis(
+        grid_name,
+        tuple(included),
+        tuple(excluded),
+        coverage_pct,
+        method=method,
+        data=data,
+        w=w,
+        cov=cov,
+        reasons=tuple(reasons),
+        flat=flat,
+    )
+
+
+def risk_window(
+    returns: pd.DataFrame,
+    weights_pct: Mapping[str, float],
+    equity_krw: float,
+    *,
+    name: str,
+    periods_per_year: int,
+    min_rows: int = 120,
+    min_coverage: float = 0.75,
+    grid: str | None = None,
+) -> RiskWindow:
+    """Risk of holding today's weights through the past returns in `returns` (already cut to
+    the window).
+
+    Σ = D·C·D with C the shrunk correlation (`aggregate.correlation`, identity when the
+    window has fewer than `min_rows` common rows) and D the sample standard deviations;
+    `annual_vol = √(wᵀΣw)·√periods_per_year`. The drawdown is that of the fixed-weight index
+    `Π(1 + Σᵢ wᵢ rᵢₜ)` (rebalanced daily, costs ignored). Not usable when the included
+    symbols cover less than `min_coverage` of the invested weight or fewer than `min_rows`
+    rows remain; the reason is spelled out in Korean. Nothing is replaced by a proxy.
+
+    A flat window fails closed: when the mix has no variance (every included column is
+    constant) or the variance is not a finite number, the volatility and the swing are 0,
+    `usable` is False and `FLAT_WINDOW_KO` is among the reasons, exactly as in
+    `risk_contributions`. One constant column among moving ones is not flat: it adds
+    nothing to the variance and the window stays usable.
+    """
+    frame = _check_returns(returns)
+    equity = _num("equity_krw", equity_krw, lo=0.0)
+    basis = _window_basis(frame, weights_pct, periods_per_year, min_rows, min_coverage, grid)
+    grid_name, coverage_pct = basis.grid, basis.coverage_pct
+    included, excluded = basis.included, basis.excluded
+
+    def empty(reason: str) -> RiskWindow:
+        return RiskWindow(
+            name=name,
+            grid=grid_name,
+            periods_per_year=periods_per_year,
+            rows=0,
+            start=None,
+            end=None,
+            annual_vol_pct=0.0,
+            swing_1sigma_krw=0.0,
+            max_drawdown_pct=0.0,
+            drawdown_peak=None,
+            drawdown_trough=None,
+            peak_at_window_start=False,
+            coverage_pct=coverage_pct,
+            included=tuple(included),
+            excluded=tuple(excluded),
+            method="none",
+            usable=False,
+            reason=reason,
+        )
+
+    if basis.data is None or basis.w is None or basis.cov is None:
+        return empty(basis.reasons[0])
+    data, w, cov, method = basis.data, basis.w, basis.cov, basis.method
+    rows = len(data)
+    variance = float(w @ cov @ w)
+    # A flat window (no variance, or one that is not a number) reports 0 and is not usable
+    # (`FLAT_WINDOW_KO` in the reasons): a NaN must not reach the response.
+    annual_vol = 0.0 if basis.flat else math.sqrt(max(variance, 0.0)) * math.sqrt(periods_per_year)
+
+    portfolio = data.to_numpy(dtype=float) @ w
+    index = pd.Series(np.cumprod(1.0 + portfolio), index=data.index)
+    index = pd.concat([pd.Series([1.0], index=[data.index[0]]), index])
+    dd, peak, trough, peak_at_start = _drawdown_points(index)
+
+    reasons = basis.reasons
     return RiskWindow(
         name=name,
         grid=grid_name,
@@ -776,6 +1102,179 @@ def risk_window(
         usable=not reasons,
         reason="; ".join(reasons) if reasons else None,
     )
+
+
+@dataclass(frozen=True)
+class RiskContribution:
+    """One symbol's part in the swing of the mix over a past window.
+
+    `weight_pct` is the weight the calculation used (percent of the base; the input weight
+    when nothing was excluded, otherwise renormalised over the included symbols as in
+    `risk_window`). `standalone_vol_pct` is the symbol's own annualised volatility on the
+    window's common rows. `contribution_pct` is its share of the portfolio variance,
+    `wᵢ(Σw)ᵢ / wᵀΣw × 100`: the shares add up to 100 and one can be negative (a holding that
+    moved against the rest). `vol_contribution_pct` is the same split in volatility points,
+    `wᵢ(Σw)ᵢ / √(wᵀΣw) · √periods_per_year × 100`, adding up to the window's
+    `annual_vol_pct`. Both are 0 when the window is flat.
+    """
+
+    symbol: str
+    weight_pct: float
+    standalone_vol_pct: float
+    contribution_pct: float
+    vol_contribution_pct: float
+
+
+@dataclass(frozen=True)
+class RiskContributions:
+    """`risk_contributions` of one window: `items` in the order of `included` (the order the
+    weights were given in), nothing sorted. The other fields mean what they mean on
+    `RiskWindow` and are equal to those of `risk_window` called with the same arguments.
+    Excluded symbols have no item. Not usable for the reasons `risk_window` gives, or when
+    the window is flat (no variance to split; `annual_vol_pct` is then 0)."""
+
+    name: str
+    grid: str
+    periods_per_year: int
+    rows: int
+    start: date | None
+    end: date | None
+    annual_vol_pct: float
+    coverage_pct: float
+    included: tuple[str, ...]
+    excluded: tuple[Excluded, ...]
+    method: str
+    usable: bool
+    reason: str | None
+    items: tuple[RiskContribution, ...]
+
+
+def risk_contributions(
+    returns: pd.DataFrame,
+    weights_pct: Mapping[str, float],
+    *,
+    name: str,
+    periods_per_year: int,
+    min_rows: int = 120,
+    min_coverage: float = 0.75,
+    grid: str | None = None,
+) -> RiskContributions:
+    """Which holdings made the swing of this mix in the past window: each symbol's share of
+    the portfolio variance and its own volatility.
+
+    Takes the arguments of `risk_window` (without the equity) and stands on the same
+    `_window_basis`: same included and excluded symbols, same common rows, same weights and
+    the same Σ = D·C·D with the shrunk correlation, so `annual_vol_pct` here equals the
+    window's and the `vol_contribution_pct` add up to it. Cash (weights adding up to less
+    than 100) earns zero: it lowers the volatility but not the shares, which depend only on
+    the proportions between holdings. A past-data description, not a forecast.
+    """
+    frame = _check_returns(returns)
+    basis = _window_basis(frame, weights_pct, periods_per_year, min_rows, min_coverage, grid)
+
+    def result(
+        rows: int,
+        start: date | None,
+        end: date | None,
+        annual_vol_pct: float,
+        reasons: Sequence[str],
+        items: Sequence[RiskContribution],
+    ) -> RiskContributions:
+        return RiskContributions(
+            name=name,
+            grid=basis.grid,
+            periods_per_year=periods_per_year,
+            rows=rows,
+            start=start,
+            end=end,
+            annual_vol_pct=annual_vol_pct,
+            coverage_pct=basis.coverage_pct,
+            included=basis.included,
+            excluded=basis.excluded,
+            method=basis.method,
+            usable=not reasons,
+            reason="; ".join(reasons) if reasons else None,
+            items=tuple(items),
+        )
+
+    if basis.data is None or basis.w is None or basis.cov is None:
+        return result(0, None, None, 0.0, basis.reasons, ())
+    data, w, cov = basis.data, basis.w, basis.cov
+    annualise = math.sqrt(periods_per_year)
+    variance = float(w @ cov @ w)
+    parts = w * (cov @ w)  # wᵢ(Σw)ᵢ, adding up to the variance
+    own = np.sqrt(np.clip(np.diag(cov), 0.0, None))
+    flat = basis.flat  # decided once in `_window_basis`, so `risk_window` agrees
+    sd = 0.0 if flat else math.sqrt(variance)
+    items = [
+        RiskContribution(
+            symbol=s,
+            weight_pct=float(w[i]) * 100,
+            standalone_vol_pct=float(own[i]) * annualise * 100,
+            contribution_pct=0.0 if flat else float(parts[i]) / variance * 100,
+            vol_contribution_pct=0.0 if flat else float(parts[i]) / sd * annualise * 100,
+        )
+        for i, s in enumerate(basis.included)
+    ]
+    return result(
+        len(data),
+        _to_date(data.index[0]),
+        _to_date(data.index[-1]),
+        sd * annualise * 100,
+        basis.reasons,
+        items,
+    )
+
+
+@dataclass(frozen=True)
+class WhatIfWeights:
+    """Weights the user typed in for a what-if, checked. `weights_pct` has every held symbol
+    in the order of the holdings (0 for one left out or set to 0) and can be passed to
+    `risk_window` and `risk_contributions` as it is; `invested_pct` is their sum and
+    `cash_pct = 100 − invested_pct` is what those functions treat as cash earning zero."""
+
+    weights_pct: dict[str, float]
+    invested_pct: float
+    cash_pct: float
+
+
+def what_if_weights(weights_pct: Mapping[str, float], held: Iterable[str]) -> WhatIfWeights:
+    """Validate what-if weights (percent of the same base as the diagnosis: equity with cash
+    when cash is recorded, the invested amount otherwise) over the symbols held today.
+
+    Fails closed with ValueError: a weight that is not a finite number or is negative, a
+    symbol that is not held (a what-if never brings in a new symbol), a sum above 100 (no
+    leverage), or no positive weight at all. A held symbol left out counts as 0 (moved to
+    cash). A sum above 100 by float noise only (`WHAT_IF_SUM_TOL`) is scaled back to 100.
+
+    Cash: whatever the weights leave below 100 is cash at zero return. `risk_window` already
+    works that way (weights are fractions of the base, the rest earns nothing), so the
+    service calls it with `.weights_pct` and the same equity as the diagnosis to get the
+    volatility, `swing_1sigma_krw` and the fixed-weight drawdown of the what-if mix.
+    """
+    symbols = list(held)
+    if not symbols:
+        raise ValueError("held is empty")
+    if len(set(symbols)) != len(symbols):
+        raise ValueError("held has duplicate symbols")
+    unknown = [s for s in weights_pct if s not in symbols]
+    if unknown:
+        names = ", ".join(display_symbol(str(s)) for s in unknown)
+        raise ValueError(WHAT_IF_UNKNOWN_SYMBOL_KO.format(symbols=names))
+    out = {
+        s: _num(f"weights_pct[{s}]", weights_pct[s], lo=0.0) if s in weights_pct else 0.0
+        for s in symbols
+    }
+    total = sum(out.values())
+    if total > 100.0 + WHAT_IF_SUM_TOL:
+        # Ten significant digits: the smallest refused sum (100.000001…) must not print "100".
+        raise ValueError(WHAT_IF_OVER_100_KO.format(total=f"{total:.10g}"))
+    if not any(v > 0 for v in out.values()):
+        raise ValueError(WHAT_IF_ALL_ZERO_KO)
+    if total > 100.0:
+        out = {s: v * (100.0 / total) for s, v in out.items()}
+        total = 100.0
+    return WhatIfWeights(weights_pct=out, invested_pct=total, cash_pct=100.0 - total)
 
 
 @dataclass(frozen=True)
@@ -1080,8 +1579,8 @@ def construct_targets(
             for h in rest:
                 pct[h.symbol], source[h.symbol] = 0.0, "remainder"
             notes.append(
-                f"{label} 종목 목표의 합 {total_explicit:g}%가 자산군 목표 {target:g}%를 넘어 "
-                f"비례로 줄였습니다"
+                f"{label} 종목 목표의 합 {total_explicit:g}%가 {label} 전체 목표 {target:g}%를 "
+                f"넘어 비례로 줄였습니다"
             )
             if rest:
                 notes.append(_remainder_zero_note(label, rest))
@@ -1100,15 +1599,15 @@ def construct_targets(
                 pct[s], source[s] = 0.0, "symbol"
             unallocated += target
             notes.append(
-                f"{label} 종목 목표가 모두 0%라 자산군 목표 {target:g}%를 배분하지 못했습니다"
+                f"{label} 종목 목표가 모두 0%라 {label} 전체 목표 {target:g}%를 나누지 못했습니다"
             )
         elif total_explicit < target - EPS:
             scale = target / total_explicit
             for s, t in explicit.items():
                 pct[s], source[s] = t * scale, "scaled"
             notes.append(
-                f"{label} 종목 목표의 합 {total_explicit:g}%가 자산군 목표 {target:g}%에 못 미쳐 "
-                f"비례로 늘렸습니다"
+                f"{label} 종목 목표의 합 {total_explicit:g}%가 {label} 전체 목표 {target:g}%에 "
+                f"못 미쳐 비례로 늘렸습니다"
             )
         else:
             for s, t in explicit.items():
@@ -1123,7 +1622,7 @@ def construct_targets(
     capped = tuple(s for s in final if final[s] < fractions[s] - EPS)
     left = sum(fractions.values()) - sum(final.values())
     if left > EPS:
-        notes.append(f"비중 상한으로 {left * 100:.1f}%p가 현금으로 남습니다")
+        notes.append(f"최대 비중 때문에 {left * 100:.1f}%포인트가 현금으로 남습니다")
     return TargetPlan(
         targets=final,
         source=source,
@@ -1197,7 +1696,8 @@ def violations(
                 _violation(
                     "position_over_cap",
                     "warn",
-                    f"{w.symbol} 비중 {_fmt_pct(w.weight_pct)}가 상한 {_fmt_pct(cap, 0)}를 넘음",
+                    f"{w.symbol} 비중 {_fmt_pct(w.weight_pct)}가 한 종목 최대 비중 "
+                    f"{_fmt_pct(cap, 0)}를 넘어요",
                     w.weight_pct,
                     cap,
                     w.symbol,
@@ -1208,8 +1708,8 @@ def violations(
             _violation(
                 "crypto_over_cap",
                 "warn",
-                f"코인 합산 비중 {_fmt_pct(exposure.crypto_pct)}가 상한 "
-                f"{_fmt_pct(policy.max_crypto_weight_pct, 0)}를 넘습니다",
+                f"코인 전체 비중 {_fmt_pct(exposure.crypto_pct)}가 코인 전체 최대 비중 "
+                f"{_fmt_pct(policy.max_crypto_weight_pct, 0)}를 넘어요",
                 exposure.crypto_pct,
                 policy.max_crypto_weight_pct,
                 "crypto",
@@ -1228,7 +1728,8 @@ def violations(
                     "class_drift",
                     "warn",
                     f"{CLASS_LABELS_KO[cls]} 비중 {_fmt_pct(now)}가 목표 {_fmt_pct(target)}에서 "
-                    f"{drift:+.1f}%p 벗어났습니다(허용 ±{policy.rebalance_band_pt:g}%p)",
+                    f"{drift:+.1f}%포인트 벗어났어요"
+                    f"(허용 ±{policy.rebalance_band_pt:g}%포인트)",
                     now,
                     target,
                     cls,
@@ -1243,9 +1744,9 @@ def violations(
             _violation(
                 "drawdown_over_tolerance",
                 "warn",
-                f"지금 구성으로 지난 {window_label_ko(risk3y.name)}을 지났다면 가장 깊은 하락이 "
-                f"{_fmt_pct(risk3y.max_drawdown_pct)}로, 적어 둔 허용 낙폭 "
-                f"{_fmt_pct(policy.drawdown_tolerance_pct, 0)}를 넘습니다",
+                f"지금 구성으로 지난 {window_label_ko(risk3y.name)}을 지났다면 고점 대비 하락이 "
+                f"가장 클 때 {_fmt_pct(risk3y.max_drawdown_pct)}로, 적어 둔 견딜 수 있는 하락 "
+                f"{_fmt_pct(policy.drawdown_tolerance_pct, 0)}보다 커요",
                 risk3y.max_drawdown_pct,
                 policy.drawdown_tolerance_pct,
                 risk3y.name,
@@ -1258,8 +1759,8 @@ def violations(
                 _violation(
                     "total_risk_over_cap",
                     "warn",
-                    f"모든 손절선이 닿으면 총자산의 {_fmt_pct(risk)}를 잃어 상한 "
-                    f"{_fmt_pct(policy.max_total_risk_pct, 0)}를 넘습니다",
+                    f"모든 손절선에 닿으면 전체의 {_fmt_pct(risk)}를 잃어 손절선 손실 한도 "
+                    f"{_fmt_pct(policy.max_total_risk_pct, 0)}를 넘어요",
                     risk,
                     policy.max_total_risk_pct,
                 )
@@ -1269,7 +1770,7 @@ def violations(
             _violation(
                 "cash_missing",
                 "info",
-                "현금을 적지 않아 비중과 자산군 목표를 투자금 기준으로 계산했습니다",
+                "현금을 적지 않아 비중과 주식·코인 목표를 투자한 돈 기준으로 계산했어요",
                 None,
                 None,
             )
@@ -1280,7 +1781,7 @@ def violations(
             _violation(
                 "cash_stale",
                 "info",
-                f"현금 기준일이 {age}일 지났습니다. 최신 잔고로 갱신해 주세요",
+                f"현금을 적은 지 {age}일 지났어요. 지금 잔고로 다시 적어 주세요",
                 float(age) if age is not None else None,
                 30.0,
             )
@@ -1293,8 +1794,8 @@ def violations(
                 _violation(
                     "targets_exceed_class",
                     "info",
-                    f"{CLASS_LABELS_KO[cls]} 종목 목표의 합 {explicit:g}%가 자산군 목표 "
-                    f"{target:g}%를 넘어 비례로 줄여 적용했습니다",
+                    f"{CLASS_LABELS_KO[cls]} 종목 목표의 합 {explicit:g}%가 "
+                    f"{CLASS_LABELS_KO[cls]} 전체 목표 {target:g}%를 넘어 비례로 줄여 적용했어요",
                     explicit,
                     target,
                     cls,
@@ -1311,6 +1812,871 @@ def violations(
             )
         )
     return out
+
+
+# --- before a buy ("사기 전 확인") ---------------------------------------------------------------
+
+RiskBasis = Literal["new_lot", "rule_check", "no_stop_basis"]
+
+
+@dataclass(frozen=True)
+class StopBasis:
+    """The held symbol's stop line as the rule check (`rules.evaluate`) built it, so the
+    before-buy check can move it with the post-buy average cost (verifier finding V-1).
+
+    Everything is in the position's trade currency (the rule check's pricing currency: USD
+    for stocks and dollar coins, KRW for won coins), exactly as `RuleService.check_all`
+    reports it for that symbol: `quantity` and `avg_cost` (the check's `quantity` and
+    `avg_cost`), `price` (its `price`), `trailing_high` (`levels.trailing_high`) and
+    `trailing_drop_pct` (`rule.trailing_drop_pct`). `fx_krw` is KRW per unit of that
+    currency today (1.0 for KRW; the service's USD/KRW rate for USD). The stop-loss distance
+    is `pretrade_check`'s own `cut_loss_pct`, so the two cannot disagree.
+    """
+
+    quantity: float
+    avg_cost: float
+    price: float
+    trailing_high: float
+    trailing_drop_pct: float
+    fx_krw: float
+
+    def __post_init__(self) -> None:
+        for name in ("quantity", "avg_cost", "price", "trailing_high", "fx_krw"):
+            x = _num(f"stop_basis.{name}", getattr(self, name))
+            if x <= 0:
+                raise ValueError(f"stop_basis.{name} must be positive")
+            _set(self, name, x)
+        _set(
+            self,
+            "trailing_drop_pct",
+            _open_pct("stop_basis.trailing_drop_pct", self.trailing_drop_pct),
+        )
+
+
+def _stop_price(avg_cost: float, high: float, cut_pct: float, trail_pct: float) -> float:
+    """The rule check's stop: the higher of the average-cost stop and the trailing stop
+    (`rules.evaluate`: `max(cost × (1 − cut), high × (1 − trail))`)."""
+    return max(avg_cost * (1 - cut_pct / 100), high * (1 - trail_pct / 100))
+
+
+def _held_buy_risk(basis: StopBasis, buy_krw: float, cut_pct: float) -> tuple[float, float, float]:
+    """(added loss at the stop line in KRW, stop before, stop after) for a buy of `buy_krw`
+    into a held position at today's price, on the rule check's own arithmetic.
+
+    The new units cost `p`, so the average becomes `a′ = (a·q + p·Δq) / (q + Δq)` with
+    `Δq = buy / (p × fx)`. The trailing high is `max(h, p)` as in `rules.trailing_high`.
+    The stop moves to `s′ = max(a′(1 − c), h(1 − t))`; the rule check counts a position's
+    loss as `max(p − s, 0) × q` (0 once the price is at or under its stop), so the buy adds
+    `max(p − s′, 0)·(q + Δq) − max(p − s, 0)·q`. This is never negative (a higher
+    average-cost stop still adds `c·p·Δq` on the new units), and float noise is clipped at 0.
+    """
+    p, q, a = basis.price, basis.quantity, basis.avg_cost
+    high = max(basis.trailing_high, p)
+    dq = buy_krw / (p * basis.fx_krw)
+    a_after = (a * q + p * dq) / (q + dq)
+    stop = _stop_price(a, high, cut_pct, basis.trailing_drop_pct)
+    stop_after = _stop_price(a_after, high, cut_pct, basis.trailing_drop_pct)
+    old = max(p - stop, 0.0) * q
+    new = max(p - stop_after, 0.0) * (q + dq)
+    return max(new - old, 0.0) * basis.fx_krw, stop, stop_after
+
+
+@dataclass(frozen=True)
+class PretradeItem:
+    """One line of the before-buy check. `status`: "ok" (inside the policy), "warn" (inside
+    but in the last tenth before the limit; for `class_drift`, outside the band but nearer
+    the target than before the buy; `below_stop` is always "warn"), "over" (outside the
+    policy), "unknown" (an input is missing, so nothing is compared). `value` and `limit`
+    share a unit: percent of the base for the caps, class weights (limit = the class
+    target) and the stop-line risk; KRW for `cash` (value = the buy, limit = the recorded
+    cash); both None for `below_stop`. `subject` is the asset class of a `class_drift` line
+    and the symbol of `position_cap` and `below_stop`.
+
+    `status` describes the state after the buy; the next two say what the buy itself did.
+    `status_before` is the status the same check has on today's book, before the buy
+    ("over" for a class outside its band: there is no earlier state to be nearer than;
+    "ok" for `cash` when it is recorded; "unknown" where `status` is "unknown").
+    `effect` is whether the buy moves the check's figure away from its limit or target:
+    - `position_cap`, `crypto_cap`, `total_risk`: the figure after against the figure before;
+      higher is "worse", lower "better" (a stock buy with new money dilutes the coin share).
+    - `class_drift`: |after − target| against |before − target|; larger is "worse". Passing
+      through the target to the far side is judged by that absolute distance alone.
+    - `cash`: "worse" when the buy is larger than the recorded cash (a shortfall), "same"
+      when the cash covers it (how low the cash class ends is the `class_drift` line's job).
+    - "same" within `PCT_TOL` percentage points (float noise); "unknown" when either figure
+      is unknown.
+    When the line ends outside the policy, `detail_ko` closes by saying in plain words
+    whether it was outside before this buy or this buy puts it there."""
+
+    code: str
+    status: CheckStatus
+    label_ko: str
+    detail_ko: str
+    value: float | None
+    limit: float | None
+    subject: str | None = None
+    # Last, with defaults, so items built by hand keep working.
+    status_before: CheckStatus = "unknown"
+    effect: Effect = "unknown"
+
+
+@dataclass(frozen=True)
+class ClassAfter:
+    """One asset class before and after the buy against its policy target (percent of the
+    base; `drift_pt = after − target`). Every figure of the cash row is None when cash is
+    not recorded; stock and crypto targets are then renormalised to the invested amount."""
+
+    asset_class: str
+    label_ko: str
+    before_pct: float | None
+    after_pct: float | None
+    target_pct: float | None
+    drift_pt: float | None
+    within_band: bool | None
+
+
+@dataclass(frozen=True)
+class PretradeCheck:
+    """`pretrade_check`'s answer; see its docstring for the equity basis.
+
+    `new_money_krw` is the part of the buy not paid from recorded cash (all of it when cash
+    is unknown). `room_krw` is the largest buy of this symbol, from today's state, that
+    still ends at or below `cap_pct` (negative: the position is already that much above the
+    cap at today's equity; 0 with no holdings and no cash record, where any buy is 100% of
+    the book; None: the cap is 100% and never binds) and `room_after_krw = room_krw −
+    buy_krw`. A negative `room_after_krw` is the amount by which this buy exceeds the
+    largest buy that stays within the cap. It is not the number of won above the cap after
+    the buy: when the buy brings new money the equity grows with it, so less than that
+    would have to go. `crypto_room_krw` is the same for coins as a whole
+    against the policy's crypto cap, and `crypto_room_after_krw` is set only when the buy
+    is a coin. `total_risk_*_pct` are shares of the holdings' value, the base the rule
+    check reports them on (None when the current figure is unknown).
+
+    `buy_risk_krw` is what the buy adds to the loss if every stop line were reached, and
+    `buy_risk_basis` says how it was found: "new_lot" (a symbol not held: `buy × cut%`, an
+    upper bound on what the rule check will show, since a recent high can only lift the
+    stop), "rule_check" (a held symbol with its `StopBasis`: the rule check's own stop
+    moved with the post-buy average cost, `stop_price_before/after` in the trade currency),
+    "no_stop_basis" (a held symbol without a basis: `buy × cut%` is no bound there, it can
+    be several times too low when the recent-high stop binds, so nothing is computed:
+    `buy_risk_krw` and `total_risk_after_pct` are None and the `total_risk` line is
+    "unknown"). `below_stop_before` is True when a held symbol's price is already at or
+    under its stop line and under its average cost (only known with a `StopBasis`; the
+    rule check's `RuleCheck.below_stop`, ISSUE-073). At or under the stop the rule check
+    counts that position's loss as 0, in profit too (only the recent-high stop hit: the
+    same arithmetic, `below_stop_before` False, no `below_stop` line, the `total_risk` tail
+    says "고점에서 내려옴"). When the buy leaves the price at or under the new stop the added
+    loss really is 0, so `buy_risk_krw` is None, and the `total_risk` line keeps the status
+    its figures give and says the buy's loss is not counted; when the buy pulls the stop
+    line under the price (a lower average cost) the added loss is real and all from this
+    buy, so `buy_risk_krw` is that amount and both lines say the stop moved down. Either
+    way, in a loss, a separate `below_stop` line (status "warn", effect "worse") says the
+    position was under its stop.
+
+    Three summaries of `checks`:
+    - `status`: the worst status after the buy (over > warn > unknown > ok), whatever its
+      cause. A class the buy does not touch but that already sits outside its band makes
+      this "over" for any amount.
+    - `status_from_buy`: the worst status among the checks this buy makes worse (`effect`
+      "worse", or a status that is worse than `status_before`), same precedence; "ok" when
+      the buy worsens nothing that ends "warn" or "over". Checks that are "unknown" are not
+      counted: this says what could be compared, the unknown lines stay in `checks`.
+    - `already_outside`: how many checks were outside the policy before the buy and still
+      are after it, without the buy making them worse (caps, stop-line total: "over" before
+      and after; `class_drift`: outside its band before and after, so a line that is "warn"
+      because it ends nearer its target counts too).
+    No number in the answer is ever NaN or infinite: `pretrade_check` raises ValueError
+    instead of returning one.
+    """
+
+    symbol: str
+    asset_class: AssetClass
+    currency: str
+    buy_krw: float
+    is_new_symbol: bool
+    holdings_after: int
+    cash_known: bool
+    equity_before_krw: float
+    equity_after_krw: float
+    invested_before_krw: float
+    invested_after_krw: float
+    new_money_krw: float
+    buy_pct_equity: float
+    weight_before_pct: float
+    weight_after_pct: float
+    cap_pct: float
+    room_krw: float | None
+    room_after_krw: float | None
+    crypto_before_pct: float
+    crypto_after_pct: float
+    crypto_cap_pct: float
+    crypto_room_krw: float | None
+    crypto_room_after_krw: float | None
+    usd_before_pct: float
+    usd_after_pct: float
+    classes: tuple[ClassAfter, ...]
+    band_pt: float
+    cut_loss_pct: float
+    buy_risk_krw: float | None
+    total_risk_before_pct: float | None
+    total_risk_after_pct: float | None
+    total_risk_cap_pct: float
+    cash_before_krw: float | None
+    cash_after_krw: float | None
+    cash_shortfall_krw: float | None
+    checks: tuple[PretradeItem, ...]
+    status: CheckStatus
+    headline_ko: str
+    caveats: tuple[str, ...]
+    # Last, with defaults, so a result built by hand keeps working.
+    status_from_buy: CheckStatus = "ok"
+    already_outside: int = 0
+    buy_risk_basis: RiskBasis = "new_lot"
+    below_stop_before: bool = False
+    stop_price_before: float | None = None
+    stop_price_after: float | None = None
+
+
+def pretrade_new_symbol_trail_ko(days: int, trail: str, asset_class: str) -> str:
+    """The first-buy note beside the stop line: the recent high counts the last `days`
+    daily closes, in "거래일" for a stock and "일" for a coin (`day_unit_ko`, ISSUE-075).
+    `trail` is the trailing drop as the screen writes it (e.g. "20")."""
+    if isinstance(days, bool) or not isinstance(days, int) or days < 1:
+        raise ValueError("days must be a positive whole number")
+    return PRETRADE_NEW_SYMBOL_TRAIL_UNIT_KO.format(
+        days=days, unit=day_unit_ko(asset_class), trail=trail
+    )
+
+
+def pretrade_effect_label_ko(code: str, effect: str) -> str:
+    """The words for one line's `effect`, naming the line's own figure ("이 종목 비중이
+    커져요" on a cap line, "목표 비중에서 멀어져요" on a class line). Falls back to the
+    generic `PRETRADE_EFFECT_LABELS_KO`; an unknown effect is a ValueError."""
+    if effect not in PRETRADE_EFFECT_LABELS_KO:
+        raise ValueError(f"unknown effect {effect!r}")
+    return PRETRADE_EFFECT_BY_CODE_KO.get(code, {}).get(effect, PRETRADE_EFFECT_LABELS_KO[effect])
+
+
+_STATUS_RANK: dict[str, int] = {"ok": 0, "unknown": 1, "warn": 2, "over": 3}
+
+
+def _won(x: float) -> str:
+    return f"{x:,.0f}원"
+
+
+def _won_excess(x: float) -> str:
+    """An amount that is known to be above zero: under one won it reads "1원 미만", never
+    "0원" (which next to an "over" would contradict it)."""
+    return PRETRADE_SUB_WON_KO if x < 1.0 else _won(x)
+
+
+def _effect(before: float | None, after: float | None) -> Effect:
+    """How a figure for which larger is further from the policy moved with the buy."""
+    if before is None or after is None:
+        return "unknown"
+    if after > before + PCT_TOL:
+        return "worse"
+    if after < before - PCT_TOL:
+        return "better"
+    return "same"
+
+
+def _origin_note(outside_before: bool, outside_after: bool, effect: Effect, pushed: str) -> str:
+    """The tail of a line that ends outside the policy: outside already, or put there by
+    this buy (`pushed`). Empty when the line ends inside."""
+    if not outside_after:
+        return ""
+    if not outside_before:
+        return f" · {pushed}"
+    if effect == "worse":
+        return f" · {PRETRADE_ALREADY_OUT_WORSE_KO}"
+    if effect == "better":
+        return f" · {PRETRADE_ALREADY_OUT_BETTER_KO}"
+    return f" · {PRETRADE_ALREADY_OUT_KO}"
+
+
+def _require_finite(name: str, value: object) -> None:
+    """Fail closed if any number inside `value` (a dataclass turned into dicts, lists and
+    tuples) is NaN or infinite, naming where it is."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            _require_finite(f"{name}.{key}", item)
+    elif isinstance(value, list | tuple):
+        for i, item in enumerate(value):
+            _require_finite(f"{name}[{i}]", item)
+    elif isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(f"{name} is not a finite number (the inputs are out of range)")
+
+
+def _limit_status(value: float, limit: float, near: float) -> CheckStatus:
+    if value > limit + PCT_TOL:
+        return "over"
+    if value > limit * near + PCT_TOL:
+        return "warn"
+    return "ok"
+
+
+def _buy_room_krw(value: float, invested: float, cash: float, cap_pct: float) -> float | None:
+    """The largest further buy of a bucket worth `value` (a symbol, or all coins) that keeps
+    it at or below `cap_pct` of equity, paid from `cash` first (equity unchanged) and beyond
+    that with new money (equity grows by the excess). Zero or negative when the bucket is
+    already at or above the cap: the amount above it at today's equity. None when the cap is
+    100%: no buy can pass it."""
+    if cap_pct >= 100.0 - PCT_TOL:
+        return None
+    cap = cap_pct / 100.0
+    gap = cap * (invested + cash) - value
+    if gap <= cash:
+        return gap
+    return (cap * invested - value) / (1.0 - cap)
+
+
+def pretrade_check(
+    holdings: Sequence[HoldingView],
+    cash_krw: float | None,
+    policy: Policy,
+    cap_pct_of: Callable[[str], float],
+    *,
+    symbol: str,
+    asset_class: AssetClass,
+    currency: str,
+    buy_krw: float,
+    cut_loss_pct: float,
+    total_risk_pct_equity: float | None,
+    near: float = PRETRADE_NEAR_LIMIT,
+    stop_basis: StopBasis | None = None,
+) -> PretradeCheck:
+    """Where the holdings would stand against the user's own policy right after buying
+    `buy_krw` of `symbol` at today's price. Arithmetic on the policy and today's values: no
+    forecast, no advice on what to buy, nothing placed.
+
+    Inputs: `cap_pct_of(symbol)` is the symbol's cap in percent as the service gets it from
+    `policy.limits(...)` (`limits.symbol_cap(s) * 100`, so the index fund exception D-025
+    is in it). `cut_loss_pct` is the symbol's resolved stop distance from the rule settings.
+    `total_risk_pct_equity` is the rule check's sum (loss if every stop-loss fired, as a
+    share of the holdings' value); None when it could not be computed, except that with no
+    holdings it is 0 by definition.
+
+    Equity basis:
+    - Cash recorded and enough: the buy moves cash into the position, so equity is
+      unchanged (`equity_after = equity_before = holdings + cash`) and cash falls by the buy.
+    - Cash not recorded (`cash_krw=None`): the app cannot know where the money comes from,
+      so the buy counts as new money: `equity_before = holdings`,
+      `equity_after = holdings + buy_krw`. A caveat says so, and class targets are the
+      stock and crypto targets renormalised to the invested amount, as in `violations`.
+    - Cash recorded but smaller than the buy: the cash goes to zero and the shortfall counts
+      as new money (`equity_after = equity_before + shortfall`), so the weights still add up
+      to 100; the `cash` check is "over" and a caveat names the shortfall.
+
+    Stop-line risk: the total after is
+    `(total_risk_pct_equity × holdings + buy_risk_krw) / (holdings + buy_krw)`, on the rule
+    check's base (the holdings' value). `buy_risk_krw` depends on the symbol:
+    - Not held: `buy_krw × cut_loss_pct%`. The new lot's average cost is today's price, so
+      its average-cost stop sits `cut_loss_pct` below; the rule check's stop is the higher
+      of that and the trailing stop, so this is an upper bound (`buy_risk_basis="new_lot"`).
+    - Held, with `stop_basis` (the rule check's figures for that symbol): the stop the rule
+      check would use after the buy, `max(a′(1 − cut), high(1 − trail))` with `a′` the
+      post-buy average cost, and the added loss `(p − stop′)·q′ − (p − stop)·q` (each term
+      floored at 0, as the rule check counts a position under its stop as 0). Then the total
+      after is the figure the rule check would show after the buy at today's price
+      (`"rule_check"`). With the average-cost stop binding before and after, this equals
+      `buy × cut%`; with the trailing stop binding, each new unit risks `p − high(1 − trail)`,
+      which can be more (V-1).
+      If the price is already at or under the stop before the buy, the rule check counts
+      that position's loss as 0. If the price is still at or under the stop after the
+      buy, the added loss is 0 and no won figure is given (`buy_risk_krw` None); the
+      `total_risk` line keeps its own status on the rule check's total after the buy and
+      says the buy's loss is not counted. If the buy lowers the average cost enough that
+      the new stop sits under the price, the rule check counts the position again:
+      `buy_risk_krw` is that added loss (all of it from this buy) and both lines say so
+      (`PRETRADE_RISK_STOP_MOVED_KO` / `_TAIL_KO`).
+      "Under the stop line" is the rule check's own word (`RuleCheck.below_stop`, ISSUE-073):
+      price at or under the stop AND under the average cost. Only then is
+      `below_stop_before` True and a separate `below_stop` line given ("warn" before and
+      after, effect "worse": a buy under the stop line, so it counts in `status_from_buy`)
+      with the price and the stop(s) in won. In profit with only the recent-high stop hit
+      there is no such line: the `total_risk` tail says "고점에서 내려옴"
+      (`PRETRADE_RISK_OFF_HIGH_KO`), with the same arithmetic.
+    - Held, without `stop_basis` (`"no_stop_basis"`): `buy × cut%` is no bound here (it
+      can be several times too low when the recent-high stop binds), so the line is
+      "unknown" with `PRETRADE_RISK_NO_BASIS_KO`, and `buy_risk_krw` and
+      `total_risk_after_pct` are None.
+    Fees and taxes are not included.
+
+    Checks, in this order: `position_cap`, `crypto_cap`, `class_drift` for stock, crypto and
+    (cash recorded) cash, `total_risk`, `below_stop` (only when `below_stop_before`),
+    `cash`. A symbol not held today only sets
+    `is_new_symbol` and a caveat: the policy has no rule about it. Each check carries the
+    state after the buy (`status`), the state before it (`status_before`) and what the buy
+    did (`effect`); `PretradeCheck` sums them up as `status`, `status_from_buy` and
+    `already_outside`, so "this buy takes it outside" and "it was outside already" are
+    told apart.
+
+    Boundaries (pinned by tests):
+    - A value above its limit by more than `PCT_TOL` (1e-9 percentage points) is "over", so
+      a buy of exactly `room_krw` lands on the cap and is not over. "warn" starts strictly
+      above `near` (90%) of the limit: exactly 90% is still "ok", exactly on the limit is
+      "warn".
+    - `class_drift`: a drift of exactly the band is inside ("ok"). Outside the band it is
+      "warn" when the absolute distance to the target is smaller than before the buy, else
+      "over"; passing through the target to the far side counts as nearer when that
+      distance is smaller (+10 → −8 is "warn", +10 → −10 is "over").
+    - With no holdings and no cash record `room_krw` is 0: any buy is 100% of the book. A
+      cap of 100% gives `room_krw = None`.
+    - A negative `room_after_krw` is how much this buy exceeds the largest buy that stays
+      within the cap (not the won above the cap after the buy); the text says it that way,
+      and an excess under one won reads "1원 미만", never "0원".
+
+    Fails closed with ValueError:
+    - `buy_krw` not a finite number of at least one won (`PRETRADE_MIN_BUY_KRW`, V-5); a
+      negative or non-finite cash; a cap outside [0, 100]; `near` outside (0, 1].
+    - `stop_basis` given for a symbol that is not held, or with a quantity that differs
+      from the holding's (relative 1e-9): the basis must be that position's.
+    - `cut_loss_pct` outside the open interval (0, 100): 0 and 100 are refused too.
+    - `total_risk_pct_equity` negative, non-finite or above `MAX_TOTAL_RISK_PCT` (100): the
+      loss at the stop lines cannot be more than what is held.
+    - a class or currency that is not allowed (stocks are USD only) or that differs from
+      the position already held.
+    - a symbol that is not in its resolved form: empty, with surrounding whitespace, or
+      differing from a held symbol only by letter case ("aaa" against a held "AAA" would
+      otherwise pass as a new symbol with a weight of 0). The service must pass the
+      resolved ticker, exactly as the holdings spell it.
+    - any figure of the answer that is not a finite number (amounts so large that the
+      arithmetic overflows): nothing non-finite is ever returned.
+    """
+    _check_holdings(holdings)
+    if not isinstance(symbol, str) or not symbol.strip():
+        raise ValueError("symbol must not be empty")
+    if symbol != symbol.strip():
+        raise ValueError("symbol must not have surrounding whitespace: pass the resolved ticker")
+    for h in holdings:
+        if h.symbol != symbol and h.symbol.casefold() == symbol.casefold():
+            raise ValueError(
+                f"symbol {symbol} differs from the held {h.symbol} only by case: "
+                "pass the resolved ticker"
+            )
+    if asset_class not in ("stock", "crypto"):
+        raise ValueError(f"{symbol}: asset_class must be stock or crypto")
+    if currency not in ("USD", "KRW"):
+        raise ValueError(f"{symbol}: currency must be USD or KRW")
+    if asset_class == "stock" and currency != "USD":
+        raise ValueError(f"{symbol}: stocks are recorded in USD only")
+    buy = _num("buy_krw", buy_krw)
+    if buy < PRETRADE_MIN_BUY_KRW:
+        raise ValueError("buy_krw must be positive and at least 1 won")
+    cut = _open_pct("cut_loss_pct", cut_loss_pct)
+    near_share = _num("near", near)
+    if not 0.0 < near_share <= 1.0:
+        raise ValueError("near must be in (0, 1]")
+    cash = _cash(cash_krw)
+    cap_pct = _num(f"cap_pct_of({symbol})", cap_pct_of(symbol), lo=0.0, hi=100.0)
+    held = next((h for h in holdings if h.symbol == symbol), None)
+    if held is not None and held.asset_class != asset_class:
+        raise ValueError(f"{symbol}: held as {held.asset_class}, not {asset_class}")
+    if held is not None and held.currency != currency:
+        raise ValueError(f"{symbol}: held in {held.currency}, not {currency}")
+    if stop_basis is not None:
+        if not isinstance(stop_basis, StopBasis):
+            raise ValueError("stop_basis must be a StopBasis")
+        if held is None:
+            raise ValueError(f"{symbol}: stop_basis given for a symbol that is not held")
+        if not math.isclose(stop_basis.quantity, held.quantity, rel_tol=1e-9, abs_tol=0.0):
+            raise ValueError(
+                f"{symbol}: stop_basis.quantity {stop_basis.quantity:g} differs from the "
+                f"held quantity {held.quantity:g}"
+            )
+    risk_before: float | None
+    if total_risk_pct_equity is None:
+        risk_before = None if holdings else 0.0
+    else:
+        risk_before = _num(
+            "total_risk_pct_equity", total_risk_pct_equity, lo=0.0, hi=MAX_TOTAL_RISK_PCT
+        )
+
+    # --- the two states ----------------------------------------------------------------
+    before = exposure(holdings, cash)
+    invested = before.invested_krw
+    equity_before = before.equity_krw
+    cash_before = cash or 0.0
+    paid_from_cash = min(buy, cash_before)
+    new_money = buy - paid_from_cash
+    invested_after = invested + buy
+    equity_after = equity_before + new_money
+    cash_after = cash_before - paid_from_cash
+
+    def share(amount: float, equity: float) -> float:
+        return amount / equity * 100 if equity > 0 else 0.0
+
+    value = held.value_krw if held is not None else 0.0
+    crypto = sum(h.value_krw for h in holdings if h.asset_class == "crypto")
+    stock = invested - crypto
+    usd = sum(h.value_krw for h in holdings if h.currency == "USD")
+    crypto_after = crypto + (buy if asset_class == "crypto" else 0.0)
+    stock_after = stock + (buy if asset_class == "stock" else 0.0)
+    usd_after = usd + (buy if currency == "USD" else 0.0)
+
+    weight_before = share(value, equity_before)
+    weight_after = share(value + buy, equity_after)
+    crypto_before_pct = share(crypto, equity_before)
+    crypto_after_pct = share(crypto_after, equity_after)
+    crypto_cap = policy.max_crypto_weight_pct
+    room = _buy_room_krw(value, invested, cash_before, cap_pct)
+    room_after = None if room is None else room - buy
+    crypto_room = _buy_room_krw(crypto, invested, cash_before, crypto_cap)
+    crypto_room_after = (
+        crypto_room - buy if crypto_room is not None and asset_class == "crypto" else None
+    )
+
+    checks: list[PretradeItem] = []
+    caveats: list[str] = []
+    outside_already = 0
+
+    def add(
+        code: str,
+        status: CheckStatus,
+        status_before: CheckStatus,
+        effect: Effect,
+        detail: str,
+        value: float | None,
+        limit: float | None,
+        subject: str | None = None,
+        *,
+        outside: tuple[bool, bool] = (False, False),
+        pushed: str = PRETRADE_PUSHED_OVER_KO,
+    ) -> None:
+        """Append one check; `outside` is (before, after) the buy and decides the tail of
+        the text and whether the line counts as outside already."""
+        nonlocal outside_already
+        was_out, is_out = outside
+        if was_out and is_out and effect != "worse":
+            outside_already += 1
+        checks.append(
+            PretradeItem(
+                code,
+                status,
+                PRETRADE_LABELS_KO[code],
+                detail + _origin_note(was_out, is_out, effect, pushed),
+                value,
+                limit,
+                subject,
+                status_before,
+                effect,
+            )
+        )
+
+    def cap_line(
+        code: str, detail: str, was: float, now: float, limit: float, subject: str
+    ) -> None:
+        """A check against an upper limit in percent of the base (higher is worse)."""
+        status = _limit_status(now, limit, near_share)
+        status_before = _limit_status(was, limit, near_share)
+        add(
+            code,
+            status,
+            status_before,
+            _effect(was, now),
+            detail,
+            now,
+            limit,
+            subject,
+            outside=(status_before == "over", status == "over"),
+        )
+
+    # --- symbol cap ----------------------------------------------------------------------
+    detail = (
+        f"{display_symbol(symbol)} 사면 비중 {_fmt_pct(weight_after)} · 최대 {cap_pct:g}% "
+        f"(지금 {_fmt_pct(weight_before)})"
+    )
+    if room is not None and room_after is not None:
+        # Keyed on the statuses, so the words never contradict them over float noise.
+        if _limit_status(weight_after, cap_pct, near_share) != "over":
+            detail += f" · 최대까지 {_won(room_after if room_after > 0 else 0.0)} 남음"
+        elif _limit_status(weight_before, cap_pct, near_share) == "over":
+            # Above the cap before the buy: this one is won above the cap at today's equity.
+            detail += f" · 지금도 최대보다 {_won_excess(max(-room, 0.0))} 많음"
+        else:
+            fits = _won(max(room, 0.0))
+            excess = _won_excess(max(-room_after, 0.0))
+            detail += f" · 최대 비중 안에서 살 수 있는 금액 {fits}보다 {excess} 많음"
+    cap_line("position_cap", detail, weight_before, weight_after, cap_pct, symbol)
+
+    # --- crypto cap ----------------------------------------------------------------------
+    cap_line(
+        "crypto_cap",
+        f"코인 전체 사면 {_fmt_pct(crypto_after_pct)} · 최대 {crypto_cap:g}% "
+        f"(지금 {_fmt_pct(crypto_before_pct)})",
+        crypto_before_pct,
+        crypto_after_pct,
+        crypto_cap,
+        "crypto",
+    )
+
+    # --- class targets -------------------------------------------------------------------
+    targets = _class_targets(policy, cash is not None)
+    band = policy.rebalance_band_pt
+    class_before: dict[str, float | None] = {
+        "stock": before.stock_pct,
+        "crypto": crypto_before_pct,
+        "cash": before.cash_pct,
+    }
+    class_after: dict[str, float | None] = {
+        "stock": share(stock_after, equity_after),
+        "crypto": crypto_after_pct,
+        "cash": None if cash is None else share(cash_after, equity_after),
+    }
+    classes: list[ClassAfter] = []
+    for cls in CLASSES:
+        target, was, now = targets[cls], class_before[cls], class_after[cls]
+        label = CLASS_LABELS_KO[cls]
+        if target is None or was is None or now is None:
+            classes.append(ClassAfter(cls, label, was, now, target, None, None))
+            continue
+        drift = now - target
+        drift_before = was - target
+        inside = abs(drift) <= band + PCT_TOL
+        inside_before = abs(drift_before) <= band + PCT_TOL
+        classes.append(ClassAfter(cls, label, was, now, target, drift, inside))
+        status: CheckStatus = "ok"
+        if not inside:
+            status = "warn" if abs(drift) < abs(drift_before) - PCT_TOL else "over"
+        add(
+            "class_drift",
+            status,
+            "ok" if inside_before else "over",
+            _effect(abs(drift_before), abs(drift)),
+            f"{label} 사면 {_fmt_pct(now)} · 목표 {_fmt_pct(target)} · "
+            f"차이 {drift:+.1f}%포인트 (허용 ±{band:g}%포인트, 지금 {_fmt_pct(was)})",
+            now,
+            target,
+            cls,
+            outside=(not inside_before, not inside),
+            pushed=PRETRADE_PUSHED_OUT_KO,
+        )
+
+    # --- stop-line risk ------------------------------------------------------------------
+    stop_before: float | None = None
+    stop_after: float | None = None
+    at_stop = False
+    below_stop = False
+    risk_basis: RiskBasis
+    added_krw: float | None
+    if held is None:
+        risk_basis = "new_lot"
+        added_krw = buy * cut / 100.0
+        caveats.append(PRETRADE_RISK_BASIS_KO.format(cut=f"{cut:g}"))
+    elif stop_basis is not None:
+        risk_basis = "rule_check"
+        added_krw, stop_before, stop_after = _held_buy_risk(stop_basis, buy, cut)
+        # The rule check counts the position's loss as 0 once the price is at or under the
+        # stop (`at_stop`, the arithmetic below), but it calls that "손절선 아래" only in a
+        # loss (`RuleCheck.below_stop`: price <= stop and price < average cost, ISSUE-073).
+        # In profit with only the recent-high stop hit it is "고점에서 내려옴", no warning.
+        at_stop = stop_basis.price <= stop_before
+        below_stop = at_stop and stop_basis.price < stop_basis.avg_cost
+        caveats.append(
+            PRETRADE_RISK_HELD_KO.format(cut=f"{cut:g}", trail=f"{stop_basis.trailing_drop_pct:g}")
+        )
+    else:
+        risk_basis = "no_stop_basis"
+        added_krw = None
+    # Under the stop before the buy, the buy can still pull the stop line under the price
+    # (a lower average cost): the rule check then counts the position again and the whole
+    # amount comes from this buy (`stop_moved`). Only when the price stays at or under the
+    # new stop is the added loss really 0, and then no figure is handed out (it would read
+    # as "no risk"). This arithmetic keys on `at_stop` (in a loss or not); only the warning
+    # line and its words key on `below_stop`.
+    stop_moved = at_stop and added_krw is not None and added_krw > 0.0
+    buy_risk: float | None = None if at_stop and not stop_moved else added_krw
+    # The `total_risk` tail when the buy's loss is not counted: "이미 손절선 아래" in a loss,
+    # the rule check's grey trend words in profit.
+    not_counted = PRETRADE_RISK_NOT_COUNTED_KO if below_stop else PRETRADE_RISK_OFF_HIGH_KO
+    risk_cap = policy.max_total_risk_pct
+    risk_after: float | None = None
+    below_note = ""
+    if below_stop and stop_basis is not None and stop_before is not None:
+        fx_b = stop_basis.fx_krw
+        if stop_moved and stop_after is not None and added_krw is not None:
+            below_note = PRETRADE_RISK_STOP_MOVED_KO.format(
+                price=_won(stop_basis.price * fx_b),
+                stop=_won(stop_before * fx_b),
+                stop_after=_won(stop_after * fx_b),
+                added=_won(added_krw),
+            )
+        else:
+            below_note = PRETRADE_RISK_BELOW_STOP_KO.format(
+                price=_won(stop_basis.price * fx_b), stop=_won(stop_before * fx_b)
+            )
+    now_tail = (
+        f" (지금 {_fmt_pct(risk_before)} · 한도 {risk_cap:g}%)" if risk_before is not None else ""
+    )
+    if added_krw is None:
+        add(
+            "total_risk",
+            "unknown",
+            "unknown",
+            "unknown",
+            f"{PRETRADE_RISK_NO_BASIS_KO}{now_tail}",
+            None,
+            risk_cap,
+        )
+    elif risk_before is None:
+        if stop_moved:
+            tail = f"({PRETRADE_RISK_STOP_MOVED_TAIL_KO.format(added=_won(added_krw))})"
+        elif at_stop:
+            tail = f" · {not_counted}"
+        else:
+            tail = f"(이 매수로 늘어나는 손절선 손실 {_won(added_krw)})"
+        add(
+            "total_risk",
+            "unknown",
+            "unknown",
+            "unknown",
+            f"{PRETRADE_RISK_UNKNOWN_KO}{tail}",
+            None,
+            risk_cap,
+        )
+    else:
+        # The line keeps the status its own figures give; being under the stop line is a
+        # separate fact with its own line ("below_stop" below), so "기준 가까움" never sits
+        # next to a total far under the limit.
+        risk_after = (risk_before / 100.0 * invested + added_krw) / invested_after * 100
+        risk_status = _limit_status(risk_after, risk_cap, near_share)
+        risk_status_before = _limit_status(risk_before, risk_cap, near_share)
+        head = (
+            f"모든 손절선에 닿으면 가진 종목 평가액의 {_fmt_pct(risk_after)} · "
+            f"한도 {risk_cap:g}% (지금 {_fmt_pct(risk_before)}"
+        )
+        if stop_moved:
+            detail = f"{head}, {PRETRADE_RISK_STOP_MOVED_TAIL_KO.format(added=_won(added_krw))})"
+        elif at_stop:
+            detail = f"{head}) · {not_counted}"
+        else:
+            detail = f"{head}, 이 매수로 늘어나는 손실 {_won(added_krw)})"
+        add(
+            "total_risk",
+            risk_status,
+            risk_status_before,
+            _effect(risk_before, risk_after),
+            detail,
+            risk_after,
+            risk_cap,
+            outside=(risk_status_before == "over", risk_status == "over"),
+        )
+
+    # --- already under the stop line ------------------------------------------------------
+    # Its own line: the price sits at or under the rule check's stop before the buy, and
+    # this buy puts more money there. "warn" before and after (no limit is crossed, it is
+    # the moment to pause), effect "worse" (more money under the stop line), so it counts
+    # in `status_from_buy`. Never "over" and never "outside already".
+    if below_note:
+        add("below_stop", "warn", "warn", "worse", below_note, None, None, symbol)
+
+    # --- cash ----------------------------------------------------------------------------
+    shortfall: float | None = None
+    if cash is None:
+        add(
+            "cash",
+            "unknown",
+            "unknown",
+            "unknown",
+            "현금을 적지 않아 확인할 수 없어요",
+            buy,
+            None,
+        )
+        caveats.append(PRETRADE_CASH_UNKNOWN_KO)
+        caveats.append(CASH_UNKNOWN_TARGET_NOTE_KO)
+    else:
+        shortfall = new_money
+        if shortfall > EPS:
+            # The sentence already says the buy is larger than the cash: no tail is added.
+            add(
+                "cash",
+                "over",
+                "ok",
+                "worse",
+                f"현금 {_won(cash)}이 매수 금액 {_won(buy)}보다 {_won_excess(shortfall)} 적습니다",
+                buy,
+                cash,
+            )
+            caveats.append(
+                PRETRADE_CASH_SHORT_SUB_WON_KO
+                if shortfall < 1.0
+                else PRETRADE_CASH_SHORT_KO.format(short=f"{shortfall:,.0f}")
+            )
+        else:
+            add(
+                "cash",
+                "ok",
+                "ok",
+                "same",
+                f"현금 {_won(cash)} → 사면 {_won(cash_after)}",
+                buy,
+                cash,
+            )
+
+    holdings_after = len(holdings) + (1 if held is None else 0)
+    if held is None:
+        caveats.append(PRETRADE_NEW_SYMBOL_KO.format(n=holdings_after))
+    caveats.append(DISCLAIMER_KO)
+
+    from_buy = [
+        c.status
+        for c in checks
+        if c.status != "unknown"
+        and (c.effect == "worse" or _STATUS_RANK[c.status] > _STATUS_RANK[c.status_before])
+    ]
+
+    result = PretradeCheck(
+        symbol=symbol,
+        asset_class=asset_class,
+        currency=currency,
+        buy_krw=buy,
+        is_new_symbol=held is None,
+        holdings_after=holdings_after,
+        cash_known=cash is not None,
+        equity_before_krw=equity_before,
+        equity_after_krw=equity_after,
+        invested_before_krw=invested,
+        invested_after_krw=invested_after,
+        new_money_krw=new_money,
+        buy_pct_equity=share(buy, equity_after),
+        weight_before_pct=weight_before,
+        weight_after_pct=weight_after,
+        cap_pct=cap_pct,
+        room_krw=room,
+        room_after_krw=room_after,
+        crypto_before_pct=crypto_before_pct,
+        crypto_after_pct=crypto_after_pct,
+        crypto_cap_pct=crypto_cap,
+        crypto_room_krw=crypto_room,
+        crypto_room_after_krw=crypto_room_after,
+        usd_before_pct=share(usd, equity_before),
+        usd_after_pct=share(usd_after, equity_after),
+        classes=tuple(classes),
+        band_pt=band,
+        cut_loss_pct=cut,
+        buy_risk_krw=buy_risk,
+        total_risk_before_pct=risk_before,
+        total_risk_after_pct=risk_after,
+        total_risk_cap_pct=risk_cap,
+        cash_before_krw=cash,
+        cash_after_krw=None if cash is None else cash_after,
+        cash_shortfall_krw=shortfall,
+        checks=tuple(checks),
+        status=max((c.status for c in checks), key=lambda s: _STATUS_RANK[s]),
+        headline_ko=PRETRADE_HEADLINE_KO,
+        caveats=tuple(caveats),
+        status_from_buy=max(from_buy, key=lambda s: _STATUS_RANK[s], default="ok"),
+        already_outside=outside_already,
+        buy_risk_basis=risk_basis,
+        below_stop_before=below_stop,
+        stop_price_before=stop_before,
+        stop_price_after=stop_after,
+    )
+    # The last line of defence: amounts large enough to overflow must not come back as inf
+    # or NaN (strict JSON refuses both), whatever path produced them.
+    _require_finite("pretrade_check", asdict(result))
+    return result
 
 
 # --- goal arithmetic ------------------------------------------------------------------------------
@@ -1411,12 +2777,14 @@ def _closes_by_symbol(closes: Mapping[str, pd.Series]) -> dict[str, pd.Series]:
 def chasing_buys(
     trades: Iterable[TradeView],
     closes: Mapping[str, pd.Series],
-    lookback: int = 20,
-    threshold_pct: float = 15.0,
+    lookback: int = CHASING_LOOKBACK,
+    threshold_pct: float = CHASING_THRESHOLD_PCT,
 ) -> tuple[list[Flag], int]:
     """Buys made right after a run-up: the last close before the trade date is more than
     `threshold_pct` above the close `lookback` bars earlier. Returns the flags and how many
-    buys were skipped for lack of bars (fewer than `lookback + 1` before the trade)."""
+    buys were not judged: too few bars (fewer than `lookback + 1` before the trade) or a
+    roughly picked date (`date_estimated`; `count_date_estimated` tells how many of those)
+    or an imported snapshot (`origin == "import"`; `count_imported`)."""
     if lookback < 1:
         raise ValueError("lookback must be at least 1")
     threshold = _num("threshold_pct", threshold_pct, lo=0.0)
@@ -1425,6 +2793,9 @@ def chasing_buys(
     skipped = 0
     for t in _ordered(trades):
         if t.side != "buy":
+            continue
+        if _not_judged(t):
+            skipped += 1
             continue
         s = series.get(t.symbol)
         if s is None:
@@ -1444,7 +2815,8 @@ def chasing_buys(
                 _flag(
                     "chasing_buy",
                     t,
-                    f"매수 전 {lookback}봉 동안 {run_up:+.1f}% 오른 뒤 샀습니다",
+                    f"매수 전 {lookback}{day_unit_ko(t.asset_class)} 동안 "
+                    f"{run_up:+.1f}% 오른 뒤 샀습니다",
                     run_up,
                 )
             )
@@ -1455,10 +2827,15 @@ def averaging_down_below_cut(
     trades: Iterable[TradeView], cut_pct_of: Callable[[str, str], float]
 ) -> list[Flag]:
     """Buys into an existing position at or below its stop-loss price (`avg_cost_before ×
-    (1 − cut%)`, the cut percent from `cut_pct_of(symbol, asset_class)`)."""
+    (1 − cut%)`, the cut percent from `cut_pct_of(symbol, asset_class)`). A buy with a
+    roughly picked date is not judged: its place in the order of trades, and so the
+    average cost before it, is a guess too. Nor is an imported snapshot: no buy was decided
+    on that day."""
     flags: list[Flag] = []
     for t in _ordered(trades):
         if t.side != "buy" or t.qty_before <= 0 or t.avg_cost_before is None:
+            continue
+        if _not_judged(t):
             continue
         cut = _num(f"cut_pct_of({t.symbol})", cut_pct_of(t.symbol, t.asset_class), lo=0.0)
         level = t.avg_cost_before * (1.0 - cut / 100)
@@ -1516,8 +2893,10 @@ def rule_lag(
 
 def monthly_trade_counts(trades: Iterable[TradeView]) -> list[MonthCount]:
     """Buys and sells per calendar month from the first to the last trade, months without
-    trades included as zeros (so averages count them)."""
-    ordered = _ordered(trades)
+    trades included as zeros (so averages count them). Trades with a roughly picked date
+    and imported snapshots are left out: holdings brought in on one day would read as a
+    busy month."""
+    ordered = [t for t in _ordered(trades) if not _not_judged(t)]
     if not ordered:
         return []
     counts: dict[str, list[int]] = {}
@@ -1550,10 +2929,13 @@ def overtrading(
 
 
 def quick_rebuy_after_loss(trades: Iterable[TradeView], days: int = 10) -> list[Flag]:
-    """Buys of a symbol within `days` after it was sold below its average cost."""
+    """Buys of a symbol within `days` after it was sold below its average cost. A sell or a
+    buy with a roughly picked date is not paired: the gap between them would be a guess.
+    An imported snapshot is not a re-buy either (each trade's `avg_cost_before` already
+    carries it, so leaving it out does not change any loss)."""
     if days < 0:
         raise ValueError("days must not be negative")
-    ordered = _ordered(trades)
+    ordered = [t for t in _ordered(trades) if not _not_judged(t)]
     flags: list[Flag] = []
     flagged: set[int] = set()
     for i, sell in enumerate(ordered):
@@ -1580,19 +2962,689 @@ def quick_rebuy_after_loss(trades: Iterable[TradeView], days: int = 10) -> list[
     return flags
 
 
+# --- "이 종목을 지금 알기": facts about a symbol's past prices ------------------------------------
+
+# The 52-week / one-year window, in calendar days back from `today`.
+PRICE_FACTS_YEAR_DAYS = 365
+# A recent change smaller than this (percent, either way) reads "거의 그대로".
+PRICE_FACTS_FLAT_PCT = 0.05
+PRICE_FACTS_CAVEAT_KO = "지난 종가로 계산한 사실이에요. 과거는 미래를 보장하지 않습니다."
+PRICE_FACTS_SHORT_KO = "지난 시세가 {n}일치뿐이라 계산하지 못했어요({need}일치가 있어야 해요)"
+PRICE_FACTS_PARTIAL_KO = "1년치 시세가 없어 {first}부터 있는 시세로 계산했어요"
+PRICE_FACTS_CHASING_TERM_KO = "급등 뒤 매수"
+
+
+def won_ko(amount: float) -> str:
+    """A KRW amount in the words people say: "8,500원", "5만 5,000원", "55만원",
+    "1,234만원", "1억 2,000만원". Below 100만원 to the nearest 1,000원, above it to the
+    nearest 만원. Negative or non-finite amounts are a ValueError."""
+    v = _num("amount", amount, lo=0.0)
+    if v < 10_000:
+        return f"{v:,.0f}원"
+    if v < 1_000_000:
+        man, thousand = divmod(round(v / 1_000), 10)
+        return f"{man}만 {thousand},000원" if thousand else f"{man}만원"
+    man_total = round(v / 10_000)
+    if man_total < 10_000:
+        return f"{man_total:,}만원"
+    eok, rest = divmod(man_total, 10_000)
+    return f"{eok:,}억 {rest:,}만원" if rest else f"{eok:,}억원"
+
+
+def _check_day_unit(day_unit: str) -> str:
+    if day_unit not in DAY_UNIT_KO.values():
+        raise ValueError("day_unit must be 거래일 or 일 (day_unit_ko)")
+    return day_unit
+
+
+def change_sentence_ko(
+    change_pct: float, lookback: int = CHASING_LOOKBACK, *, day_unit: str = "거래일"
+) -> str:
+    """The recent change in words: "최근 20거래일 동안 12.3% 올랐어요" / "… 내렸어요" /
+    "… 거의 그대로였어요" ("최근 20일 …" for a coin: `day_unit=day_unit_ko("crypto")`).
+    The window is the habit check's, so the card and the check never name "급등 뒤 매수"
+    for two different spans."""
+    x = _num("change_pct", change_pct)
+    unit = _check_day_unit(day_unit)
+    if abs(x) < PRICE_FACTS_FLAT_PCT:
+        return f"최근 {lookback}{unit} 동안 거의 그대로였어요"
+    return f"최근 {lookback}{unit} 동안 {abs(x):.1f}% {'올랐어요' if x > 0 else '내렸어요'}"
+
+
+def high_sentence_ko(below_high_pct: float, period_ko: str = "지난 1년") -> str:
+    """Where the last close sits against the highest close of the period."""
+    x = _num("below_high_pct", below_high_pct, lo=0.0)
+    if x < PRICE_FACTS_FLAT_PCT:
+        return f"지금 값이 {period_ko} 중 가장 높아요(종가 기준)"
+    return f"{period_ko} 중 가장 높았던 값보다 {x:.1f}% 아래예요(종가 기준)"
+
+
+def worst_drop_sentence_ko(
+    amount_krw: float, worst_value_krw: float, drop_pct: float, period_ko: str = "지난 1년"
+) -> str:
+    """The amount the user typed, through the period's deepest fall from a high: "지난 1년
+    중 가장 크게 내린 구간에서는 100만원이 55만원까지 줄었어요(고점 대비 45.0% 하락)"."""
+    drop = _num("drop_pct", drop_pct, lo=0.0, hi=100.0)
+    if drop < PRICE_FACTS_FLAT_PCT:
+        return f"{period_ko} 동안 고점보다 내려간 적이 없어요(종가 기준)"
+    return (
+        f"{period_ko} 중 가장 크게 내린 구간에서는 {won_ko(amount_krw)}이 "
+        f"{won_ko(worst_value_krw)}까지 줄었어요(고점 대비 {drop:.1f}% 하락)"
+    )
+
+
+def chasing_sentence_ko(
+    threshold_pct: float = CHASING_THRESHOLD_PCT,
+    lookback: int = CHASING_LOOKBACK,
+    *,
+    same_as_habit: bool = True,
+    day_unit: str = "거래일",
+) -> str:
+    """The name of the habit the change sentence matches (a term, not advice). It does not
+    repeat the number: the change sentence right above it already says it. "습관 점검도 같은
+    기준을 써요" is added only when `same_as_habit` (the change was measured on the habit
+    check's own series: trade-currency adjusted closes). `day_unit` as `change_sentence_ko`."""
+    x = _num("threshold_pct", threshold_pct, lo=0.0)
+    unit = _check_day_unit(day_unit)
+    text = (
+        f"{lookback}{unit} 동안 {x:g}% 넘게 오른 직후에 사는 것을 "
+        f"'{PRICE_FACTS_CHASING_TERM_KO}'라고 불러요"
+    )
+    return f"{text}. 습관 점검도 같은 기준을 써요" if same_as_habit else text
+
+
+# When the change and the high are measured on the trade-currency series and the amounts on
+# the won one (`price_facts(..., closes_trade=...)`).
+PRICE_FACTS_BASIS_KO = (
+    "오르내림(%)은 이 종목을 거래하는 통화의 가격으로 계산했어요(습관 점검과 같아요). "
+    "원화 금액은 그날 환율로 바꾼 값이에요"
+)
+
+
+@dataclass(frozen=True)
+class PriceFacts:
+    """Facts about one symbol's past closes for the "이 종목을 지금 알기" card (plan L-4).
+
+    Past facts only, no direction: nothing here says what comes next. Two series can go in
+    (`price_basis`): with `closes_trade` (trade-currency adjusted closes, the series the
+    habit check reads) the change, the chasing flag and the distance from the high are
+    measured on it (`price_basis="trade"`), and the won series gives only won amounts; without
+    it every figure is of the won closes (`price_basis="krw"`; right for a KRW-traded coin,
+    where the two are the same series). The one-year window is the rows dated within
+    `PRICE_FACTS_YEAR_DAYS` (365) calendar days up to `today`; `rows` is how many rows of the
+    basis series, `full_year` whether it reached back to the window start (False for a
+    symbol listed less than a year ago: the figures then cover `first_date` onward and a
+    caveat says so).
+
+    - `change_pct`: the last basis close against the one `change_rows` rows earlier, and
+      `chasing`: whether that change is above `chasing_threshold_pct`. One window for both,
+      and it is the habit check's (`chasing_buys`: 20 daily closes, above 15%, on
+      trade-currency closes), so with `closes_trade` a buy the card names "급등 뒤 매수" is
+      the one the habit check would count; only then does the term sentence say so.
+    - `below_high_pct`: how far (≥ 0) the last basis close is below the window's highest
+      basis close, dated `high_52w_date`; `high_52w_krw` is the won close of that date (None
+      when the won series has no row that day) and `last_close_krw` the last won close.
+    - `worst_drop_pct`: the deepest fall from a running high to a later close inside the
+      window of the won series — what the typed amount would have gone through in won — (≥ 0;
+      peak and trough dates None when it is 0), and `worst_value_krw = amount_krw × (1 −
+      worst_drop_pct / 100)`.
+    `usable` is False (every figure None, `reason_ko` set) when the window has fewer rows
+    than `change_rows + 1`. `sentences_ko` are the card's lines in order (change, high,
+    drop, then the term "급등 뒤 매수" when `chasing`); `caveats_ko` end with
+    `PRICE_FACTS_CAVEAT_KO`.
+    """
+
+    usable: bool
+    reason_ko: str | None
+    amount_krw: float
+    as_of: date | None
+    rows: int
+    first_date: date | None
+    full_year: bool
+    change_rows: int
+    last_close_krw: float | None
+    change_pct: float | None
+    high_52w_krw: float | None
+    high_52w_date: date | None
+    below_high_pct: float | None
+    worst_drop_pct: float | None
+    worst_drop_peak_date: date | None
+    worst_drop_trough_date: date | None
+    worst_value_krw: float | None
+    chasing: bool
+    chasing_threshold_pct: float
+    sentences_ko: tuple[str, ...]
+    caveats_ko: tuple[str, ...]
+    price_basis: Literal["trade", "krw"] = "krw"
+
+
+def _price_rows(
+    closes: Iterable[tuple[object, object]], today: date, name: str = "closes_krw"
+) -> list[tuple[date, float]]:
+    rows: list[tuple[date, float]] = []
+    seen: set[date] = set()
+    for i, pair in enumerate(closes):
+        try:
+            raw_day, raw_close = pair
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"{name}[{i}] must be a (date, close) pair") from exc
+        day = _to_date(raw_day)
+        close = _num(f"{name}[{i}] close", raw_close)
+        if close <= 0:
+            raise ValueError(f"{name}[{i}] close must be positive")
+        if day > today:
+            raise ValueError(f"{name}[{i}] is dated {day}, after today {today}")
+        if day in seen:
+            raise ValueError(f"{name} has {day} twice")
+        seen.add(day)
+        rows.append((day, close))
+    rows.sort(key=lambda r: r[0])
+    return rows
+
+
+def price_facts(
+    closes_krw: Sequence[tuple[date, float]],
+    amount_krw: float,
+    *,
+    today: date,
+    lookback: int = CHASING_LOOKBACK,
+    chasing_threshold_pct: float = CHASING_THRESHOLD_PCT,
+    closes_trade: Sequence[tuple[date, float]] | None = None,
+    fx_converted: bool | None = None,
+    day_unit: str = "거래일",
+) -> PriceFacts:
+    """Facts about a symbol's past closes for a buy of `amount_krw`: see `PriceFacts`.
+
+    `closes_krw` are final daily closes in KRW (`(date, close)`, any order; a stock's
+    adjusted close × that day's rate, a KRW coin's Upbit close). `closes_trade` are the
+    trade-currency adjusted closes the habit check (`chasing_buys`) reads; pass them for a
+    USD-traded symbol so the change, the "급등 뒤 매수" flag and the distance from the high
+    match the habit check (the rate's move is not counted as the price's), and the won
+    series then gives only the amounts. For a KRW-traded coin pass the same series for both
+    (or omit `closes_trade`; the term sentence then does not claim the habit's basis).
+    `fx_converted` says whether the won series is the trade series converted with a rate:
+    True for a USD symbol, False for a KRW coin, None to infer it (the two series differ).
+    Only when it is True is the result `price_basis="trade"` with `PRICE_FACTS_BASIS_KO`
+    ("원화 금액은 그날 환율로 바꾼 값이에요"); a KRW coin stays `price_basis="krw"` without
+    that sentence, and still claims the habit's basis since its won closes are that basis.
+    `lookback` is how many daily closes back the recent change looks, the same count for
+    stocks (sessions) and coins (every calendar day), as in the habit check; `day_unit`
+    names that count in the sentences: "거래일" (default) or "일" for a coin, by asset class
+    not currency (`day_unit_ko(asset_class)`). Pure arithmetic on the past; no forecast.
+
+    Fails closed with ValueError: `amount_krw` not a finite number of at least one won; a
+    close that is not a positive finite number; a date after `today` or twice; a row that is
+    not a pair; `lookback` not an integer ≥ 1; a negative threshold; and any result figure
+    that is not finite.
+    """
+    if not isinstance(today, date):
+        raise ValueError("today must be a date")
+    today = _to_date(today)
+    amount = _num("amount_krw", amount_krw)
+    if amount < PRETRADE_MIN_BUY_KRW:
+        raise ValueError("amount_krw must be positive and at least 1 won")
+    if not isinstance(lookback, int) or isinstance(lookback, bool) or lookback < 1:
+        raise ValueError("lookback must be an integer >= 1")
+    threshold = _num("chasing_threshold_pct", chasing_threshold_pct, lo=0.0)
+    unit = _check_day_unit(day_unit)
+
+    if fx_converted is not None and not isinstance(fx_converted, bool):
+        raise ValueError("fx_converted must be True, False or None")
+    won_rows = _price_rows(closes_krw, today)
+    rows = won_rows if closes_trade is None else _price_rows(closes_trade, today, "closes_trade")
+    # The habit check's own series was handed in: the term sentence may say so.
+    habit_basis = closes_trade is not None
+    converted = (rows != won_rows) if fx_converted is None else fx_converted
+    basis_kind: Literal["trade", "krw"] = "trade" if habit_basis and converted else "krw"
+    start = today - timedelta(days=PRICE_FACTS_YEAR_DAYS)
+    window = [r for r in rows if r[0] > start]
+    won_window = [r for r in won_rows if r[0] > start]
+    full_year = bool(rows) and rows[0][0] <= start
+    need = lookback + 1
+
+    def unusable(reason: str) -> PriceFacts:
+        return PriceFacts(
+            usable=False,
+            reason_ko=reason,
+            amount_krw=amount,
+            as_of=window[-1][0] if window else None,
+            rows=len(window),
+            first_date=window[0][0] if window else None,
+            full_year=full_year,
+            change_rows=lookback,
+            last_close_krw=None,
+            change_pct=None,
+            high_52w_krw=None,
+            high_52w_date=None,
+            below_high_pct=None,
+            worst_drop_pct=None,
+            worst_drop_peak_date=None,
+            worst_drop_trough_date=None,
+            worst_value_krw=None,
+            chasing=False,
+            chasing_threshold_pct=threshold,
+            sentences_ko=(),
+            caveats_ko=(PRICE_FACTS_CAVEAT_KO,),
+            price_basis=basis_kind,
+        )
+
+    if len(window) < need:
+        return unusable(PRICE_FACTS_SHORT_KO.format(n=len(window), need=need))
+    if not won_window:
+        return unusable(PRICE_FACTS_SHORT_KO.format(n=0, need=need))
+
+    # The price itself (change, chasing, distance from the high): the basis series.
+    days = [d for d, _ in window]
+    values = np.array([c for _, c in window], dtype=float)
+    last = float(values[-1])
+    change = (last / float(values[-1 - lookback]) - 1.0) * 100
+    chasing = change > threshold + EPS
+    high_i = int(np.argmax(values))
+    high = float(values[high_i])
+    below_high = max((1.0 - last / high) * 100, 0.0)
+    won_by_day = dict(won_window)
+    high_won = won_by_day.get(days[high_i])
+    # The typed amount through the deepest fall: the won series.
+    won_days = [d for d, _ in won_window]
+    won_values = np.array([c for _, c in won_window], dtype=float)
+    running = np.maximum.accumulate(won_values)
+    falls = 1.0 - won_values / running
+    trough_i = int(np.argmax(falls))
+    worst = max(float(falls[trough_i]) * 100, 0.0)
+    peak_date: date | None = None
+    trough_date: date | None = None
+    if worst > 0:
+        peak_i = int(np.argmax(won_values[: trough_i + 1]))
+        peak_date, trough_date = won_days[peak_i], won_days[trough_i]
+    worst_value = amount * (1.0 - worst / 100)
+
+    period = "지난 1년" if full_year else "시세가 있는 기간"
+    sentences = [
+        change_sentence_ko(change, lookback, day_unit=unit),
+        high_sentence_ko(below_high, period),
+        worst_drop_sentence_ko(amount, worst_value, worst, period),
+    ]
+    if chasing:
+        sentences.append(
+            chasing_sentence_ko(threshold, lookback, same_as_habit=habit_basis, day_unit=unit)
+        )
+    caveats = [] if full_year else [PRICE_FACTS_PARTIAL_KO.format(first=days[0].isoformat())]
+    if basis_kind == "trade":
+        caveats.append(PRICE_FACTS_BASIS_KO)
+    caveats.append(PRICE_FACTS_CAVEAT_KO)
+
+    result = PriceFacts(
+        usable=True,
+        reason_ko=None,
+        amount_krw=amount,
+        as_of=days[-1],
+        rows=len(window),
+        first_date=days[0],
+        full_year=full_year,
+        change_rows=lookback,
+        last_close_krw=float(won_values[-1]),
+        change_pct=change,
+        high_52w_krw=high_won,
+        high_52w_date=days[high_i],
+        below_high_pct=below_high,
+        worst_drop_pct=worst,
+        worst_drop_peak_date=peak_date,
+        worst_drop_trough_date=trough_date,
+        worst_value_krw=worst_value,
+        chasing=chasing,
+        chasing_threshold_pct=threshold,
+        sentences_ko=tuple(sentences),
+        caveats_ko=tuple(caveats),
+        price_basis=basis_kind,
+    )
+    _require_finite("price_facts", asdict(result))
+    return result
+
+
+# --- three presets for "내 기준" (plan L-5) ----------------------------------------------------
+
+PresetName = Literal["careful", "normal", "bold"]
+PRESET_NAMES: tuple[str, ...] = ("careful", "normal", "bold")
+DEFAULT_PRESET: PresetName = "normal"
+
+
+@dataclass(frozen=True)
+class Preset:
+    """One of the three "내 기준" choices: the coach policy's limits and the global rule
+    settings it sets together. Goal, monthly contribution, the cash target and per-symbol
+    rules are the user's own and are never touched by a preset (`preset_policy`,
+    `preset_rule_settings`).
+
+    `normal` is the app's defaults: `resolved_preset("normal", settings)` reads them from
+    the settings (`Policy.from_config`, `RuleSettings.from_config`), so it stays equal to
+    them whatever the `.env` says; the numbers stored here for it are the shipped defaults.
+    The symbol cap of any preset is never above the risk layer's own cap (the policy can only
+    narrow it, `Policy.limits`), so `resolved_preset` clamps it there.
+    """
+
+    name: str
+    label_ko: str
+    blurb_ko: str
+    # Coach policy
+    drawdown_tolerance_pct: float
+    max_position_weight_pct: float
+    max_crypto_weight_pct: float
+    max_total_risk_pct: float
+    rebalance_band_pt: float
+    target_crypto_pct: float
+    # Rule settings: the global layer and the coin layer (None keeps the global value)
+    cut_loss_pct: float
+    trailing_drop_pct: float
+    add_step_pct: float
+    add_max_steps: int
+    max_risk_pct: float
+    crypto_cut_loss_pct: float | None
+    crypto_trailing_drop_pct: float | None
+    crypto_add_step_pct: float | None
+
+
+PRESETS: dict[str, Preset] = {
+    "careful": Preset(
+        name="careful",
+        label_ko="조심스럽게",
+        blurb_ko="덜 흔들리는 기준이에요. 한 종목과 코인에 덜 넣고, 손절선을 가깝게 둬요",
+        drawdown_tolerance_pct=15.0,
+        max_position_weight_pct=10.0,
+        max_crypto_weight_pct=10.0,
+        max_total_risk_pct=5.0,
+        rebalance_band_pt=5.0,
+        target_crypto_pct=10.0,
+        cut_loss_pct=10.0,
+        trailing_drop_pct=15.0,
+        add_step_pct=5.0,
+        add_max_steps=1,
+        max_risk_pct=1.5,
+        crypto_cut_loss_pct=20.0,
+        crypto_trailing_drop_pct=25.0,
+        crypto_add_step_pct=8.0,
+    ),
+    "normal": Preset(
+        name="normal",
+        label_ko="보통",
+        blurb_ko="이 앱의 기본 기준이에요. 처음에는 이 기준으로 점검해요",
+        drawdown_tolerance_pct=20.0,
+        max_position_weight_pct=20.0,
+        max_crypto_weight_pct=30.0,
+        max_total_risk_pct=8.0,
+        rebalance_band_pt=5.0,
+        target_crypto_pct=20.0,
+        cut_loss_pct=15.0,
+        trailing_drop_pct=20.0,
+        add_step_pct=5.0,
+        add_max_steps=2,
+        max_risk_pct=2.0,
+        crypto_cut_loss_pct=25.0,
+        crypto_trailing_drop_pct=30.0,
+        crypto_add_step_pct=8.0,
+    ),
+    "bold": Preset(
+        name="bold",
+        label_ko="과감하게",
+        blurb_ko=(
+            "코인을 더 두고, 손절선을 멀리 두는 기준이에요. 견딜 수 있는 하락은 이 앱의 안전 "
+            "한도인 20%까지만 둬요"
+        ),
+        # The app's own safety limit (`AM_RISK_MAX_DRAWDOWN`, 20% at most): a choice the app
+        # offers never trips the app's own "looser than the limit" note (verifier F6).
+        drawdown_tolerance_pct=20.0,
+        max_position_weight_pct=20.0,
+        max_crypto_weight_pct=40.0,
+        max_total_risk_pct=12.0,
+        rebalance_band_pt=10.0,
+        target_crypto_pct=30.0,
+        cut_loss_pct=25.0,
+        trailing_drop_pct=30.0,
+        add_step_pct=8.0,
+        add_max_steps=3,
+        max_risk_pct=3.0,
+        crypto_cut_loss_pct=35.0,
+        crypto_trailing_drop_pct=40.0,
+        crypto_add_step_pct=10.0,
+    ),
+}
+# The fields a preset sets on the policy and on the global rule settings; everything else
+# (goal, contribution, cash target, look-back days, moving averages, per-symbol rules) stays.
+PRESET_POLICY_FIELDS: tuple[str, ...] = (
+    "drawdown_tolerance_pct",
+    "max_position_weight_pct",
+    "max_crypto_weight_pct",
+    "max_total_risk_pct",
+    "rebalance_band_pt",
+)
+PRESET_RULE_FIELDS: tuple[str, ...] = (
+    "cut_loss_pct",
+    "trailing_drop_pct",
+    "add_step_pct",
+    "add_max_steps",
+    "max_risk_pct",
+)
+
+
+def _preset(name: str) -> Preset:
+    if name not in PRESETS:
+        raise ValueError(f"unknown preset {name!r} (one of {', '.join(PRESET_NAMES)})")
+    return PRESETS[name]
+
+
+def resolved_preset(name: str, settings: "Settings") -> Preset:
+    """The preset `name` as it applies with these settings: "normal" is read from the
+    settings' defaults; every preset's symbol cap is at most the risk layer's."""
+    from app.strategy.rules import RuleSettings
+
+    preset = _preset(name)
+    base_cap = float(settings.risk_max_position_weight) * 100
+    if name == "normal":
+        policy = Policy.from_config(settings)
+        rules = RuleSettings.from_config(settings)
+        preset = replace(
+            preset,
+            drawdown_tolerance_pct=policy.drawdown_tolerance_pct,
+            max_position_weight_pct=policy.max_position_weight_pct,
+            max_crypto_weight_pct=policy.max_crypto_weight_pct,
+            max_total_risk_pct=policy.max_total_risk_pct,
+            rebalance_band_pt=policy.rebalance_band_pt,
+            target_crypto_pct=policy.target_crypto_pct,
+            cut_loss_pct=rules.cut_loss_pct,
+            trailing_drop_pct=rules.trailing_drop_pct,
+            add_step_pct=rules.add_step_pct,
+            add_max_steps=rules.add_max_steps,
+            max_risk_pct=rules.max_risk_pct,
+            crypto_cut_loss_pct=rules.crypto.cut_loss_pct,
+            crypto_trailing_drop_pct=rules.crypto.trailing_drop_pct,
+            crypto_add_step_pct=rules.crypto.add_step_pct,
+        )
+    return replace(preset, max_position_weight_pct=min(preset.max_position_weight_pct, base_cap))
+
+
+def preset_policy(name: str, settings: "Settings", current: Policy | None = None) -> Policy:
+    """The policy after choosing preset `name`: its limits, with the goal, the monthly
+    contribution and the cash target kept from `current` (the settings' defaults when there
+    is none). The coin target is the preset's, but never above its coin cap or what the cash
+    target leaves; stocks take the rest. Validated like any policy (ValueError)."""
+    preset = resolved_preset(name, settings)
+    base = current if current is not None else Policy.from_config(settings)
+    cash = base.target_cash_pct
+    crypto = min(preset.target_crypto_pct, preset.max_crypto_weight_pct, 100.0 - cash)
+    return replace(
+        base,
+        drawdown_tolerance_pct=preset.drawdown_tolerance_pct,
+        max_position_weight_pct=preset.max_position_weight_pct,
+        max_crypto_weight_pct=preset.max_crypto_weight_pct,
+        max_total_risk_pct=preset.max_total_risk_pct,
+        rebalance_band_pt=preset.rebalance_band_pt,
+        target_stock_pct=100.0 - cash - crypto,
+        target_crypto_pct=crypto,
+        target_cash_pct=cash,
+    )
+
+
+def preset_rule_overrides(name: str, settings: "Settings") -> dict[str, dict[str, object]]:
+    """What preset `name` writes into the rule settings: `{"global": {...}, "crypto":
+    {...}}` with the field names of `RuleSettings` / `AssetClassRule`. The global
+    `target_weight_gap_pt` follows the policy's rebalance band, as `Policy.from_config` reads
+    the band from it."""
+    preset = resolved_preset(name, settings)
+    return {
+        "global": {
+            **{f: getattr(preset, f) for f in PRESET_RULE_FIELDS},
+            "target_weight_gap_pt": preset.rebalance_band_pt,
+        },
+        "crypto": {
+            "cut_loss_pct": preset.crypto_cut_loss_pct,
+            "trailing_drop_pct": preset.crypto_trailing_drop_pct,
+            "add_step_pct": preset.crypto_add_step_pct,
+        },
+    }
+
+
+def preset_rule_settings(
+    name: str, settings: "Settings", current: "RuleSettings | None" = None
+) -> "RuleSettings":
+    """`current` rule settings (the settings' defaults when None) with preset `name`'s
+    overrides applied: the per-symbol rules and every other field stay. Validated by
+    `RuleSettings` (ValueError)."""
+    from app.strategy.rules import AssetClassRule, RuleSettings
+
+    base = current if current is not None else RuleSettings.from_config(settings)
+    over = preset_rule_overrides(name, settings)
+    return replace(base, **over["global"], crypto=AssetClassRule(**over["crypto"]))
+
+
+def _same(a: object, b: object) -> bool:
+    if a is None or b is None:
+        return a is b
+    return math.isclose(float(a), float(b), abs_tol=1e-9)  # type: ignore[arg-type]
+
+
+def matching_preset(policy: Policy, rules: "RuleSettings", settings: "Settings") -> str | None:
+    """The preset whose fields `policy` and `rules` carry, or None when the user has changed
+    one of those numbers by hand (the screen then says "직접 정함")."""
+    for name in PRESET_NAMES:
+        p = resolved_preset(name, settings)
+        over = preset_rule_overrides(name, settings)
+        same_policy = all(_same(getattr(policy, f), getattr(p, f)) for f in PRESET_POLICY_FIELDS)
+        same_rules = all(_same(getattr(rules, f), v) for f, v in over["global"].items())
+        same_crypto = all(_same(getattr(rules.crypto, f), v) for f, v in over["crypto"].items())
+        if same_policy and same_rules and same_crypto:
+            return name
+    return None
+
+
+def preset_summary_ko(name: str, settings: "Settings") -> str:
+    """One line in won for the preset's two main numbers: "한 종목은 전체의 최대 20%, 산 값
+    (평균단가)보다 15% 내리면 다시 생각해 보기(100만원어치가 85만원이 될 때)"."""
+    p = resolved_preset(name, settings)
+    left = won_ko(1_000_000 * (1 - p.cut_loss_pct / 100))
+    return (
+        f"한 종목은 전체의 최대 {p.max_position_weight_pct:g}%, 산 값(평균단가)보다 "
+        f"{p.cut_loss_pct:g}% 내리면 다시 생각해 보기(100만원어치가 {left}이 될 때)"
+    )
+
+
+def preset_crypto_summary_ko(name: str, settings: "Settings") -> str:
+    """The coin line of a preset: the coin cap and the coin stop-loss distance."""
+    p = resolved_preset(name, settings)
+    cut = p.crypto_cut_loss_pct if p.crypto_cut_loss_pct is not None else p.cut_loss_pct
+    return (
+        f"코인은 합쳐서 전체의 최대 {p.max_crypto_weight_pct:g}%, 산 값보다 {cut:g}% 내리면 "
+        f"다시 생각해 보기"
+    )
+
+
 __all__ = [
     "CASH_UNKNOWN_TARGET_NOTE_KO",
+    "CHASING_LOOKBACK",
+    "CHASING_THRESHOLD_PCT",
     "CLASSES",
+    "DATE_ESTIMATED_NOTE_KO",
+    "DEFAULT_PRESET",
+    "count_date_estimated",
+    "date_estimated_note_ko",
+    "IMPORTED_NOTE_KO",
+    "count_imported",
+    "imported_note_ko",
+    "DAY_UNIT_KO",
+    "day_unit_ko",
+    "display_symbol",
+    "is_imported",
+    "PRESETS",
+    "PRESET_NAMES",
+    "PRESET_POLICY_FIELDS",
+    "PRESET_RULE_FIELDS",
+    "PRETRADE_EFFECT_BY_CODE_KO",
+    "PRETRADE_MIN_BUY_KRW",
+    "PRETRADE_NEW_SYMBOL_TRAIL_UNIT_KO",
+    "pretrade_new_symbol_trail_ko",
+    "PRETRADE_RISK_BELOW_STOP_KO",
+    "PRETRADE_RISK_HELD_KO",
+    "PRETRADE_RISK_NO_BASIS_KO",
+    "PRETRADE_RISK_NOT_COUNTED_KO",
+    "PRETRADE_RISK_OFF_HIGH_KO",
+    "PRETRADE_RISK_STOP_MOVED_KO",
+    "PRETRADE_RISK_STOP_MOVED_TAIL_KO",
+    "PRICE_FACTS_BASIS_KO",
+    "PRICE_FACTS_CAVEAT_KO",
+    "PRICE_FACTS_CHASING_TERM_KO",
+    "PRICE_FACTS_FLAT_PCT",
+    "PRICE_FACTS_PARTIAL_KO",
+    "PRICE_FACTS_SHORT_KO",
+    "PRICE_FACTS_YEAR_DAYS",
+    "Preset",
+    "PresetName",
+    "PriceFacts",
+    "RiskBasis",
+    "StopBasis",
+    "chasing_sentence_ko",
+    "high_sentence_ko",
+    "matching_preset",
+    "change_sentence_ko",
+    "preset_crypto_summary_ko",
+    "preset_policy",
+    "preset_rule_overrides",
+    "preset_rule_settings",
+    "preset_summary_ko",
+    "pretrade_effect_label_ko",
+    "price_facts",
+    "resolved_preset",
+    "won_ko",
+    "worst_drop_sentence_ko",
     "CLASS_LABELS_KO",
     "DISCLAIMER_KO",
+    "FLAT_VARIANCE",
+    "FLAT_WINDOW_KO",
     "GOAL_INCOMPLETE_NOTE_KO",
     "LOOSER_THAN_PROJECT_KO",
+    "DRAWDOWN_TOLERANCE_EXPLAIN_KO",
+    "MAX_TOTAL_RISK_PCT",
     "NOT_A_FORECAST_KO",
     "NO_CASH_NOTE_KO",
     "NO_PICK_NOTE_KO",
     "PAST_CAVEAT_KO",
     "PATTERN_LABELS_KO",
+    "PCT_TOL",
     "PERIODS_PER_YEAR",
+    "PRETRADE_ALREADY_OUT_BETTER_KO",
+    "PRETRADE_ALREADY_OUT_KO",
+    "PRETRADE_ALREADY_OUT_WORSE_KO",
+    "PRETRADE_CASH_SHORT_KO",
+    "PRETRADE_CASH_SHORT_SUB_WON_KO",
+    "PRETRADE_CASH_UNKNOWN_KO",
+    "PRETRADE_EFFECT_LABELS_KO",
+    "PRETRADE_HEADLINE_KO",
+    "PRETRADE_LABELS_KO",
+    "PRETRADE_NEAR_LIMIT",
+    "PRETRADE_NEW_SYMBOL_KO",
+    "PRETRADE_PUSHED_OUT_KO",
+    "PRETRADE_PUSHED_OVER_KO",
+    "PRETRADE_RISK_BASIS_KO",
+    "PRETRADE_RISK_UNKNOWN_KO",
+    "PRETRADE_STATUS_LABELS_KO",
+    "PRETRADE_SUB_WON_KO",
     "PROJECT_MAX_DRAWDOWN_PCT",
     "REBALANCE_HEADLINE_KO",
     "REMAINDER_ZERO_NOTE_KO",
@@ -1600,11 +3652,19 @@ __all__ = [
     "TWR_NEGATIVE_VALUE_KO",
     "TWR_RETURN_FLOOR_KO",
     "VIOLATION_LABELS_KO",
+    "WHAT_IF_ALL_ZERO_KO",
+    "WHAT_IF_CASH_NOTE_KO",
+    "WHAT_IF_OVER_100_KO",
+    "WHAT_IF_SUM_TOL",
+    "WHAT_IF_UNKNOWN_SYMBOL_KO",
     "WINDOW_LABELS_KO",
     "Beta",
     "CashRecord",
+    "CheckStatus",
+    "ClassAfter",
     "Concentration",
     "CorrelationTable",
+    "Effect",
     "Excluded",
     "Exposure",
     "Flag",
@@ -1613,12 +3673,17 @@ __all__ = [
     "MonthCount",
     "PeriodReview",
     "Policy",
+    "PretradeCheck",
+    "PretradeItem",
+    "RiskContribution",
+    "RiskContributions",
     "RiskWindow",
     "TargetPlan",
     "TradeOrigin",
     "TradeView",
     "Violation",
     "Weights",
+    "WhatIfWeights",
     "averaging_down_below_cut",
     "beta",
     "cap_class_weights",
@@ -1632,13 +3697,16 @@ __all__ = [
     "monthly_trade_counts",
     "overtrading",
     "period_review",
+    "pretrade_check",
     "quick_rebuy_after_loss",
     "rebalance_plan",
     "required_annual_return_pct",
+    "risk_contributions",
     "risk_window",
     "rule_lag",
     "twr_index",
     "violations",
     "weights",
+    "what_if_weights",
     "window_label_ko",
 ]

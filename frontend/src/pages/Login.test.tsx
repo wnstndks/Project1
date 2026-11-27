@@ -11,9 +11,11 @@ import { Login } from './Login'
 // A value that only exists in this test. The real password is never typed by tests or agents.
 const PASSWORD = 'test-only-not-a-real-password'
 
-const locked: AuthSession = { auth_required: true, authenticated: false, demo_mode: false }
-const open: AuthSession = { auth_required: false, authenticated: false, demo_mode: false }
-const demo: AuthSession = { auth_required: false, authenticated: false, demo_mode: true }
+const locked: AuthSession = { auth_required: true, authenticated: false, demo_mode: false, guest_room: false }
+const open: AuthSession = { auth_required: false, authenticated: false, demo_mode: false, guest_room: false }
+const demo: AuthSession = { auth_required: false, authenticated: false, demo_mode: true, guest_room: false }
+// A room lent to a guest: writable and always behind the login.
+const room: AuthSession = { auth_required: true, authenticated: false, demo_mode: false, guest_room: true }
 
 function Where() {
   const location = useLocation()
@@ -135,6 +137,46 @@ describe('Login page', () => {
     fakeApi({ 'GET /api/auth/session': () => json(200, { ...locked, authenticated: true }) })
     renderLogin('/login?next=%2Frules')
     await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/rules'))
+  })
+
+  it('tells a guest, before they type anything, that this is a trial room and whose PC keeps their entries', async () => {
+    fakeApi({ 'GET /api/auth/session': () => json(200, room) })
+    renderLogin()
+    const field = await passwordField()
+    expect(field).toHaveValue('')
+    const notice = screen.getByRole('note')
+    expect(notice).toHaveTextContent('체험용 방이에요. 여기에 넣은 종목은 이 방을 연 사람의 PC에 저장돼요.')
+    // A fact, not something to check and not a link: no amber, no blue, no red; readable size.
+    expect(notice.className).not.toMatch(/warn|accent|danger|gain|loss/)
+    expect(notice).toHaveClass('text-[13px]', 'text-ink-2')
+    // It comes before the form in reading order.
+    expect(notice.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('keeps the notice through a wrong password in a guest room', async () => {
+    fakeApi({
+      'GET /api/auth/session': () => json(200, room),
+      'POST /api/auth/login': () => json(401, { detail: '비밀번호가 올바르지 않습니다', code: 'invalid_credentials' }),
+    })
+    renderLogin()
+    await submit('wrong-guess')
+    expect(await screen.findByRole('alert')).toHaveTextContent('비밀번호가 맞지 않아요')
+    expect(screen.getByRole('note')).toHaveTextContent('체험용 방이에요')
+  })
+
+  it('says nothing about a room on an ordinary locked server, or while the session is unknown', async () => {
+    lockedServer(noContent)
+    renderLogin()
+    await passwordField()
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
+    expect(screen.queryByText(/체험용 방/)).not.toBeInTheDocument()
+    cleanup()
+    vi.unstubAllGlobals()
+    // The session could not be asked: nothing is known, so nothing is claimed.
+    fakeApi({ 'GET /api/auth/session': () => json(502, { detail: '서버에 연결하지 못했습니다' }) })
+    renderLogin()
+    await passwordField()
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
   })
 
   it('shows why the session could not be checked, and still offers the form', async () => {

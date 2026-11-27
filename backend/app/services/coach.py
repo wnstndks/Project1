@@ -14,9 +14,10 @@ like the ledger. Validation goes through the engine's `Policy` / `CashRecord` da
 their ValueError becomes a 422.
 """
 
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
@@ -25,25 +26,32 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
-from app.data.assets import FX_USDKRW
+from app.data.assets import (
+    FX_USDKRW,
+    UnsupportedSymbolError,
+    asset_type_of,
+    base_symbol,
+    resolve_symbol,
+)
 from app.data.provider import MarketDataError
 from app.db.models import (
     AssetType,
     CorporateAction,
     Currency,
     PolicySettingsRow,
+    RuleSettingsRow,
     Side,
     Transaction,
 )
 from app.forecast.panel import AssetClass
 from app.services.benchmarks import BenchmarkService, cash_flows
 from app.services.corporate_actions import confirmed_events, split_events
-from app.services.errors import DomainError
+from app.services.errors import DomainError, NotFoundError
 from app.services.ledger import ZERO, Position, build_positions, ordered, timeline, trade_fx
 from app.services.market_data import MarketDataService, SymbolNotFoundError
 from app.services.portfolio import Holding, PortfolioService, quote_symbol
-from app.services.rules import RuleService
-from app.services.transactions import IMPORT_NOTE
+from app.services.rules import RuleService, _global_dict
+from app.services.transactions import IMPORT_NOTE_ESTIMATED, IMPORT_NOTES
 from app.strategy import coach as engine
 from app.strategy.coach import CashRecord, HoldingView, Policy, RiskWindow, TradeView
 from app.strategy.execution import KillSwitch
@@ -120,12 +128,51 @@ SUSPICIOUS_REVIEW_KO = (
 # N-COACH-2: habit flags exist only for the last PATTERN_WINDOW_DAYS of trades.
 FLAGS_OUTSIDE_WINDOW_KO = "습관 점검은 최근 1년 거래만 보므로 이 달의 플래그는 세지 않았습니다."
 PATTERN_DETAILS_KO: dict[str, str] = {
-    "chasing_buy": "매수 전 20봉 동안 15% 넘게 오른 뒤 산 거래",
+    "chasing_buy": "매수 전 20거래일(코인은 20일) 동안 15% 넘게 오른 뒤 산 거래",
     "averaging_down_below_cut": "평균단가 기준 손절선 아래에서 추가로 산 거래",
     "quick_rebuy_after_loss": "손실로 판 뒤 10일 안에 같은 종목을 다시 산 거래",
     "overtrading": "직전 12개월 평균의 2배를 넘고 6건 이상 거래한 달",
-    "rule_lag": "손절선 아래 종가가 5봉 이상 이어졌는데 아직 보유 중인 종목",
+    "rule_lag": "손절선 아래 종가가 5거래일(코인은 5일) 이상 이어졌는데 아직 보유 중인 종목",
 }
+
+# --- "사기 전 확인" and the what-if weights (D-039) ---------------------------------------------
+# The largest buy the before-buy check accepts (1,000억원): far above any real order, low
+# enough that a typo with extra zeros is refused before anything is priced.
+PRETRADE_MAX_KRW = 100_000_000_000.0
+PRETRADE_AMOUNT_KO = "매수 금액은 0보다 크고 1,000억원 이하인 숫자여야 합니다"
+PRESET_UNKNOWN_KO = "기준은 다음 중 하나여야 합니다: {names}"
+# A preset whose symbol cap was held at the risk layer's cap, so it equals "보통"'s.
+PRESET_SAME_CAP_KO = "한 종목 최대 비중은 보통과 같은 {pct}%예요"
+PRETRADE_BAD_SYMBOL_KO = "'{symbol}'는 올바른 티커가 아닙니다 (미국 주식 티커 또는 BTC·ETH·XRP·SOL)"
+PRETRADE_UNKNOWN_SYMBOL_KO = "{symbol} 시세를 찾을 수 없습니다. 티커를 확인하세요"
+PRETRADE_NO_PRICE_KO = "{symbol} 현재가가 0 이하이거나 숫자가 아니라 계산할 수 없습니다"
+PRETRADE_SKIPPED_KO = (
+    "규칙 점검이 건너뛴 종목({symbols})이 있어 지금의 손절선 손실이 실제보다 작게 잡혔을 수 있어요"
+)
+PRETRADE_CASH_STALE_KO = "현금을 적은 지 {days}일 지났어요. 지금 잔고와 다를 수 있어요"
+# The policy's symbol cap above the app's own safety cap (`AM_RISK_MAX_POSITION_WEIGHT`): said
+# in the words of `LOOSER_THAN_PROJECT_KO`, with no paper-trading jargon (the policy form and
+# "내 기준" are read by beginners). The paper orders still keep to the app's cap.
+CAP_ABOVE_SAFETY_KO = (
+    "한 종목 최대 비중 {pct}%는 이 앱의 기본 안전 한도({cap}%)보다 커요. "
+    "앱 안의 연습 매매는 계속 {cap}% 안에서만 해요."
+)
+# A what-if is over the holdings, so this many symbols is already far more than a ledger has.
+WHAT_IF_MAX_SYMBOLS = 200
+WHAT_IF_COUNT_KO = "종목과 비중의 개수가 같아야 합니다 (종목 {symbols}개, 비중 {weights}개)"
+WHAT_IF_TOO_MANY_KO = "종목은 {n}개까지 넣을 수 있습니다"
+WHAT_IF_DUPLICATE_KO = "{symbol}: 같은 종목이 두 번 들어왔습니다"
+WHAT_IF_RANGE_KO = "{symbol}: 비중은 0 이상 100 이하의 숫자여야 합니다"
+WHAT_IF_EMPTY_KO = "보유 종목이 없어 바꿔 볼 비중이 없습니다"
+WHAT_IF_ONLY_SWING_KO = (
+    "같은 과거 구간을 두 비중으로 지나 본 흔들림과 가장 깊은 하락만 비교합니다. "
+    "수익은 계산하지 않습니다"
+)
+NO_RETURNS_KO = "과거 수익률이 없어 계산하지 못했습니다"
+WINDOW_ERROR_KO = "창 안의 수익률을 계산할 수 없습니다 ({error})"
+# A figure that is NaN or infinite never reaches the response: the window is reported as not
+# usable instead (e.g. every column constant, where the correlation is 0/0).
+NON_FINITE_KO = "창 안의 수익률로 흔들림을 계산할 수 없습니다(값이 숫자로 나오지 않음)"
 
 
 def _utcnow() -> datetime:
@@ -178,6 +225,32 @@ def _asset_class(asset_type: AssetType) -> AssetClass:
     return "crypto" if asset_type == AssetType.CRYPTO else "stock"
 
 
+def _stop_basis(check: dict, symbol: str, fx_usd_krw: float) -> engine.StopBasis | None:
+    """The held symbol's stop line as the rule check built it (`RuleService.check_all`), for
+    the before-buy check to move with the post-buy average cost (V-1). None when the rule
+    check has no entry for it (a skipped symbol), no recent high, or values the engine
+    cannot use: the engine then says the added loss could not be computed."""
+    entry = next((c for c in check["checks"] if c["symbol"] == symbol), None)
+    if entry is None:
+        return None
+    high = (entry.get("levels") or {}).get("trailing_high")
+    trail = (entry.get("rule") or {}).get("trailing_drop_pct")
+    if high is None or trail is None:
+        return None
+    fx = 1.0 if entry["currency"] == Currency.KRW else float(fx_usd_krw)
+    try:
+        return engine.StopBasis(
+            quantity=float(entry["quantity"]),
+            avg_cost=float(entry["avg_cost"]),
+            price=float(entry["price"]),
+            trailing_high=float(high),
+            trailing_drop_pct=float(trail),
+            fx_krw=fx,
+        )
+    except (TypeError, ValueError):
+        return None
+
+
 def _series(values: Iterable[float], dates: Iterable[date]) -> pd.Series:
     return pd.Series(list(values), index=pd.to_datetime(list(dates)), dtype=float)
 
@@ -195,11 +268,29 @@ def _price_suspicious(price: float, close: float) -> bool:
     return ratio >= SUSPICIOUS_PRICE_RATIO or ratio <= 1 / SUSPICIOUS_PRICE_RATIO
 
 
+def _non_finite(value: object, path: str = "") -> str | None:
+    """Where a NaN or infinite float sits inside a response (dicts, lists and tuples), or
+    None when every number is finite. JSON has no NaN: such a value would be a 500."""
+    if isinstance(value, float):
+        return None if math.isfinite(value) else path or "value"
+    if isinstance(value, Mapping):
+        for key, item in value.items():
+            found = _non_finite(item, f"{path}.{key}" if path else str(key))
+            if found is not None:
+                return found
+    elif isinstance(value, list | tuple):
+        for i, item in enumerate(value):
+            found = _non_finite(item, f"{path}[{i}]")
+            if found is not None:
+                return found
+    return None
+
+
 def _origin(note: str | None) -> str:
     """Where a trade record came from, judged from the note the writer left: the screenshot
     import's fixed note, the demo seed's, or the user's own entry (D-034). The pure modules
     never see these strings."""
-    if note == IMPORT_NOTE:
+    if note in IMPORT_NOTES:
         return "import"
     if note == "demo":
         return "demo"
@@ -369,6 +460,96 @@ class CoachService:
         self.db.commit()
         return self.policy_payload()
 
+    # --- "내 기준": three presets (plan L-5) ----------------------------------------------------
+
+    def _preset_notes(self, name: str) -> list[str]:
+        """What a beginner should know about a preset before choosing it: the engine's own
+        remarks on its policy (`Policy.notes`), and when its symbol cap was held at the risk
+        layer's cap so it equals "보통"'s, that it does."""
+        p = engine.resolved_preset(name, self.settings)
+        notes = list(engine.preset_policy(name, self.settings).notes())
+        normal = engine.resolved_preset("normal", self.settings)
+        if name != "normal" and math.isclose(
+            p.max_position_weight_pct, normal.max_position_weight_pct
+        ):
+            notes.append(PRESET_SAME_CAP_KO.format(pct=f"{p.max_position_weight_pct:g}"))
+        return notes
+
+    def presets(self) -> dict:
+        """The three "내 기준" choices with their numbers in won, and which one the stored
+        policy and rules match (None: a number was changed by hand, "직접 정함")."""
+        policy = self._policy_obj(self.get_policy())
+        rules = self.rules.get_settings()
+        items = []
+        for name in engine.PRESET_NAMES:
+            p = engine.resolved_preset(name, self.settings)
+            crypto_cut = (
+                p.crypto_cut_loss_pct if p.crypto_cut_loss_pct is not None else p.cut_loss_pct
+            )
+            items.append(
+                {
+                    "name": name,
+                    "label_ko": p.label_ko,
+                    "blurb_ko": p.blurb_ko,
+                    "summary_ko": engine.preset_summary_ko(name, self.settings),
+                    "crypto_summary_ko": engine.preset_crypto_summary_ko(name, self.settings),
+                    "max_position_weight_pct": p.max_position_weight_pct,
+                    "cut_loss_pct": p.cut_loss_pct,
+                    "max_crypto_weight_pct": p.max_crypto_weight_pct,
+                    "crypto_cut_loss_pct": crypto_cut,
+                    "drawdown_tolerance_pct": p.drawdown_tolerance_pct,
+                    "notes_ko": self._preset_notes(name),
+                }
+            )
+        policy_set = self._row() is not None
+        return {
+            "current": engine.matching_preset(policy, rules, self.settings),
+            "default": engine.DEFAULT_PRESET,
+            "policy_set": policy_set,
+            # The user saved a standard of their own (a preset, the policy form or the rule
+            # form). False means every number on screen is the app's default ("기본 기준"),
+            # so a screen must not call it "내가 정한 기준".
+            "saved": policy_set or self.db.get(RuleSettingsRow, 1) is not None,
+            "presets": items,
+            "drawdown_tolerance_explain_ko": engine.DRAWDOWN_TOLERANCE_EXPLAIN_KO,
+        }
+
+    def apply_preset(self, name: str) -> dict:
+        """Choose preset `name`: its limits go into the policy and the global and coin rule
+        settings together. The goal, the monthly contribution, the cash target, the cash
+        record and every per-symbol rule stay as they are. Both are validated before either
+        is written, so a bad combination changes nothing."""
+        if name not in engine.PRESET_NAMES:
+            raise DomainError(
+                PRESET_UNKNOWN_KO.format(names=", ".join(engine.PRESET_NAMES)),
+                code="invalid_preset",
+            )
+        stored = self.get_policy()
+        try:
+            policy = engine.preset_policy(name, self.settings, self._policy_obj(stored))
+            rules = engine.preset_rule_settings(name, self.settings, self.rules.get_settings())
+        except ValueError as exc:
+            raise DomainError(f"기준을 적용할 수 없습니다: {exc}", code="invalid_preset") from exc
+        values = dict(stored)
+        for key in POLICY_DECIMAL_KEYS:
+            values[key] = Decimal(str(getattr(policy, key)))
+        # A goal date that has passed is the user's to fix; it does not block a preset.
+        self._validate_policy(values, today=None)
+
+        self.rules.update_settings(
+            _global_dict(rules),
+            asdict(rules.crypto),
+            {s: asdict(r) for s, r in rules.targets.items()},
+        )
+        row = self._row()
+        if row is None:
+            row = PolicySettingsRow(id=1, policy_json={}, cash_json={})
+            self.db.add(row)
+        row.policy_json = {k: _store(values[k]) for k in POLICY_KEYS}
+        row.updated_at = self.now()
+        self.db.commit()
+        return self.presets()
+
     # --- validation through the engine's dataclasses ---------------------------------------
 
     @staticmethod
@@ -434,9 +615,9 @@ class CoachService:
         risk_cap = float(self.settings.risk_max_position_weight) * 100
         if policy.max_position_weight_pct > risk_cap + 1e-9:
             notes.append(
-                f"종목 상한 {policy.max_position_weight_pct:g}%는 모의투자 리스크 한도"
-                f"({risk_cap:g}%)보다 느슨합니다. 모의투자 주문은 여전히 리스크 한도 안에서만"
-                " 나갑니다."
+                CAP_ABOVE_SAFETY_KO.format(
+                    pct=f"{policy.max_position_weight_pct:g}", cap=f"{risk_cap:g}"
+                )
             )
         today = self.today()
         if policy.goal_date is not None and policy.goal_date <= today:
@@ -602,32 +783,21 @@ class CoachService:
         exp = engine.exposure(views, cash_krw)
         conc = engine.concentration(w)
         weights_pct = {x.symbol: x.weight_pct for x in w}
-        asset_class = {h.symbol: h.asset_class for h in views}
-        currency = {h.symbol: h.currency for h in views}
-        grid, ppy = engine.choose_grid(asset_class)
 
-        caveats: list[str] = [engine.PAST_CAVEAT_KO]
-        start = today - timedelta(days=WINDOWS[-1][1]) - HISTORY_MARGIN
-        closes, errors = self._native_closes(views, start)
-        for symbol, reason in errors.items():
-            caveats.append(f"{symbol}: {reason}. 과거 변동성 계산에서 제외했습니다.")
-        fx_series, fx_error = self._bars(FX_USDKRW, start)
-        if fx_series is None:
-            fx_series = pd.Series(dtype=float)
-            caveats.append(f"USD/KRW: {fx_error}. 달러 종목의 원화 수익률을 계산하지 못했습니다.")
-
-        returns: pd.DataFrame | None
-        try:
-            returns = engine.krw_return_frame(
-                closes, fx_series, currency, grid, asset_class=asset_class
+        returns, grid, ppy, data_caveats = self._past_returns(views, today)
+        caveats: list[str] = [engine.PAST_CAVEAT_KO, *data_caveats]
+        # One cut of the frame per window: the window figures and each holding's share of
+        # them stand on the same rows and the same weights (D-039).
+        windows: list[RiskWindow] = []
+        window_dicts: list[dict] = []
+        for name, days in WINDOWS:
+            cut = self._cut(returns, days, today)
+            window = self._window(cut, name, weights_pct, exp.equity_krw, ppy, grid)
+            windows.append(window)
+            window_dicts.append(
+                self._window_dict(window)
+                | {"contributions": self._contributions(cut, name, weights_pct, ppy, grid)}
             )
-        except ValueError as exc:
-            returns = None
-            caveats.append(f"과거 수익률을 만들지 못했습니다: {exc}")
-        windows = [
-            self._window(returns, name, days, weights_pct, exp.equity_krw, ppy, grid, today)
-            for name, days in WINDOWS
-        ]
         risk3y = windows[-1]
         correlation = self._correlation(returns, list(weights_pct), today)
         betas = self._betas(views, today)
@@ -659,7 +829,7 @@ class CoachService:
             "concentration": asdict(conc),
             "exposure": asdict(exp),
             "risk": {
-                "windows": [self._window_dict(x) for x in windows],
+                "windows": window_dicts,
                 "actual": actual,
                 "actual_error": actual_error,
             },
@@ -672,29 +842,64 @@ class CoachService:
             "caveats": caveats,
         }
 
+    def _past_returns(
+        self, views: Sequence[HoldingView], today: date
+    ) -> tuple[pd.DataFrame | None, str, int, list[str]]:
+        """Daily won returns of the holdings over the longest window, the grid they sit on,
+        its periods per year, and what could not be loaded (as sentences for the screen).
+        The frame is None when it cannot be built at all. The diagnosis and the what-if
+        both read this, so their "지금" figures are the same numbers."""
+        asset_class = {h.symbol: h.asset_class for h in views}
+        currency = {h.symbol: h.currency for h in views}
+        grid, ppy = engine.choose_grid(asset_class)
+        caveats: list[str] = []
+        start = today - timedelta(days=WINDOWS[-1][1]) - HISTORY_MARGIN
+        closes, errors = self._native_closes(views, start)
+        for symbol, reason in errors.items():
+            caveats.append(f"{symbol}: {reason}. 과거 변동성 계산에서 제외했습니다.")
+        fx_series, fx_error = self._bars(FX_USDKRW, start)
+        if fx_series is None:
+            fx_series = pd.Series(dtype=float)
+            caveats.append(f"USD/KRW: {fx_error}. 달러 종목의 원화 수익률을 계산하지 못했습니다.")
+        try:
+            returns = engine.krw_return_frame(
+                closes, fx_series, currency, grid, asset_class=asset_class
+            )
+        except ValueError as exc:
+            caveats.append(f"과거 수익률을 만들지 못했습니다: {exc}")
+            return None, grid, ppy, caveats
+        return returns, grid, ppy, caveats
+
+    @staticmethod
+    def _cut(returns: pd.DataFrame | None, days: int, today: date) -> pd.DataFrame | None:
+        """The rows of the last `days`; None without a frame."""
+        if returns is None:
+            return None
+        return returns[returns.index >= pd.Timestamp(today - timedelta(days=days))]
+
     def _window(
         self,
-        returns: pd.DataFrame | None,
+        cut: pd.DataFrame | None,
         name: str,
-        days: int,
         weights_pct: Mapping[str, float],
         equity_krw: float,
         ppy: int,
         grid: str,
-        today: date,
     ) -> RiskWindow:
-        """`risk_window` over the returns of the last `days`, or an unusable window naming
-        why (no returns at all, or none inside the window)."""
-        if returns is not None:
-            cut = returns[returns.index >= pd.Timestamp(today - timedelta(days=days))]
+        """`risk_window` over the returns already cut to the window, or an unusable window
+        naming why (no returns at all, or none inside the window). A figure that is not a
+        finite number makes the window unusable too: NaN never reaches the response."""
+        if cut is not None:
             try:
-                return engine.risk_window(
-                    cut, weights_pct, equity_krw, name=name, periods_per_year=ppy, grid=grid
+                return self._finite_window(
+                    engine.risk_window(
+                        cut, weights_pct, equity_krw, name=name, periods_per_year=ppy, grid=grid
+                    )
                 )
             except ValueError as exc:
-                reason = f"창 안의 수익률을 계산할 수 없습니다 ({exc})"
+                reason = WINDOW_ERROR_KO.format(error=exc)
         else:
-            reason = "과거 수익률이 없어 계산하지 못했습니다"
+            reason = NO_RETURNS_KO
         return RiskWindow(
             name=name,
             grid=grid,
@@ -716,11 +921,96 @@ class CoachService:
         )
 
     @staticmethod
+    def _finite_window(w: RiskWindow) -> RiskWindow:
+        """`w` as it is when every figure is a finite number; otherwise the same window
+        marked not usable with the figures zeroed and the reason spelled out."""
+        figures = (w.annual_vol_pct, w.swing_1sigma_krw, w.max_drawdown_pct, w.coverage_pct)
+        if all(math.isfinite(x) for x in figures):
+            return w
+        return replace(
+            w,
+            annual_vol_pct=0.0,
+            swing_1sigma_krw=0.0,
+            max_drawdown_pct=0.0,
+            drawdown_peak=None,
+            drawdown_trough=None,
+            peak_at_window_start=False,
+            coverage_pct=w.coverage_pct if math.isfinite(w.coverage_pct) else 0.0,
+            usable=False,
+            reason=NON_FINITE_KO,
+        )
+
+    @staticmethod
     def _window_dict(w: RiskWindow) -> dict:
         d = asdict(w)
         d["included"] = list(w.included)
         d["excluded"] = [asdict(e) for e in w.excluded]
         return d
+
+    @staticmethod
+    def _contributions(
+        cut: pd.DataFrame | None,
+        name: str,
+        weights_pct: Mapping[str, float],
+        ppy: int,
+        grid: str,
+    ) -> dict:
+        """Each holding's share of the window's swing (`engine.risk_contributions`, called
+        with the frame and the weights `_window` got), largest share first. Symbols left out
+        of the window are listed as `excluded` and get no share. Not usable, with the
+        reason, when the engine says so, when there is nothing to compute from, or when a
+        figure is not a finite number."""
+
+        def unusable(reason: str, excluded: Iterable[engine.Excluded], coverage: float) -> dict:
+            return {
+                "usable": False,
+                "reason": reason,
+                "rows": 0,
+                "start": None,
+                "end": None,
+                "annual_vol_pct": 0.0,
+                "coverage_pct": coverage if math.isfinite(coverage) else 0.0,
+                "items": [],
+                "excluded": [asdict(e) for e in excluded],
+            }
+
+        everyone = [engine.Excluded(s, 0) for s in weights_pct]
+        if cut is None:
+            return unusable(NO_RETURNS_KO, everyone, 0.0)
+        try:
+            c = engine.risk_contributions(
+                cut, weights_pct, name=name, periods_per_year=ppy, grid=grid
+            )
+        except ValueError as exc:
+            return unusable(WINDOW_ERROR_KO.format(error=exc), everyone, 0.0)
+        figures = [c.annual_vol_pct, c.coverage_pct]
+        for i in c.items:
+            figures += [
+                i.weight_pct,
+                i.standalone_vol_pct,
+                i.contribution_pct,
+                i.vol_contribution_pct,
+            ]
+        if not all(math.isfinite(x) for x in figures):
+            return unusable(NON_FINITE_KO, c.excluded, c.coverage_pct)
+        # Shares add up to 100 over the included holdings, so the weight shown beside them
+        # is the weight among those holdings too (cash left out of both).
+        total = sum(i.weight_pct for i in c.items)
+        items = [
+            asdict(i) | {"invested_weight_pct": i.weight_pct / total * 100 if total > 0 else 0.0}
+            for i in sorted(c.items, key=lambda i: i.contribution_pct, reverse=True)
+        ]
+        return {
+            "usable": c.usable,
+            "reason": c.reason,
+            "rows": c.rows,
+            "start": c.start,
+            "end": c.end,
+            "annual_vol_pct": c.annual_vol_pct,
+            "coverage_pct": c.coverage_pct,
+            "items": items,
+            "excluded": [asdict(e) for e in c.excluded],
+        }
 
     @staticmethod
     def _correlation(returns: pd.DataFrame | None, symbols: list[str], today: date) -> dict:
@@ -829,6 +1119,381 @@ class CoachService:
             "limit_drawdown_pct": limits.max_drawdown * 100,
             "limit_daily_loss_pct": limits.daily_loss_limit * 100,
         }, None
+
+    # --- before a buy and what-if weights (D-039) -----------------------------------------
+
+    @staticmethod
+    def _resolve(raw: str) -> str:
+        """The ledger's symbol for what the user typed ("btc" and "KRW-BTC" → "BTC-USD",
+        " aapl " → "AAPL"). No network. A malformed ticker, a coin outside the four, or a
+        won market the app does not support is a 422."""
+        try:
+            symbol = base_symbol(resolve_symbol(raw))
+        except UnsupportedSymbolError as exc:
+            raise DomainError(
+                PRETRADE_BAD_SYMBOL_KO.format(symbol=raw.strip()), code="invalid_symbol"
+            ) from exc
+        if symbol.startswith("KRW-"):
+            # An Upbit market other than the four would be priced in won and read as dollars.
+            raise DomainError(
+                PRETRADE_BAD_SYMBOL_KO.format(symbol=raw.strip()), code="invalid_symbol"
+            )
+        return symbol
+
+    def pretrade(self, symbol: str, amount_krw: float) -> dict:
+        """The before-buy check ("사기 전 확인"): where the holdings would stand against the
+        user's own policy right after putting `amount_krw` into `symbol` at today's price
+        (`engine.pretrade_check`), plus the price and roughly how many units that buys.
+        Arithmetic only: no forecast, no advice, nothing placed and nothing stored.
+
+        The amount and the ticker's shape are checked before anything reaches a provider. A
+        symbol already held keeps its trade currency; a coin not held is priced on Upbit in
+        won (that is where new coin buys are recorded) and a stock in dollars. A ticker the
+        provider does not know is a 404, never a silent pass."""
+        try:
+            amount = float(amount_krw)
+        except (TypeError, ValueError) as exc:
+            raise DomainError(PRETRADE_AMOUNT_KO, code="invalid_amount") from exc
+        if not (math.isfinite(amount) and 0 < amount <= PRETRADE_MAX_KRW):
+            raise DomainError(PRETRADE_AMOUNT_KO, code="invalid_amount")
+        resolved = self._resolve(symbol)
+        asset_class = _asset_class(asset_type_of(resolved))
+
+        today = self.today()
+        policy = self._policy_obj(self.get_policy())
+        cash = self._cash_record(self.get_cash())
+        fx_now = self._fx_now()
+        cash_krw = cash.total_krw(fx_now) if cash is not None else None
+        _, views = self._holding_views()
+        held = next((h for h in views if h.symbol == resolved), None)
+        if held is not None:
+            currency, price, price_krw = held.currency, held.price, held.price_krw
+        else:
+            currency = "KRW" if asset_class == "crypto" else "USD"
+            try:
+                price = float(
+                    self.market.get_quote(quote_symbol(resolved, Currency(currency))).price
+                )
+            except SymbolNotFoundError as exc:
+                raise NotFoundError(
+                    PRETRADE_UNKNOWN_SYMBOL_KO.format(symbol=resolved), code="unknown_symbol"
+                ) from exc
+            price_krw = price if currency == "KRW" else price * fx_now
+        if not (math.isfinite(price_krw) and price_krw > 0):
+            raise DomainError(PRETRADE_NO_PRICE_KO.format(symbol=resolved), code="no_price")
+
+        limits = policy.limits(RiskLimits.from_settings(self.settings))
+        rule = self.rules.get_settings().resolve(resolved, asset_class)
+        cut_loss_pct = float(rule.cut_loss_pct)
+        # With nothing held the rule check has nothing to add up (the engine takes 0).
+        check = self.rules.check_all() if views else None
+        total_risk = check["total_risk_pct_equity"] if check is not None else None
+        stop_basis = (
+            _stop_basis(check, resolved, fx_now) if held is not None and check is not None else None
+        )
+        try:
+            result = engine.pretrade_check(
+                views,
+                cash_krw,
+                policy,
+                lambda s: limits.symbol_cap(s) * 100,
+                symbol=resolved,
+                asset_class=asset_class,
+                currency=currency,
+                buy_krw=amount,
+                cut_loss_pct=cut_loss_pct,
+                total_risk_pct_equity=total_risk,
+                stop_basis=stop_basis,
+            )
+        except ValueError as exc:
+            raise DomainError(
+                f"사기 전 확인을 계산할 수 없습니다: {exc}", code="invalid_pretrade"
+            ) from exc
+
+        caveats = list(result.caveats)
+        # A caveat that is about one line of the check is also handed out by that line's code,
+        # so the screen can print it beside the line (V-3) instead of only in the small print.
+        line_notes: dict[str, list[str]] = {}
+        if check is not None and check["skipped"]:
+            skipped = ", ".join(s["symbol"] for s in check["skipped"])
+            note = PRETRADE_SKIPPED_KO.format(symbols=skipped)
+            caveats.insert(0, note)
+            line_notes.setdefault("total_risk", []).append(note)
+        cash_stale = cash.stale(today, CASH_STALE_DAYS) if cash is not None else False
+        if cash is not None and cash_stale and cash.as_of is not None:
+            note = PRETRADE_CASH_STALE_KO.format(days=(today - cash.as_of).days)
+            caveats.insert(0, note)
+            line_notes.setdefault("cash", []).append(note)
+        if held is None:
+            # A first buy's stop line still comes from the recent high before the buy, so a
+            # buy far below it can show "고점에서 내려옴" on day one. Said beside the stop line,
+            # in "거래일" for a stock and "일" for a coin (ISSUE-075).
+            line_notes.setdefault("total_risk", []).append(
+                engine.pretrade_new_symbol_trail_ko(
+                    int(rule.trailing_lookback_days),
+                    f"{float(rule.trailing_drop_pct):g}",
+                    asset_class,
+                )
+            )
+
+        labels = engine.PRETRADE_STATUS_LABELS_KO
+        outside = [self._already_outside(c) for c in result.checks]
+        if sum(outside) != result.already_outside:
+            # The per-line flag and the engine's own count must tell the same story, or the
+            # screen would list other lines than the number it prints above them.
+            raise DomainError(
+                "사기 전 확인을 계산할 수 없습니다: 이미 기준 밖인 항목 수가 맞지 않습니다 "
+                f"(항목 {sum(outside)}개, 합계 {result.already_outside}개)",
+                code="invalid_pretrade",
+            )
+        out = asdict(result) | {
+            "as_of": today,
+            "price": price,
+            "price_krw": price_krw,
+            "approx_qty": amount / price_krw,
+            "usd_krw": fx_now,
+            "policy_set": self._row() is not None,
+            "cash_as_of": cash.as_of if cash is not None else None,
+            "cash_stale": cash_stale,
+            "checks": [
+                asdict(c)
+                | {
+                    "status_label_ko": labels[c.status],
+                    # Names the line's own figure ("이 매수로 비중이 커져요"), V-4.
+                    "effect_label_ko": engine.pretrade_effect_label_ko(c.code, c.effect),
+                    "already_outside": flag,
+                }
+                for c, flag in zip(result.checks, outside, strict=True)
+            ],
+            "classes": [asdict(c) for c in result.classes],
+            "status_label_ko": labels[result.status],
+            "status_from_buy_label_ko": labels[result.status_from_buy],
+            "counts": {
+                s: sum(1 for c in result.checks if c.status == s)
+                for s in ("over", "warn", "unknown", "ok")
+            },
+            "caveats": caveats,
+            "line_notes_ko": line_notes,
+            "price_facts": self._price_facts(resolved, currency, amount, today),
+            "disclaimer_ko": engine.DISCLAIMER_KO,
+            "checked_at": self.now(),
+        }
+        bad = _non_finite(out)
+        if bad is not None:
+            raise DomainError(
+                f"사기 전 확인의 계산 결과가 숫자로 나오지 않았습니다 ({bad})",
+                code="invalid_pretrade",
+            )
+        return out
+
+    # Days of closes asked for: the year `price_facts` reads, plus room for the recent change
+    # at the start of it and for holidays.
+    PRICE_FACTS_FETCH_DAYS = engine.PRICE_FACTS_YEAR_DAYS + 45
+
+    def price_facts_for(
+        self, symbol: str, currency: str, amount: float, today: date
+    ) -> tuple[engine.PriceFacts | None, str | None]:
+        """`engine.price_facts` on the symbol's final daily closes in its trade currency's
+        market. The won amounts come from the won closes (Upbit won closes for a won coin;
+        otherwise the close times that day's USD/KRW, the last rate on or before it). The
+        change, the "급등 뒤 매수" flag and the distance from the high come from the closes
+        the habit check (`_habits` → `chasing_buys`) reads: the trade-currency adjusted
+        closes, so "N% 올랐어요" for a dollar stock is the dollar chart's move, not the rate's,
+        and a buy the card names is the one the habit check would count. A won coin's two
+        series are the same Upbit closes. Yahoo closes are split-adjusted, so a split does not
+        show as a fall. `(None, reason)` when the closes cannot be had or the engine refuses
+        them; never a proxy symbol."""
+        start = today - timedelta(days=self.PRICE_FACTS_FETCH_DAYS)
+        qsym = quote_symbol(symbol, Currency(currency))
+        closes, err = self._bars(qsym, start, adjusted=False)
+        if closes is None:
+            return None, err or "시세 없음"
+        trade_rows: list[tuple[date, float]]
+        if qsym.startswith("KRW-"):
+            trade_rows = [(ts.date(), float(v)) for ts, v in closes.items()]
+            rows = trade_rows
+        else:
+            trade, trade_err = self._bars(qsym, start)
+            if trade is None:
+                return None, trade_err or "시세 없음"
+            trade_rows = [(ts.date(), float(v)) for ts, v in trade.items()]
+            fx, fx_err = self._bars(FX_USDKRW, start - timedelta(days=10))
+            if fx is None:
+                return None, f"환율 {fx_err}"
+            rate = fx.reindex(fx.index.union(closes.index)).sort_index().ffill()
+            won = (closes * rate.reindex(closes.index)).dropna()
+            rows = [(ts.date(), float(v)) for ts, v in won.items()]
+        try:
+            return engine.price_facts(
+                rows,
+                amount,
+                today=today,
+                closes_trade=trade_rows,
+                # Only a dollar-traded symbol's won figures went through a rate; a won coin's two
+                # series are one Upbit series, with no rate sentence.
+                fx_converted=not qsym.startswith("KRW-"),
+                # "20거래일" for a stock, "20일" for a coin (it trades every day), by asset
+                # class: a coin bought in dollars is still a coin.
+                day_unit=engine.day_unit_ko(_asset_class(asset_type_of(symbol))),
+            ), None
+        except ValueError as exc:
+            return None, f"계산할 수 없습니다 ({exc})"
+
+    def _price_facts(self, symbol: str, currency: str, amount: float, today: date) -> dict:
+        """The "이 종목의 지난 가격" part of the before-buy check (`price_facts_for`).
+        Facts about the past only. When the closes cannot be had the answer is
+        `usable=false` with the reason, never an error for the whole check."""
+        facts, err = self.price_facts_for(symbol, currency, amount, today)
+        if facts is None:
+            return {
+                "usable": False,
+                "reason_ko": f"지난 가격을 불러오지 못했어요: {err}",
+                "as_of": None,
+                "change_rows": engine.CHASING_LOOKBACK,
+                "chasing": False,
+                "sentences_ko": [],
+                "caveats_ko": [engine.PRICE_FACTS_CAVEAT_KO],
+            }
+        return {
+            "usable": facts.usable,
+            "reason_ko": facts.reason_ko,
+            "as_of": facts.as_of,
+            "change_rows": facts.change_rows,
+            "chasing": facts.chasing,
+            "sentences_ko": list(facts.sentences_ko),
+            "caveats_ko": list(facts.caveats_ko),
+        }
+
+    @staticmethod
+    def _already_outside(c: engine.PretradeItem) -> bool:
+        """Whether a line is one of those `PretradeCheck.already_outside` counts: outside
+        the policy before the buy and after it, and not made worse by it. The engine keeps
+        only the count, so the line is read back from its own fields the way the engine
+        defines them: a cap or the stop-line total is outside when it is "over"; a class is
+        outside its band when it is not "ok" ("warn" there means outside but nearer the
+        target), and its `status_before` is "over" exactly when it was outside before.
+        `pretrade` refuses to answer if these flags do not add up to the engine's count."""
+        if c.status_before != "over" or c.effect == "worse":
+            return False
+        if c.code == "class_drift":
+            return c.status in ("warn", "over")
+        return c.status == "over"
+
+    def what_if(self, symbols: Sequence[str], weights_pct: Sequence[float]) -> dict:
+        """The what-if ("비중을 바꿔 보면"): today's weights and the ones typed in, each run
+        through the diagnosis windows (`engine.risk_window` on the same frame, the same
+        equity). Only how much the mix moved and its deepest fall: no return figure, so no
+        weight choice can read as the one that "would have earned more" (D-039 §4).
+
+        Held symbols only (a symbol not held is a 422, never added); a held symbol left out
+        counts as 0 and whatever the weights leave under 100 is cash at zero return."""
+        if not symbols or len(symbols) != len(weights_pct):
+            raise DomainError(
+                WHAT_IF_COUNT_KO.format(symbols=len(symbols), weights=len(weights_pct)),
+                code="invalid_what_if",
+            )
+        if len(symbols) > WHAT_IF_MAX_SYMBOLS:
+            raise DomainError(
+                WHAT_IF_TOO_MANY_KO.format(n=WHAT_IF_MAX_SYMBOLS), code="invalid_what_if"
+            )
+        chosen: dict[str, float] = {}
+        for raw, weight in zip(symbols, weights_pct, strict=True):
+            symbol = self._resolve(raw)
+            if symbol in chosen:
+                raise DomainError(
+                    WHAT_IF_DUPLICATE_KO.format(symbol=symbol), code="invalid_what_if"
+                )
+            try:
+                value = float(weight)
+            except (TypeError, ValueError):
+                value = math.nan
+            if not (math.isfinite(value) and 0.0 <= value <= 100.0):
+                raise DomainError(WHAT_IF_RANGE_KO.format(symbol=symbol), code="invalid_what_if")
+            chosen[symbol] = value
+        total = sum(chosen.values())
+        if total > 100.0 + engine.WHAT_IF_SUM_TOL:
+            # The engine's own check and message (same `.10g` format as the engine, so a sum
+            # such as 100.0000004 is not printed as "100"), run before the ledger is priced.
+            raise DomainError(
+                engine.WHAT_IF_OVER_100_KO.format(total=f"{total:.10g}"), code="invalid_what_if"
+            )
+
+        today = self.today()
+        cash = self._cash_record(self.get_cash())
+        cash_krw = cash.total_krw(self._fx_now()) if cash is not None else None
+        _, views = self._holding_views()
+        if not views:
+            raise DomainError(WHAT_IF_EMPTY_KO, code="invalid_what_if")
+        try:
+            chosen_weights = engine.what_if_weights(chosen, [h.symbol for h in views])
+        except ValueError as exc:
+            raise DomainError(str(exc), code="invalid_what_if") from exc
+
+        exp = engine.exposure(views, cash_krw)
+        current = {x.symbol: x.weight_pct for x in engine.weights(views, cash_krw)}
+        current_invested = sum(current.values())
+        returns, grid, ppy, data_caveats = self._past_returns(views, today)
+        windows = []
+        for name, days in WINDOWS:
+            cut = self._cut(returns, days, today)
+            windows.append(
+                {
+                    "name": name,
+                    "current": self._side(
+                        self._window(cut, name, current, exp.equity_krw, ppy, grid)
+                    ),
+                    "what_if": self._side(
+                        self._window(
+                            cut, name, chosen_weights.weights_pct, exp.equity_krw, ppy, grid
+                        )
+                    ),
+                }
+            )
+        return {
+            "as_of": today,
+            "equity_krw": exp.equity_krw,
+            "cash_known": cash is not None,
+            "weights": [
+                {
+                    "symbol": s,
+                    "current_pct": current.get(s, 0.0),
+                    "what_if_pct": chosen_weights.weights_pct[s],
+                }
+                for s in chosen_weights.weights_pct
+            ],
+            "invested_pct": chosen_weights.invested_pct,
+            "cash_pct": chosen_weights.cash_pct,
+            "current_invested_pct": current_invested,
+            "current_cash_pct": max(100.0 - current_invested, 0.0),
+            "windows": windows,
+            "caveats": [
+                WHAT_IF_ONLY_SWING_KO,
+                engine.PAST_CAVEAT_KO,
+                engine.WHAT_IF_CASH_NOTE_KO,
+                *data_caveats,
+            ],
+            "disclaimer_ko": engine.DISCLAIMER_KO,
+        }
+
+    @staticmethod
+    def _side(w: RiskWindow) -> dict:
+        """The what-if view of a window: how much the mix moved and its deepest fall, with
+        what the figures rest on."""
+        return {
+            "annual_vol_pct": w.annual_vol_pct,
+            "swing_1sigma_krw": w.swing_1sigma_krw,
+            "max_drawdown_pct": w.max_drawdown_pct,
+            "drawdown_peak": w.drawdown_peak,
+            "drawdown_trough": w.drawdown_trough,
+            "peak_at_window_start": w.peak_at_window_start,
+            "rows": w.rows,
+            "start": w.start,
+            "end": w.end,
+            "coverage_pct": w.coverage_pct,
+            "excluded": [asdict(e) for e in w.excluded],
+            "usable": w.usable,
+            "reason": w.reason,
+        }
 
     # --- rebalancing -----------------------------------------------------------------------
 
@@ -1001,6 +1666,8 @@ class CoachService:
                     fx_krw=fx_krw,
                     origin=_origin(item.note),
                     note=item.note,
+                    # The import wrote "매수일 추정": the date is a rough pick (ISSUE-069).
+                    date_estimated=item.note == IMPORT_NOTE_ESTIMATED,
                 )
             )
         return views, fx_missing
@@ -1107,6 +1774,7 @@ class CoachService:
                 "empty": True,
                 "trades_considered": 0,
                 "trades_without_bars": 0,
+                "trades_date_estimated": 0,
                 "patterns": [],
                 "monthly": [],
                 "rule_lag": [],
@@ -1114,6 +1782,7 @@ class CoachService:
             }
 
         currency_of = {x.symbol: x.currency.value for x in h.holdings}
+        class_of = {x.symbol: _asset_class(x.asset_type) for x in h.holdings}
 
         def pattern(code: str, flags: Sequence[engine.Flag], months: Sequence[str] = ()) -> dict:
             return {
@@ -1125,16 +1794,28 @@ class CoachService:
                 "months": list(months),
             }
 
-        caveats = [
-            "거래 기록에서 집계한 패턴이며, 예측이나 신호가 아닙니다.",
-            "스크린샷으로 가져온 거래는 날짜가 업로드일일 수 있어 패턴이 실제와 다를 수 있습니다.",
-        ]
+        # No "업로드일" caveat any more: an import's date is the one picked in "대략 언제
+        # 샀어요?", and imported holdings are left out of the checks below and counted (ISSUE-076).
+        caveats = ["거래 기록에서 집계한 패턴이며, 예측이나 신호가 아닙니다."]
         if h.missing:
-            caveats.append(f"시세를 받지 못해 건너뛴 종목: {', '.join(sorted(h.missing))}")
+            skipped = ", ".join(sorted(map(engine.display_symbol, h.missing)))
+            caveats.append(f"시세를 받지 못해 건너뛴 종목: {skipped}")
+        # Buys with a roughly picked date are among `trades_without_bars` (the engine leaves
+        # them out of date-based checks); they are also counted apart so the screen can say so.
+        estimated = engine.count_date_estimated(h.recent)
+        note = engine.date_estimated_note_ko(estimated)
+        if note is not None:
+            caveats.append(note)
+        # Imported holdings (a picture of one day, not a decision made then) are left out of
+        # every habit here; say how many, as the learning page does.
+        imported = engine.imported_note_ko(engine.count_imported(h.recent))
+        if imported is not None:
+            caveats.append(imported)
         return base | {
             "empty": False,
             "trades_considered": len(h.recent),
             "trades_without_bars": h.skipped,
+            "trades_date_estimated": estimated,
             "patterns": [
                 pattern("chasing_buy", h.chasing),
                 pattern("averaging_down_below_cut", h.averaging),
@@ -1142,7 +1823,15 @@ class CoachService:
                 pattern("overtrading", [], [m.month for m in h.busy]),
             ],
             "monthly": [asdict(m) for m in h.counts],
-            "rule_lag": [asdict(f) | {"currency": currency_of.get(f.symbol, "USD")} for f in h.lag],
+            "rule_lag": [
+                asdict(f)
+                | {
+                    "currency": currency_of.get(f.symbol, "USD"),
+                    # "N거래일째" for a stock, "N일째" for a coin (ISSUE-075).
+                    "day_unit_ko": engine.day_unit_ko(class_of.get(f.symbol, "stock")),
+                }
+                for f in h.lag
+            ],
             "caveats": caveats,
         }
 

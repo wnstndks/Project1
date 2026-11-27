@@ -15,19 +15,26 @@ from app.strategy.risk import Book, RiskLimits
 from app.strategy.rules import (
     BLOCK_LABELS,
     CRYPTO_DEFAULTS,
+    HOLD_LABEL_KO,
     NO_CASH_NOTE_KO,
     PROB_CAVEAT_KO,
     STATUS_LABELS,
+    STOP_BASIS_LABELS_KO,
     AssetClassRule,
     LimitState,
     PositionView,
     RuleSettings,
     SymbolRule,
     bars_below_ma,
+    display_symbol,
     evaluate,
+    money_ko,
+    over_cap_pt,
     prob_below,
     prob_below_label,
+    prob_bucket_ko,
     sma,
+    weight_room_ko,
 )
 
 SETTINGS = RuleSettings()
@@ -97,7 +104,11 @@ def test_cut_loss_fires_at_and_below_the_threshold():
     assert above.status != "cut" and "cut_loss" not in codes(above)
     assert at.levels.cut_loss_price == pytest.approx(85.0)
     assert at.triggers[0].kind == "cut" and "−15%" in at.triggers[0].detail
-    assert at.label_ko == "손절 검토" and at.chip_ko == "매도 검토"
+    assert at.label_ko == "손절선 아래" and at.chip_ko == "팔지 다시 볼 때"
+    assert at.below_stop and at.stop_basis == "avg_cost"
+    assert at.triggers[0].label_ko == "손절선 아래"
+    assert below.triggers[0].detail == "평균단가 기준: 평균단가보다 16.0% 아래예요(손절선 −15%)"
+    assert not above.below_stop
 
 
 def test_trailing_stop_measures_from_the_window_high_even_in_profit():
@@ -110,18 +121,44 @@ def test_trailing_stop_measures_from_the_window_high_even_in_profit():
     # The stop-loss level is the higher of the two legs.
     assert check.levels.cut_price == pytest.approx(120.0)
     assert check.cut_distance_pct == pytest.approx((120.0 / 119.0 - 1) * 100)
-    # In profit, the review is about keeping the gain, not a stop-loss.
-    assert check.label_ko == "이익 보전 검토" and check.chip_ko == "매도 검토"
-    assert STATUS_LABELS[check.status] == "손절 검토"  # compatibility value, not for the UI
+    # In profit too, the label is the fact that fired, never a stop-loss or "sell".
+    assert check.label_ko == "고점에서 내려옴" and check.chip_ko == "팔지 다시 볼 때"
+    assert STATUS_LABELS[check.status] == "팔지 다시 볼 때"  # compatibility value
+    assert check.triggers[0].label_ko == "고점에서 내려옴"
+    assert check.triggers[0].detail == (
+        "고점 기준: 최근 60거래일 중 가장 높았던 값 150보다 20.7% 내려왔어요(손절선 −20%)"
+    )
+    # in profit: not "손절선 아래", not counted on home
+    assert check.below_stop is False and check.stop_basis == "trailing"
 
 
-def test_trailing_stop_in_a_loss_without_the_cut_loss_leg_is_a_trend_exit():
+def test_trailing_stop_in_a_loss_is_the_one_stop_line_below():
     # Spiked to 115 then settled at 101 (above the 60-day average); price 88 is −12% on
-    # cost, so only the trailing stop (115 × 0.8 = 92) fires.
+    # cost, so only the trailing stop (115 × 0.8 = 92) fires. The screen names one stop
+    # line, 92 (the higher one, 고점 기준), and the price is under it in a loss: the review
+    # is "손절선 아래" and the home count reads `below_stop` (lead's live-page finding).
     closes = [100.0] * 59 + [115.0] + [101.0] * 4
     check = evaluate(position(88.0), bars(closes), SETTINGS, NO_LIMITS)
     assert codes(check) == ["trailing_stop"]
-    assert check.label_ko == "추세 이탈 · 매도 검토" and check.chip_ko == "매도 검토"
+    assert check.levels.cut_price == pytest.approx(92.0)
+    assert check.below_stop is True and check.stop_basis == "trailing"
+    assert check.label_ko == "손절선 아래" and check.chip_ko == "팔지 다시 볼 때"
+    assert check.triggers[0].label_ko == "손절선 아래"
+    assert check.triggers[0].detail.startswith("고점 기준: 최근 60거래일 중 가장 높았던 값 115")
+    assert STOP_BASIS_LABELS_KO == {"avg_cost": "평균단가 기준", "trailing": "고점 기준"}
+    # at the average cost exactly (no loss): the trailing stop reads "고점에서 내려옴"
+    even = evaluate(position(88.0, avg_cost=88.0), bars(closes), SETTINGS, NO_LIMITS)
+    assert codes(even) == ["trailing_stop"] and even.below_stop is False
+    assert even.label_ko == even.triggers[0].label_ko == "고점에서 내려옴"
+    # under the cut-loss line too: both legs say "손절선 아래", with their basis
+    deep = evaluate(position(80.0), bars(closes), SETTINGS, NO_LIMITS)
+    assert codes(deep) == ["cut_loss", "trailing_stop"] and deep.below_stop
+    assert [t.label_ko for t in deep.triggers[:2]] == ["손절선 아래", "손절선 아래"]
+    assert deep.triggers[0].detail.startswith("평균단가 기준:")
+    assert deep.triggers[1].detail.startswith("고점 기준:")
+    # the moving average alone never sets `below_stop`
+    ma_only = evaluate(position(96.0), bars([100.0] * 65 + [90.0] * 5), SETTINGS, NO_LIMITS)
+    assert codes(ma_only) == ["below_ma"] and ma_only.below_stop is False
 
 
 def test_trailing_high_uses_the_high_column_and_the_current_price():
@@ -152,8 +189,11 @@ def test_below_ma_counts_consecutive_closes_under_the_long_average():
     hit = evaluate(position(96.0), five, SETTINGS, NO_LIMITS)
     miss = evaluate(position(96.0), four, SETTINGS, NO_LIMITS)
     assert hit.status == "cut" and codes(hit) == ["below_ma"]
-    assert "5일 연속" in hit.triggers[0].detail
-    assert hit.label_ko == "추세 이탈 · 매도 검토"
+    assert hit.triggers[0].label_ko == "60일 평균 아래"
+    assert hit.triggers[0].detail == (
+        "최근 5거래일 종가가 60일 평균 가격보다 낮게 머물렀어요(기준 5거래일)"
+    )
+    assert hit.label_ko == "60일 평균 아래" and hit.chip_ko == "팔지 다시 볼 때"
     assert miss.status == "hold" and "below_ma" not in codes(miss)
     assert hit.levels.ma_long == pytest.approx((55 * 100 + 5 * 90) / 60)
 
@@ -191,8 +231,10 @@ def test_labels_cover_every_status():
     assert "kill_switch" in BLOCK_LABELS and "max_position_weight" in BLOCK_LABELS
     add = evaluate(position(94.0), flat(50), SETTINGS, NO_LIMITS)
     hold = evaluate(position(100.0), flat(50), SETTINGS, NO_LIMITS)
-    assert (add.status, add.label_ko, add.chip_ko) == ("add", "추매 검토", "추매 검토")
-    assert (hold.status, hold.label_ko, hold.chip_ko) == ("hold", "관망", "관망")
+    assert (add.status, add.label_ko, add.chip_ko) == ("add", "더 살지 볼 때", "더 살지 볼 때")
+    assert STATUS_LABELS["add"] == "더 살지 볼 때"
+    assert (hold.status, hold.label_ko, hold.chip_ko) == ("hold", "그대로 두기", "그대로 두기")
+    assert STATUS_LABELS["hold"] == HOLD_LABEL_KO == "그대로 두기"
 
 
 # --- buy-more: steps ----------------------------------------------------------------------
@@ -203,7 +245,7 @@ def test_add_step_price_moves_with_steps_done_and_stops_at_the_maximum():
     assert first.status == "add" and codes(first) == ["add_step"]
     assert first.levels.add_price == pytest.approx(95.0)
     assert first.levels.next_add_step == 1
-    assert "1회차" in first.triggers[0].label_ko
+    assert first.triggers[0].label_ko == "추가 매수 1번째 가격에 왔어요"
 
     second_pending = evaluate(position(94.0, steps=1), flat(50), SETTINGS, NO_LIMITS)
     assert second_pending.status == "hold"
@@ -319,6 +361,26 @@ def test_weight_room_is_the_distance_to_the_cap():
     assert spy.weight_room_pt == pytest.approx(60.0)
 
 
+def test_over_cap_is_reported_and_worded_instead_of_a_clipped_zero():
+    under = evaluate(position(100.0, weight=12.0), flat(50), SETTINGS, NO_LIMITS)
+    assert (under.weight_room_pt, under.over_cap_pt) == (pytest.approx(8.0), 0.0)
+    assert weight_room_ko(under.weight_room_pt, under.over_cap_pt) == (
+        "최대 비중까지 8.0%포인트 남았어요"
+    )
+    over = evaluate(position(100.0, weight=25.0), flat(50), SETTINGS, NO_LIMITS)
+    # `weight_room_pt` keeps its old meaning (clipped at 0) for existing callers.
+    assert over.weight_room_pt == 0.0 and over.over_cap_pt == pytest.approx(5.0)
+    over_words = weight_room_ko(over.weight_room_pt, over.over_cap_pt)
+    assert over_words == "최대 비중보다 5.0%포인트 많아요"
+    at = evaluate(position(100.0, weight=20.0), flat(50), SETTINGS, NO_LIMITS)
+    assert (at.weight_room_pt, at.over_cap_pt) == (0.0, 0.0)
+    assert weight_room_ko(at.weight_room_pt, at.over_cap_pt) == "최대 비중에 딱 닿아 있어요"
+    assert over_cap_pt(position(100.0, weight=20.0, symbol="SPY"), NO_LIMITS) == 0.0
+    assert weight_room_ko(None, 0.0) is None
+    # Never the old clipped "0.0%포인트" for a holding over its cap.
+    assert "0.0%포인트" not in over_words
+
+
 def test_index_fund_uses_its_own_cap():
     spy = evaluate(position(94.0, weight=20.0, symbol="SPY"), flat(50), SETTINGS, NO_LIMITS)
     assert spy.status == "add" and spy.blocked_by == ()
@@ -425,7 +487,7 @@ def test_crypto_defaults_widen_the_stops_and_steps():
     at = evaluate(
         position(75.0, symbol="BTC-USD", asset_class="crypto"), flat(100), SETTINGS, NO_LIMITS
     )
-    assert at.status == "cut" and at.label_ko == "손절 검토"
+    assert at.status == "cut" and at.label_ko == "손절선 아래"
 
 
 def test_resolve_layers_global_crypto_symbol():
@@ -457,7 +519,7 @@ def test_short_history_skips_the_moving_average_rules_but_not_the_others():
     assert check.status == "cut" and "cut_loss" in codes(check)
     assert "insufficient_history" in codes(check)
     info = next(t for t in check.triggers if t.code == "insufficient_history")
-    assert info.kind == "info" and "60일 이동평균" in info.detail
+    assert info.kind == "info" and "60일 평균 가격(60일치 시세가 필요한데" in info.detail
     assert check.levels.ma_long is None
     assert check.levels.ma_short == pytest.approx(100.0)  # 30 bars are enough for 20
 
@@ -468,14 +530,14 @@ def test_sixty_bars_give_the_average_but_not_five_consecutive_days():
     assert check.levels.ma_long is not None
     assert "below_ma" not in codes(check)
     info = next(t for t in check.triggers if t.code == "insufficient_history")
-    assert "봉 64개 필요" in info.detail
+    assert "64일치 시세가 필요한데 62일치만 있음" in info.detail and "봉" not in info.detail
 
 
 def test_fewer_bars_than_the_short_average_withholds_the_step_add():
     check = evaluate(position(94.0), flat(100, n=10), SETTINGS, NO_LIMITS)
     assert check.status == "hold"
     assert codes(check) == ["insufficient_history"]
-    assert "20일선 위 조건" in check.triggers[0].detail
+    assert "20일 평균 가격 위 조건(추가 매수 1번째 가격에는 왔어요)" in check.triggers[0].detail
 
 
 def test_no_bars_needs_an_as_of_date():
@@ -646,16 +708,127 @@ def test_prob_below_handles_a_degenerate_quantile_pair():
     assert prob_below(105.0, 100.0, 100.0, 100.0, 110.0) == pytest.approx(expected)
 
 
-def test_prob_below_label_rounds_inside_the_range_and_buckets_outside():
+def test_prob_below_label_is_an_interval_in_words_never_a_number():
     args = (100.0, 90.0, 100.0, 115.0)
-    assert prob_below_label(100.0, *args) == "약 50%"
-    assert prob_below_label(90.0, *args) == "약 10%"
-    assert prob_below_label(115.0, *args) == "약 90%"
-    assert prob_below_label(92.0, *args) == "약 20%"  # 0.18 → nearest 5%
-    # Outside the forecast range the extrapolated figure is a bucket, never a number.
-    assert prob_below_label(89.0, *args) == "10% 미만"
-    assert prob_below_label(50.0, *args) == "5% 미만"  # extrapolation hit the floor clip
-    assert prob_below_label(116.0, *args) == "90% 초과"
-    assert prob_below_label(500.0, *args) == "95% 초과"
+    lead = "1개월 뒤 손절선 아래로 끝날 가능성: "
+    assert prob_below_label(100.0, *args) == lead + "중간(10번 중 3~6번)"  # 0.5
+    assert prob_below_label(90.0, *args) == lead + "낮은 편(10번 중 1~3번)"  # 0.1
+    assert prob_below_label(92.0, *args) == lead + "낮은 편(10번 중 1~3번)"  # 0.18
+    assert prob_below_label(115.0, *args) == lead + "높은 편(10번 중 6~9번)"  # 0.9
+    # Bucket edges: below 0.3 is low, 0.3 up to below 0.6 middle, from 0.6 high.
+    for p, words in ((0.29, "낮은 편"), (0.3, "중간"), (0.59, "중간"), (0.6, "높은 편")):
+        # Level whose interpolated probability is p (between q10 and q50: linear in log).
+        x = math.log(90.0 / 100.0) + (p - 0.1) / 0.4 * (0.0 - math.log(90.0 / 100.0))
+        if p > 0.5:
+            x = (p - 0.5) / 0.4 * math.log(115.0 / 100.0)
+        level = 100.0 * math.exp(x)
+        assert prob_below(level, *args) == pytest.approx(p)
+        assert prob_bucket_ko(level * (1 + 1e-12), *args).startswith(words), p
+    # Outside the forecast range the extrapolation is named, never shown.
+    assert prob_below_label(89.0, *args) == lead + "아주 낮은 편(10번 중 1번 미만)"
+    assert prob_below_label(50.0, *args) == lead + "아주 낮은 편(10번 중 1번 미만)"
+    assert prob_below_label(116.0, *args) == lead + "아주 높은 편(10번 중 9번 넘게)"
+    assert prob_below_label(500.0, *args) == lead + "아주 높은 편(10번 중 9번 넘게)"
     assert prob_below_label(100.0, 100.0, 110.0, 100.0, 120.0) is None
-    assert "두 배" in PROB_CAVEAT_KO
+    assert prob_bucket_ko(100.0, 100.0, 110.0, 100.0, 120.0) is None
+    # Other horizons and levels keep the same shape.
+    assert prob_below_label(100.0, *args, horizon_ko="1주 뒤", level_ko="추가 매수 가격") == (
+        "1주 뒤 추가 매수 가격 아래로 끝날 가능성: 중간(10번 중 3~6번)"
+    )
+    # No bare probability anywhere: no "%" in the words, no "두 배" in the caveat.
+    words = [prob_below_label(x, *args) for x in (50.0, 90.0, 100.0, 115.0, 500.0)]
+    for text in words + [PROB_CAVEAT_KO]:
+        assert "%" not in text and "두 배" not in text and "확률" not in text
+    assert "종가 기준" in PROB_CAVEAT_KO
+
+
+# --- wording (plan L-7: one name per concept) ---------------------------------------------
+
+# Second names for a concept the screen already names one way, and words a first-time
+# investor does not know. "1회 주문 상한" is a different concept (the order cap) and stays.
+OLD_NAMES = ("봉", "손절가", "손절 기준", "손절 검토 가격", "종목 비중 상한", "%p", "AM_")
+
+
+def test_every_rule_sentence_uses_one_name_per_concept():
+    targets = {"AAPL": SymbolRule(target_weight_pct=30.0)}
+    checks = [
+        evaluate(position(84.0), flat(100, n=30), SETTINGS, NO_LIMITS),  # cut_loss + short
+        evaluate(position(96.0), bars([100.0] * 59 + [90.0] * 3), SETTINGS, NO_LIMITS),
+        evaluate(position(125.0), RALLIED, SETTINGS, NO_LIMITS),  # add_below_cut
+        evaluate(position(119.0), RALLIED, SETTINGS, NO_LIMITS),  # trailing stop
+        evaluate(position(94.0), flat(100), SETTINGS, NO_LIMITS),  # add held below ma
+        evaluate(position(94.0, weight=19.0), flat(50), SETTINGS, NO_LIMITS),  # blocked
+        evaluate(position(100.0, weight=5.0), flat(100), RuleSettings(targets=targets), NO_LIMITS),
+        evaluate(position(90.0, quantity=100.0), flat(100), SETTINGS, NO_LIMITS, equity=10_000.0),
+        evaluate(position(94.0, weight=15.0), flat(50), SETTINGS, NO_LIMITS, as_of=None),
+    ]
+    found = {t.code for c in checks for t in c.triggers}
+    assert {
+        "cut_loss",
+        "trailing_stop",
+        "add_below_cut",
+        "add_below_ma_short",
+        "below_target",
+        "insufficient_history",
+        "risk_over_limit",
+    } <= found
+    text = " ".join(f"{t.label_ko} {t.detail}" for c in checks for t in c.triggers)
+    text += " ".join(n for c in checks for n in c.notes)
+    text += " ".join(BLOCK_LABELS.values()) + " ".join(WIDE_STEPS.validate_notes())
+    for word in OLD_NAMES:
+        assert word not in text, word
+    cut = next(t for t in checks[0].triggers if t.code == "cut_loss")
+    assert cut.label_ko == "손절선 아래" and "손절선 −15%" in cut.detail
+    trail = next(t for t in checks[3].triggers if t.code == "trailing_stop")
+    assert "최근 60거래일 중 가장 높았던 값" in trail.detail
+    # Sell reviews are named by the fact, never "검토"/"매도"/"이탈" (read as "sell!").
+    labels = " ".join(f"{c.label_ko} {c.chip_ko}" for c in checks)
+    labels += " ".join(STATUS_LABELS.values())
+    labels += " ".join(t.label_ko + t.detail for c in checks for t in c.triggers)
+    labels += " ".join(RuleSettings(add_step_pct=10.0, add_max_steps=3).validate_notes())
+    for word in ("손절 검토", "매도 검토", "이익 보전", "추세 이탈", "손절 검토가 먼저"):
+        assert word not in labels, word
+    # one name per thing on the beginner page: no "봉", "N일선", "이동평균", "회차",
+    # "분할매수", "손절선 도달" or "고점 대비 하락" in what the card shows (app2's request)
+    words = ("일선", "이동평균", "회차", "분할매수", "손절선 도달", "고점 대비 하락", "추매")
+    for word in words:
+        assert word not in labels + text, word
+    assert "추매" not in NO_CASH_NOTE_KO and "추매" not in " ".join(STATUS_LABELS.values())
+    assert BLOCK_LABELS["max_position_weight"] == "한 종목 최대 비중"
+    target = next(t for t in checks[6].triggers if t.code == "below_target")
+    assert target.detail.endswith("− 5%포인트")
+
+
+def test_coin_detail_counts_days_and_names_prices_in_the_position_currency():
+    # A coin (CCC-USD) trades every day: its closes are "일", never "거래일".
+    closes = [100.0] * 59 + [115.0] + [101.0] * 4
+    # coins use the wider 30% drop from the high: 78 is 32.2% under 115, above the 25% stop
+    coin = PositionView("CCC-USD", "crypto", 1.0, 100.0, 78.0, 10.0, 0, "USD")
+    check = evaluate(coin, bars(closes), SETTINGS, NO_LIMITS)
+    trail = next(t for t in check.triggers if t.code == "trailing_stop")
+    assert trail.detail.startswith("고점 기준: 최근 60일 중 가장 높았던 값 $115.00보다")
+    assert "거래일" not in trail.detail
+    # a stock in USD names the high like the stop line, "$359.98"
+    stock = PositionView("AAA", "stock", 1.0, 400.0, 271.0, 10.0, 0, "USD")
+    rally = bars([300.0] * 59 + [359.98] + [300.0] * 4)
+    s = evaluate(stock, rally, SETTINGS, NO_LIMITS)
+    st = next(t for t in s.triggers if t.code == "trailing_stop")
+    assert "최근 60거래일 중 가장 높았던 값 $359.98보다 24.7% 내려왔어요" in st.detail
+    # a coin bought in won: "N원"
+    krw = PositionView("BBB-USD", "crypto", 1.0, 70_000.0, 65_000.0, 10.0, 0, "KRW")
+    k = evaluate(krw, bars([100_000.0] * 64), SETTINGS, NO_LIMITS)
+    kt = next(t for t in k.triggers if t.code == "trailing_stop")
+    assert "가장 높았던 값 100,000원보다" in kt.detail
+    # no currency given: a bare number, as before
+    bare = evaluate(position(88.0), bars(closes), SETTINGS, NO_LIMITS)
+    assert "가장 높았던 값 115보다" in bare.triggers[0].detail
+    assert money_ko(359.98, "USD") == "$359.98" and money_ko(52_000_000, "KRW") == "52,000,000원"
+    with pytest.raises(ValueError):
+        money_ko(1.0, "EUR")
+    # a ticker in a sentence is the name the reader sees
+    assert display_symbol("CCC-USD") == "CCC" and display_symbol("AAA") == "AAA"
+    assert display_symbol("KRW-CCC") == "CCC"
+    notes = RuleSettings(
+        targets={"CCC-USD": SymbolRule(add_step_pct=10.0, add_max_steps=3)}
+    ).validate_notes()
+    assert any(n.startswith("CCC: ") for n in notes) and not any("CCC-USD" in n for n in notes)

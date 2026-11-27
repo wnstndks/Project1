@@ -17,17 +17,23 @@ from app.strategy.coach import (
     MonthCount,
     Policy,
     TradeView,
+    chasing_buys,
+    imported_note_ko,
+    monthly_trade_counts,
+    quick_rebuy_after_loss,
 )
 from app.strategy.skills import (
     CASH_NOT_COMPARED_KO,
     COST_BASIS_PROXY_KO,
     DEFAULT_THRESHOLDS,
     IMPORTED_NO_NOTE_KO,
+    IMPORTED_ONLY_KO,
     LEARN_DISCLAIMER_KO,
     LEVEL_LABELS_KO,
     NO_FEES_RECORDED_KO,
     NO_POLICY_KO,
     NO_RULES_KO,
+    NO_TARGET_CHOSEN_KO,
     SKILL_LABELS_KO,
     SKILL_LESSONS,
     SkillEvidence,
@@ -320,7 +326,40 @@ def test_concentration_levels():
     )
     assert over.level == "some"  # AAA 28 > 20 but not > 30; effective n ≈ 3.98
     assert over.lines[0].value == pytest.approx(28.0)
+    assert over.lines[0].text_ko == "가장 큰 종목 AAA 비중 28.0% (한 종목 최대 비중 20%)"
     assert over.lines[1].value == pytest.approx(1 / (0.28**2 + 3 * 0.24**2))
+    # plain words for a beginner: a whole number, no "실질 종목 수" (verifier F7)
+    assert over.lines[1].text_ko == (  # exact 3.98: just below 4
+        "가진 종목 4개 · 비중으로 보면 사실상 4종목도 안 되게 나눠 넣은 것과 같아요"
+    )
+    lopsided = concentration_evidence(
+        [holding("AAA", 70), holding("BBB", 20), holding("CCC", 10)],
+        None,
+        policy,
+        lambda _s: 100.0,
+        TODAY,
+    )
+    assert lopsided.lines[1].value == pytest.approx(1 / (0.49 + 0.04 + 0.01))  # 1.85
+    # not a whole number: "fewer than" the next one up, never rounded to look more spread out
+    assert lopsided.lines[1].text_ko == (
+        "가진 종목 3개 · 비중으로 보면 사실상 2종목도 안 되게 나눠 넣은 것과 같아요"
+    )
+    assert not any("실질" in t for t in texts(lopsided))
+    line = skills.effective_n_line_ko
+    assert line(2.90, 3).endswith("사실상 3종목도 안 되게 나눠 넣은 것과 같아요")
+    # one-sided: just below a whole number is "fewer than" it (the levels judge "below 2")
+    assert line(1.96, 2).endswith("사실상 2종목도 안 되게 나눠 넣은 것과 같아요")
+    assert line(2.96, 3).endswith("사실상 3종목도 안 되게 나눠 넣은 것과 같아요")
+    assert line(3.96, 4).endswith("사실상 4종목도 안 되게 나눠 넣은 것과 같아요")
+    assert line(3.98, 4).endswith("사실상 4종목도 안 되게 나눠 넣은 것과 같아요")
+    # just above (at most 0.05) reads as the whole number
+    assert line(2.04, 3).endswith("사실상 2종목에 나눠 넣은 것과 같아요")
+    assert line(2.05, 3).endswith("사실상 2종목에 나눠 넣은 것과 같아요")
+    assert line(2.06, 3).endswith("사실상 3종목도 안 되게 나눠 넣은 것과 같아요")
+    assert line(4.0, 4).endswith("사실상 4종목에 나눠 넣은 것과 같아요")
+    assert line(1.0, 1) == "가진 종목 1개 · 비중으로 보면 사실상 1종목에 나눠 넣은 것과 같아요"
+    with pytest.raises(ValueError):
+        line(float("nan"), 2)
 
     strong = concentration_evidence(
         [holding("AAA", 45), holding("BBB", 30), holding("CCC", 25)],
@@ -349,7 +388,8 @@ def test_concentration_crypto_over_cap_is_some():
     hs = [holding("AAA", 60), holding("BBB", 40, "crypto")]
     e = concentration_evidence(hs, None, policy, lambda _s: 70.0, TODAY)
     assert e.level == "some"
-    assert any("코인 비중" in t for t in texts(e))
+    assert "코인 전체 비중 40.0% (코인 전체 최대 비중 30%)" in texts(e)
+    assert not any("상한" in t for t in texts(e))
 
 
 # --- oversizing -----------------------------------------------------------------------------------
@@ -380,9 +420,9 @@ def test_oversizing_total_risk_breach_adds_line_and_floor():
     e = oversizing_evidence(r, Policy(max_total_risk_pct=8.0), 10.0, D0, TODAY)
     # the line is a fact about today, but a thin sample stays "기록 부족" (N-LEARN-3)
     assert e.level == "insufficient" and e.sample_n == 0
-    assert any("손절선까지 손실 합 10.0% (한도 8%)" in t for t in texts(e))
+    assert any("모든 손절선에 닿으면 잃는 돈 10.0% (손절선 손실 한도 8%)" in t for t in texts(e))
     ok = oversizing_evidence(r, Policy(max_total_risk_pct=8.0), 5.0, D0, TODAY)
-    assert ok.level == "insufficient" and not any("손절선까지" in t for t in texts(ok))
+    assert ok.level == "insufficient" and not any("손절선 손실" in t for t in texts(ok))
     # with a full sample the breach lifts "none" to "some"
     many = [trade(1, "AAA", "buy", D0, 1, 100, 0, None, fx=1.0)] + [
         trade(
@@ -426,6 +466,8 @@ def test_chasing_levels_and_boundaries():
     assert strong.level == "strong" and strong.sample_n == 5
     assert strong.lines[0].trade_ids == (1, 2) and strong.lines[0].symbols == ("AAA", "BBB")
     assert "5번 매수 중 2번" in strong.lines[0].text_ko
+    assert "매수 전 20거래일 동안 15% 넘게 오른 뒤였어요" in strong.lines[0].text_ko
+    assert "봉" not in strong.lines[0].text_ko
     assert chasing_evidence(flags[:1], 10, WINDOW, TODAY).level == "none"
     assert chasing_evidence(flags[:1], 6, WINDOW, TODAY).level == "some"  # 1/6 ≥ 0.15
     short = chasing_evidence(flags, 3, WINDOW, TODAY)
@@ -452,7 +494,8 @@ def test_rule_breaking_levels():
     strong = rule_breaking_evidence(_adds(5), avg, lag, 1, True, True, D0, TODAY)
     assert strong.level == "strong" and strong.sample_n == 6
     assert strong.lines[0].trade_ids == (1,) and strong.lines[1].symbols == ("AAA",)
-    assert "AAA 7봉" in strong.lines[1].text_ko and "이상" not in strong.lines[1].text_ko
+    assert "AAA 7거래일" in strong.lines[1].text_ko and "이상" not in strong.lines[1].text_ko
+    assert "봉" not in strong.lines[1].text_ko
 
     some = rule_breaking_evidence(_adds(5), [], lag, 1, True, True, D0, TODAY)
     assert some.level == "some"
@@ -478,8 +521,45 @@ def test_rule_breaking_without_rules_or_policy_is_at_least_some():
     lag_since_start = [LagFlag("BBB", 80.0, 30, D0, 75.0, since_window_start=True)]
     e2 = rule_breaking_evidence([], [], lag_since_start, 1, True, True, D0, TODAY)
     # the lag check counted from the start of its range: a floor, worded as the coach does
-    assert "BBB 30봉 이상(조회 범위 처음부터)" in e2.lines[0].text_ko
-    assert "일" not in e2.lines[0].text_ko  # the unit is 봉, never 일
+    assert "BBB 30거래일 이상(조회 범위 처음부터)" in e2.lines[0].text_ko
+    # the unit is a daily bar: "거래일", never "봉" and never a bare calendar "30일"
+    assert "봉" not in e2.lines[0].text_ko and "30일" not in e2.lines[0].text_ko
+
+
+def test_coin_lines_use_the_short_name_and_count_calendar_days():
+    # A coin trades every day: "CCC 7일", never "CCC-USD 7거래일".
+    lag = [LagFlag("CCC-USD", 80.0, 7, D0, 75.0)]
+    given = rule_breaking_evidence(
+        [], [], lag, 1, True, True, D0, TODAY, asset_classes={"CCC-USD": "crypto"}
+    )
+    assert "CCC 7일" in given.lines[0].text_ko
+    assert "거래일" not in given.lines[0].text_ko and "-USD" not in given.lines[0].text_ko
+    # without the class map the ticker form decides ("-USD" / "KRW-" are coins)
+    guessed = rule_breaking_evidence([], [], lag, 1, True, True, D0, TODAY)
+    assert guessed.lines[0].text_ko == given.lines[0].text_ko
+    # the won quote of the same coin reads the same: "KRW-CCC" → "CCC 7일"
+    won = [LagFlag("KRW-CCC", 80.0, 7, D0, 75.0)]
+    won_line = rule_breaking_evidence([], [], won, 1, True, True, D0, TODAY).lines[0].text_ko
+    assert won_line == given.lines[0].text_ko and "KRW-" not in won_line
+    # a stock in the map stays "거래일"
+    stock_lag = [LagFlag("AAA", 80.0, 7, D0, 75.0)]
+    stock = rule_breaking_evidence(
+        [], [], stock_lag, 1, True, True, D0, TODAY, asset_classes={"AAA": "stock"}
+    )
+    assert "AAA 7거래일" in stock.lines[0].text_ko
+    # chasing: "일" only when the caller says every judged buy was a coin
+    flags = [flag("chasing_buy", 1, "CCC-USD"), flag("chasing_buy", 2, "CCC-USD")]
+    coin = chasing_evidence(flags, 5, WINDOW, TODAY, day_unit="일")
+    assert "매수 전 20일 동안 15% 넘게 오른 뒤였어요" in coin.lines[0].text_ko
+    assert "거래일" not in coin.lines[0].text_ko
+    with pytest.raises(ValueError):
+        chasing_evidence(flags, 5, WINDOW, TODAY, day_unit="봉")
+    # the biggest holding is named the way the reader sees it
+    top = concentration_evidence(
+        [holding("CCC-USD", 100, "crypto")], None, Policy(), lambda _s: 20.0, TODAY
+    )
+    assert "가장 큰 종목 CCC 비중" in top.lines[0].text_ko
+    assert "CCC-USD" not in top.lines[0].text_ko and top.lines[0].symbols == ("CCC-USD",)
 
 
 # --- no_journal -----------------------------------------------------------------------------------
@@ -505,17 +585,35 @@ def test_no_journal_boundaries_are_strict_below():
     assert no_journal_evidence(_noted(4, 4), WINDOW, TODAY).level == "insufficient"
 
 
-def test_no_journal_import_line_and_blank_notes():
+def test_no_journal_leaves_imports_out_and_blank_notes_count_as_none():
     trades = _noted(2, 3) + [
         trade(10, "BBB", "buy", D0, 1, 10, 0, None, origin="import", note="auto"),
         trade(11, "BBB", "buy", D0, 1, 10, 1, 10.0, note="   "),
     ]
     e = no_journal_evidence(trades, WINDOW, TODAY)
-    assert e.sample_n == 5 and e.lines[0].value == pytest.approx(40.0)
-    assert e.lines[1].text_ko == IMPORTED_NO_NOTE_KO.format(n=1)
-    assert e.lines[1].trade_ids == (10,)
+    # the import is not a trade the user could have noted: 2 noted of 4 own trades
+    assert e.sample_n == 4 and e.lines[0].value == pytest.approx(50.0)
+    assert e.lines[0].text_ko == "4건 중 메모가 있는 거래 2건"
+    assert 10 not in e.lines[0].trade_ids and len(e.lines) == 1
+    assert e.caveat_ko == imported_note_ko(1)
+    assert e.caveat_ko == (
+        "가져오기로 넣은 보유 1건은 그날 가진 것을 옮겨 적은 기록이라 "
+        "거래 습관을 따질 때 쓰지 않아요"
+    )
+    assert not any(IMPORTED_NO_NOTE_KO.format(n=1) in t for t in texts(e))
     out_of_window = no_journal_evidence(trades, D0 + timedelta(days=2), TODAY)
-    assert out_of_window.sample_n == 2
+    assert out_of_window.sample_n == 2 and out_of_window.caveat_ko is None
+
+
+def test_no_journal_with_only_imports_is_insufficient_and_says_why():
+    trades = [
+        trade(i, "AAA", "buy", D0, 1, 10, 0, None, origin="import", note="스크린샷 가져오기")
+        for i in range(1, 9)
+    ]
+    e = no_journal_evidence(trades, WINDOW, TODAY)
+    assert (e.level, e.sample_n, e.lines) == ("insufficient", 0, ())
+    assert e.caveat_ko == IMPORTED_ONLY_KO
+    assert "직접 기록한 거래가 쌓이면" in e.caveat_ko
 
 
 # --- cost_blindness ------------------------------------------------------------------------------
@@ -592,7 +690,8 @@ def test_cost_blindness_skips_trades_without_fx_and_says_so():
 
 
 def test_cost_blindness_leaves_suspicious_trades_out_of_the_denominator():
-    # one imported trade whose price is off by orders of magnitude (N-LEARN-4)
+    # one typed-in trade whose price is off by orders of magnitude (N-LEARN-4; an imported
+    # one is left out before the price check, see the import test below)
     bad = trade(
         9,
         "BBB",
@@ -605,7 +704,6 @@ def test_cost_blindness_leaves_suspicious_trades_out_of_the_denominator():
         currency="KRW",
         fx=None,
         asset_class="crypto",
-        origin="import",
     )
     trades = _krw_trades([500, 500, 1000, 0, 0]) + [bad]
     swamped = cost_blindness_evidence(trades, [], WINDOW, TODAY)
@@ -623,6 +721,119 @@ def test_cost_blindness_leaves_suspicious_trades_out_of_the_denominator():
     # an id outside the window changes nothing
     same = cost_blindness_evidence(trades, [], WINDOW, TODAY, suspicious_ids=frozenset({999}))
     assert same.lines[0].value == swamped.lines[0].value and same.excluded_suspicious == 0
+
+
+def test_cost_blindness_leaves_imports_out():
+    imp = trade(9, "BBB", "buy", D0, 1, 420_000, 0, None, currency="KRW", fx=None, origin="import")
+    e = cost_blindness_evidence(_krw_trades([500, 500, 1000, 0, 0]) + [imp], [], WINDOW, TODAY)
+    assert e.sample_n == 5 and e.lines[0].value == pytest.approx(2_000 / 2_100_000 * 1e4)
+    # the import's empty fee is not in the recorded share
+    assert e.lines[1].text_ko == "수수료가 적힌 거래 3건 / 5건"
+    assert e.caveat_ko == imported_note_ko(1)
+    only = cost_blindness_evidence([imp], [], WINDOW, TODAY)
+    assert (only.level, only.sample_n, only.caveat_ko) == ("insufficient", 0, IMPORTED_ONLY_KO)
+
+
+# --- imported holdings are not habits (persona review) ------------------------------------------
+# Ids 1–2 are a screenshot import on D0 (AAA and BBB, 10 @ 100 each, fx 1000); 3 is the user's
+# own add-on AAA buy, 4 the user's own sell of all AAA at a loss.
+
+
+def _imported_record() -> list[TradeView]:
+    return [
+        trade(1, "AAA", "buy", D0, 10, 100, 0, None, origin="import"),
+        trade(2, "BBB", "buy", D0, 10, 100, 0, None, origin="import"),
+        trade(3, "AAA", "buy", D0 + timedelta(days=5), 1, 100, 10, 100.0),
+        trade(4, "AAA", "sell", D0 + timedelta(days=20), 11, 90, 11, 100.0),
+    ]
+
+
+def test_replay_keeps_imports_for_quantities_and_marks_them():
+    r = replay_trades(_imported_record(), TODAY)
+    assert r.imported_ids == (1, 2) and r.date_estimated_ids == ()
+    assert [(b.trade_id, b.imported) for b in r.buys] == [(1, True), (2, True), (3, False)]
+    # the user's own buy still sees the imported cost: 1,100,000 / 2,100,000
+    assert r.buys[2].symbol_share_after_pct == pytest.approx(1_100_000 / 2_100_000 * 100)
+    (sell,) = r.sells
+    assert sell.outcome == "loss" and sell.held_since_import and not sell.days_held_estimated
+    trips = {t.symbol: t for t in r.round_trips}
+    assert trips["AAA"].imported and trips["AAA"].closed == D0 + timedelta(days=20)
+    assert trips["BBB"].imported and trips["BBB"].closed is None
+    plain = replay_trades(AAA_RECORD, TODAY)
+    assert plain.imported_ids == () and not any(b.imported for b in plain.buys)
+    assert not any(t.imported for t in plain.round_trips)
+    assert not any(s.held_since_import for s in plain.sells)
+
+
+def test_replay_based_habits_leave_imports_out():
+    r = replay_trades(_imported_record(), TODAY)
+    policy = Policy(max_position_weight_pct=20)
+    over = oversizing_evidence(r, policy, None, WINDOW, TODAY)
+    assert over.sample_n == 1 and over.lines[0].trade_ids == (3,)  # only the user's own buy
+    assert over.caveat_ko == f"{COST_BASIS_PROXY_KO} {imported_note_ko(2)}"
+    assert not any("가장 큰 한 번 매수" in t for t in texts(over))  # one own buy: no largest line
+
+    short = short_holding_evidence(r, TODAY)
+    # the AAA trip opened on the import day and BBB's age ("N일째") would count from it
+    assert short.sample_n == 0 and short.lines == ()
+    assert short.caveat_ko == imported_note_ko(2)
+    assert not any("일째" in t for t in texts(short))
+
+    loss = loss_holding_evidence(r, [], TODAY)
+    assert loss.sample_n == 1 and loss.lines[0].text_ko == "손실 매도 1건 · 이익 매도 0건"
+    assert loss.caveat_ko == imported_note_ko(1)  # the AAA import behind the sell's days
+
+
+def test_habits_with_only_imports_are_insufficient_and_say_why():
+    record = _imported_record()[:2]
+    r = replay_trades(record, TODAY)
+    policy = Policy(max_position_weight_pct=20)
+    for e in (
+        oversizing_evidence(r, policy, None, WINDOW, TODAY),
+        short_holding_evidence(r, TODAY),
+        loss_holding_evidence(r, [], TODAY),
+        no_journal_evidence(record, WINDOW, TODAY),
+        cost_blindness_evidence(record, [], WINDOW, TODAY),
+        chasing_evidence([], 0, WINDOW, TODAY, imported=2),
+    ):
+        assert e.level == "insufficient" and e.sample_n == 0, e.code
+        assert IMPORTED_ONLY_KO in (e.caveat_ko or ""), e.code
+        assert not any("일째" in t for t in texts(e)), e.code
+    assert IMPORTED_ONLY_KO == (
+        "가져오기로 넣은 보유는 그날 가진 것을 옮겨 적은 기록이라 거래 습관을 따질 때 쓰지 "
+        "않아요. 앞으로 직접 기록한 거래가 쌓이면 볼 수 있어요"
+    )
+    # an empty record gets no import caveat
+    empty = replay_trades([], TODAY)
+    assert short_holding_evidence(empty, TODAY).caveat_ko is None
+    assert loss_holding_evidence(empty, [], TODAY).caveat_ko is None
+
+
+def test_rule_breaking_and_chasing_leave_imports_out():
+    recent = [
+        trade(1, "AAA", "buy", D0, 1, 100, 5, 100.0, origin="import"),  # imported add-on
+        *[trade(i, "AAA", "buy", D0 + timedelta(days=i), 1, 100, 5, 100.0) for i in range(2, 7)],
+    ]
+    e = rule_breaking_evidence(recent, [], [], 0, True, True, WINDOW, TODAY)
+    assert e.sample_n == 5 and e.lines[0].text_ko == "추가 매수 5번 중 손절선 아래 물타기 0번"
+    assert e.caveat_ko == imported_note_ko(1)
+    c = chasing_evidence([], 5, WINDOW, TODAY, imported=3)
+    assert c.sample_n == 5 and c.caveat_ko == imported_note_ko(3)
+    both = chasing_evidence([], 5, WINDOW, TODAY, date_estimated=1, imported=3)
+    assert both.caveat_ko is not None and imported_note_ko(3) in both.caveat_ko
+    with pytest.raises(ValueError):
+        chasing_evidence([], 5, WINDOW, TODAY, imported=-1)
+
+
+def test_coach_decision_checks_skip_imports_the_habits_rely_on():
+    # chasing_buys counts an imported buy among `skipped`, as the service's denominator needs
+    buys = [trade(1, "AAA", "buy", D0, 1, 100, 0, None, origin="import")]
+    assert chasing_buys(buys, {}) == ([], 1)
+    batch = [trade(i, "AAA", "buy", D0, 1, 100, 0, None, origin="import") for i in range(1, 9)]
+    assert monthly_trade_counts(batch) == []
+    sell = trade(1, "AAA", "sell", D0, 1, 80, 1, 100.0)
+    back = trade(2, "AAA", "buy", D0 + timedelta(days=2), 1, 80, 0, None, origin="import")
+    assert quick_rebuy_after_loss([sell, back]) == []
 
 
 # --- short_holding -------------------------------------------------------------------------------
@@ -812,8 +1023,12 @@ def _exposure(stock: float, crypto: float, cash: float | None) -> Exposure:
 def test_class_drift_levels():
     policy = Policy(target_stock_pct=80, target_crypto_pct=20, rebalance_band_pt=5)
     none = class_drift_evidence(_exposure(90, 10, 0.0), policy, False, TODAY)
-    assert none.level == "insufficient" and none.caveat_ko == NO_POLICY_KO
-    assert class_drift_evidence(None, policy, True, TODAY).level == "insufficient"
+    # no saved policy: the defaults are not a target the user picked
+    assert none.level == "insufficient" and none.caveat_ko == NO_TARGET_CHOSEN_KO
+    assert none.caveat_ko == "아직 목표 비중을 고르지 않았어요" and none.caveat_ko != NO_POLICY_KO
+    empty = class_drift_evidence(None, policy, True, TODAY)
+    assert empty.level == "insufficient" and empty.caveat_ko is None  # a policy, nothing held
+    assert class_drift_evidence(None, policy, False, TODAY).caveat_ko == NO_TARGET_CHOSEN_KO
     # today's-state lines carry the holdings count as n, never 0 (N-LEARN-5)
     assert none.lines[0].n is None and none.sample_n == 0
     counted = class_drift_evidence(_exposure(90, 10, 0.0), policy, False, TODAY, holdings_count=3)
@@ -981,6 +1196,27 @@ def test_no_banned_or_grading_words_in_constants_and_generated_text():
     assert BANNED.search("수익 보장") is not None
 
 
+# Names the coach no longer uses for the same concepts (plan L-7: one name per concept).
+OLD_NAMES = ("봉", "상한", "합산", "%p", "손절가", "손실 합", "투자금 기준")
+
+
+def test_constants_and_generated_text_use_the_coach_names():
+    constants = [
+        getattr(skills, name)
+        for name in dir(skills)
+        if name.endswith("_KO") and isinstance(getattr(skills, name), str)
+    ]
+    for s in constants + _all_generated():
+        for word in OLD_NAMES:
+            assert word not in s, (word, s)
+    assert "한 종목 최대 비중" in skills.TOP1_LINE_KO
+    assert "코인 전체 최대 비중" in skills.CRYPTO_SHARE_LINE_KO
+    assert "손절선 손실 한도" in skills.TOTAL_RISK_LINE_KO
+    # the habit name says what drifted in plain words; the code stays `class_drift`
+    assert SKILL_LABELS_KO["class_drift"] == "목표 비중에서 벗어남"
+    assert not any("자산군" in label for label in SKILL_LABELS_KO.values())
+
+
 def test_every_evidence_carries_sample_and_window():
     r = replay_trades(AAA_RECORD, TODAY)
     for e in (
@@ -1016,6 +1252,103 @@ def test_labels_cover_the_nine_habits_in_order_and_lessons_exist():
     assert all(ids for ids in SKILL_LESSONS.values())
     assert SkillThresholds() == DEFAULT_THRESHOLDS
     assert set(LEVEL_LABELS_KO) == {"strong", "some", "none", "insufficient"}
+
+
+def guessed(t: TradeView) -> TradeView:
+    """The same trade with a roughly picked date (ISSUE-069)."""
+    from dataclasses import replace
+
+    return replace(t, date_estimated=True)
+
+
+GUESS_NOTE = "언제 샀는지 대략 고른 거래 {n}건은 날짜를 따지는 점검에서 뺐어요"
+
+
+def test_replay_keeps_guessed_trades_in_the_position_and_marks_them():
+    trades = _closed_trips()
+    trades[0] = guessed(trades[0])  # AAA's first buy: its date is a guess
+    plain = replay_trades(_closed_trips(), TODAY)
+    r = replay_trades(trades, TODAY)
+    # Quantities, cost and outcomes are the same: only the date is a guess.
+    assert [(t.invested_krw, t.realized_krw) for t in r.round_trips] == [
+        (t.invested_krw, t.realized_krw) for t in plain.round_trips
+    ]
+    assert [s.outcome for s in r.sells] == [s.outcome for s in plain.sells]
+    assert r.date_estimated_ids == (1,)
+    trip = next(t for t in r.round_trips if t.trade_ids == (1, 2))
+    assert trip.date_estimated is True
+    assert [t.date_estimated for t in r.round_trips if t.trade_ids != (1, 2)] == [False, False]
+    sell = next(s for s in r.sells if s.trade_id == 2)
+    assert sell.days_held_estimated is True and sell.date_estimated is False
+    assert plain.date_estimated_ids == () and not any(s.days_held_estimated for s in plain.sells)
+
+
+def test_short_holding_leaves_guessed_trips_and_ages_out():
+    trades = _closed_trips()
+    trades[2] = guessed(trades[2])  # BBB bought on a guessed day
+    e = short_holding_evidence(replay_trades(trades, TODAY), TODAY)
+    assert e.sample_n == 2 and e.excluded_suspicious == 0
+    assert e.lines[0].text_ko == "닫힌 포지션 2개의 중간 보유 기간 80일"  # 10 and 150
+    assert e.caveat_ko == GUESS_NOTE.format(n=1)
+    # An open position bought on a guessed day shows no "N일째".
+    held = _closed_trips()[:4] + [
+        guessed(trade(7, "BBB", "buy", D0 + timedelta(days=280), 1, 100, 0, None))
+    ]
+    open_e = short_holding_evidence(replay_trades(held, TODAY), TODAY)
+    assert not any("일째" in line.text_ko for line in open_e.lines)
+    assert open_e.caveat_ko == GUESS_NOTE.format(n=1)
+    assert short_holding_evidence(replay_trades(_closed_trips(), TODAY), TODAY).caveat_ko is None
+
+
+def test_loss_holding_counts_guessed_outcomes_but_not_their_times_or_rebuys():
+    trades: list[TradeView] = []
+    tid = 1
+    day = D0
+    for days, price in ((5, 110), (5, 110), (5, 110), (20, 90), (20, 90), (20, 90)):
+        sold = day + timedelta(days=days)
+        trades.append(trade(tid, "AAA", "buy", day, 1, 100, 0, None))
+        trades.append(trade(tid + 1, "AAA", "sell", sold, 1, price, 1, 100.0))
+        tid += 2
+        day += timedelta(days=30)
+    trades[0] = guessed(trades[0])  # the first gain trip's buy date is a guess
+    e = loss_holding_evidence(replay_trades(trades, TODAY), [], TODAY)
+    # Still six sells judged as gain or loss, but only two gains have a known holding time,
+    # so the median comparison (three of each needed) is not made.
+    assert e.sample_n == 6 and e.lines[0].text_ko == "손실 매도 3건 · 이익 매도 3건"
+    assert not any("중간 보유" in line.text_ko for line in e.lines)
+    assert e.caveat_ko == GUESS_NOTE.format(n=1)
+
+    # A loss sell on a guessed date is out of the rebuy share's denominator and pairing.
+    record = [
+        trade(1, "AAA", "buy", D0, 1, 100, 0, None),
+        guessed(trade(2, "AAA", "sell", D0 + timedelta(days=5), 1, 90, 1, 100.0)),
+        trade(3, "AAA", "buy", D0 + timedelta(days=8), 1, 90, 0, None),
+        trade(4, "AAA", "sell", D0 + timedelta(days=30), 1, 80, 1, 90.0),
+        trade(5, "BBB", "buy", D0, 1, 100, 0, None),
+        trade(6, "BBB", "sell", D0 + timedelta(days=3), 1, 120, 1, 100.0),
+    ]
+    rebuys = [flag("quick_rebuy_after_loss", 3, "AAA", D0 + timedelta(days=8))]
+    r = loss_holding_evidence(
+        replay_trades(record, TODAY), rebuys, TODAY, SkillThresholds(min_sells=3)
+    )
+    rebuy_line = next(line for line in r.lines if "다시 샀어요" in line.text_ko)
+    assert rebuy_line.text_ko == "손실 매도 1건 중 0건은 10일 안에 다시 샀어요"
+    assert rebuy_line.trade_ids == () and r.caveat_ko == GUESS_NOTE.format(n=1)
+
+
+def test_rule_breaking_and_chasing_leave_guessed_buys_out_and_say_so():
+    adds = _adds(6)
+    adds[0] = guessed(adds[0])
+    e = rule_breaking_evidence(adds, [], [], 1, True, True, D0, TODAY)
+    assert e.sample_n == 6  # five dated add-ons + one position
+    assert e.lines[0].text_ko.startswith("추가 매수 5번")
+    assert e.caveat_ko == GUESS_NOTE.format(n=1)
+    both = rule_breaking_evidence(adds, [], [], 2, False, False, D0, TODAY)
+    assert both.caveat_ko == f"{NO_RULES_KO} {GUESS_NOTE.format(n=1)}"
+    c = chasing_evidence([], 5, WINDOW, TODAY, date_estimated=2)
+    assert c.caveat_ko == GUESS_NOTE.format(n=2)
+    assert chasing_evidence([], 5, WINDOW, TODAY).caveat_ko is None
+    assert not BANNED.search(GUESS_NOTE) and not GRADE.search(GUESS_NOTE)
 
 
 def test_module_is_pure():

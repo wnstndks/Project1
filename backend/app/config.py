@@ -123,6 +123,10 @@ class Settings(BaseSettings):
     # Public demo: every write under /api is refused except the compute-only routes listed in
     # app/security/demo.py, and ticker routes only answer for the demo ledger's symbols.
     demo_mode: bool = False
+    # A separate instance lent to one other person so they can enter their own holdings
+    # (D-038): writable, with its own empty database. It always needs the login below, and it
+    # cannot be a demo or place real orders (app/security/policy.py).
+    guest_room: bool = False
     # Single-account login. The hash comes from `python -m app.security.hash_password`
     # (scrypt$<n>$<r>$<p>$<salt_b64>$<hash_b64>); the secret signs session cookies and must be
     # at least 32 bytes. A hash without the secret refuses to start; without a hash there is
@@ -191,6 +195,7 @@ class Settings(BaseSettings):
             real_orders_enabled=self.live_trading,
             password_hash=_reveal(self.auth_password_hash),
             session_secret=_reveal(self.session_secret),
+            guest_room=self.guest_room,
         )
         if problem:
             raise ValueError(problem)

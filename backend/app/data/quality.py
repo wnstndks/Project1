@@ -89,6 +89,11 @@ class QualityReport:
     extra: list[date] = field(default_factory=list)  # present on a non-calendar date
     max_gap_days: int = 0  # longest distance between consecutive bars
     broken_ohlc: list[date] = field(default_factory=list)
+    # open = high = low = close: the source has a close only. Yahoo's ^GSPC is like this for
+    # every bar before 1962-01-02 (checked 2026-11), so its "open" there is that day's close
+    # and must not be used as a next-open fill price.
+    no_range: int = 0
+    first_range: date | None = None  # first bar with an intraday range
     close_outside: int = 0  # close outside [low, high]
     close_outside_max: float = 0.0  # worst relative distance
     open_gaps: list[tuple[date, float]] = field(default_factory=list)  # 24/7 markets only
@@ -107,6 +112,8 @@ class QualityReport:
             "extra": len(self.extra),
             "max_gap": self.max_gap_days,
             "broken_ohlc": len(self.broken_ohlc),
+            "no_range": self.no_range,
+            "first_range": self.first_range,
             "close_out": self.close_outside,
             "open_gaps": len(self.open_gaps),
             "extreme": len(self.extreme_returns),
@@ -137,6 +144,10 @@ def check_bars(symbol: str, df: pd.DataFrame) -> QualityReport:
     o, h, lo, c = (df[k].to_numpy(dtype=float) for k in ("open", "high", "low", "close"))
     broken = ~np.array([ohlc_ok(*x) for x in zip(o, h, lo, c, strict=True)])
     rep.broken_ohlc = [d for d, b in zip(dates, broken, strict=True) if b]
+    flat_bar = ~broken & (o == c) & (h == c) & (lo == c)
+    rep.no_range = int(flat_bar.sum())
+    ranged = np.flatnonzero(~broken & ~flat_bar)
+    rep.first_range = dates[int(ranged[0])] if len(ranged) else None
     with np.errstate(divide="ignore", invalid="ignore"):
         dev = np.maximum(c / h - 1, 1 - c / lo)
     dev = np.where(broken, np.nan, dev)

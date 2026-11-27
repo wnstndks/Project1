@@ -14,7 +14,7 @@ is a 404, and an invalid one a 422.
 from contextlib import suppress
 from dataclasses import asdict, fields
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from fastapi.concurrency import run_in_threadpool
 
 from app.config import get_settings
@@ -26,10 +26,14 @@ from app.schemas.fundamentals import (
     DISCLAIMER_KO,
     SOURCE_FAKE_KO,
     SOURCE_KO,
+    AssetKindOut,
+    AssetKindsOut,
     FundamentalsOut,
     HeldFundamentalsOut,
     NoteCode,
 )
+from app.services.asset_kinds import AssetKindService
+from app.services.errors import DomainError
 from app.services.fundamentals import FundamentalsService, FundamentalsView
 from app.services.market_data import MarketDataService
 from app.services.portfolio import PortfolioService
@@ -179,6 +183,32 @@ def _one(
         with suppress(MarketDataError):
             market.get_quote(symbol)
     return _out(view, source)
+
+
+# At most this many symbols per request: a stock's sector may need a provider request.
+KINDS_MAX_SYMBOLS = 60
+
+
+def _kinds(raw: str, service: FundamentalsService) -> AssetKindsOut:
+    parts = list(dict.fromkeys(s.strip() for s in raw.split(",") if s.strip()))
+    if len(parts) > KINDS_MAX_SYMBOLS:
+        raise DomainError(
+            f"종목은 한 번에 {KINDS_MAX_SYMBOLS}개까지 물어볼 수 있어요", code="too_many_symbols"
+        )
+    symbols = [resolve_symbol(s) for s in parts]
+    views = AssetKindService(service).describe(symbols)
+    return AssetKindsOut(items=[AssetKindOut(**asdict(v)) for v in views])
+
+
+# Registered before "/{symbol}", which would otherwise capture "kinds" as a ticker. The
+# parameter must stay named `symbols`: the demo's ticker guard goes by that name.
+@router.get("/kinds", response_model=AssetKindsOut)
+async def asset_kinds(
+    symbols: str = Query("", description="Comma-separated tickers, e.g. my holdings"),
+    service: FundamentalsService = Depends(get_fundamentals_service),
+):
+    """Stock / ETF / coin and one plain line per symbol, in the order given."""
+    return await run_in_threadpool(_kinds, symbols, service)
 
 
 # Registered before "/{symbol}", which would otherwise capture "held" as a ticker.

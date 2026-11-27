@@ -1,4 +1,5 @@
 import { displaySymbol } from '../lib/format'
+import { CARD_BLEED, CARD_PX } from './ui'
 
 const METHOD_KO: Record<string, string> = {
   ledoit_wolf: '축소 추정(Ledoit-Wolf)',
@@ -25,7 +26,8 @@ export function CorrelationHeatmap({ symbols, matrix, method, rows }: {
   }
   return (
     <div>
-      <div className="-mx-6 overflow-x-auto px-6">
+      {/* Scrolls sideways from one edge of the card to the other; follows the card's padding. */}
+      <div className={`${CARD_BLEED} ${CARD_PX} overflow-x-auto`}>
         <table className="num border-collapse text-sm" aria-label="종목 간 상관">
           <thead>
             <tr>

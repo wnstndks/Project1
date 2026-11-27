@@ -27,8 +27,14 @@ const assetDetail = page(() =>
 const compare = page(() => import('./pages/Compare').then((m) => ({ Component: m.Compare })))
 const rules = page(() => import('./pages/Rules').then((m) => ({ Component: m.Rules })))
 const coach = page(() => import('./pages/Coach').then((m) => ({ Component: m.Coach })))
+const pretrade = page(() => import('./pages/Pretrade').then((m) => ({ Component: m.Pretrade })))
 const learn = page(() => import('./pages/Learn').then((m) => ({ Component: m.Learn })))
 const lesson = page(() => import('./pages/Lesson').then((m) => ({ Component: m.Lesson })))
+const glossary = page(() => import('./pages/Glossary').then((m) => ({ Component: m.Glossary })))
+const menu = page(() => import('./pages/Menu').then((m) => ({ Component: m.Menu })))
+const portfolio = page(() => import('./pages/Portfolio').then((m) => ({ Component: m.Portfolio })))
+const welcome = page(() => import('./pages/Welcome').then((m) => ({ Component: m.Welcome })))
+const myStandard = page(() => import('./pages/MyStandard').then((m) => ({ Component: m.MyStandard })))
 
 const login = page(() => import('./pages/Login').then((m) => ({ Component: m.Login })))
 
@@ -44,12 +50,19 @@ const router = createBrowserRouter([
       { path: '/compare', ...compare },
       { path: '/rules', ...rules },
       { path: '/coach', ...coach },
+      { path: '/pretrade', ...pretrade },
       { path: '/learn', ...learn },
+      // Before the lesson route for the reader; the router ranks a static segment first anyway.
+      { path: '/learn/terms', ...glossary },
       { path: '/learn/:lessonId', ...lesson },
       { path: '/transactions', ...transactions },
       { path: '/import', ...importPage },
       { path: '/projection', ...projection },
       { path: '/assets/:symbol', ...assetDetail },
+      { path: '/portfolio', ...portfolio },
+      { path: '/welcome', ...welcome },
+      { path: '/my-standard', ...myStandard },
+      { path: '/menu', ...menu },
       { path: '*', element: <Muted>페이지를 찾을 수 없습니다.</Muted> },
     ],
   },

@@ -1,0 +1,412 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { MemoryRouter } from 'react-router-dom'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type { Holding, Summary } from '../api/client'
+import { CurrencyProvider } from '../lib/currency'
+import { isoDate } from '../lib/format'
+import { HOLDINGS_TEXT } from '../lib/home'
+import { BANNED_WORDS_RE, GRADE_WORDS_RE } from '../lib/learn'
+import { Dashboard } from './Dashboard'
+
+type Q = { data?: unknown; error?: unknown }
+const state: Record<'summary' | 'holdings' | 'sparklines' | 'actions' | 'rules' | 'diagnosis' | 'week' | 'benchmark', Q> = {
+  summary: {},
+  holdings: {},
+  sparklines: {},
+  actions: {},
+  rules: {},
+  diagnosis: {},
+  week: {},
+  benchmark: {},
+}
+
+/** How often the page asked for the held symbols' forecasts, and what that request answers. */
+const heldForecasts: { calls: number; result: Q } = { calls: 0, result: {} }
+/** The symbols the hero asked the benchmark replay for. */
+const benchmarkCalls: string[][] = []
+
+// Only the hooks the short home may use. A hook that is not here (history, the portfolio
+// forecast, kimchi, gurus, held fundamentals, the study hooks) would throw if the page still asked
+// for it. The kinds (one request for the holdings' badges) answer nothing here.
+vi.mock('../api/hooks', () => ({
+  useHeldForecasts: () => {
+    heldForecasts.calls += 1
+    return heldForecasts.result
+  },
+  useSummary: () => state.summary,
+  useHoldings: () => state.holdings,
+  useSparklines: () => state.sparklines,
+  useCorporateActions: () => state.actions,
+  useRuleCheck: () => state.rules,
+  useCoachDiagnosis: () => state.diagnosis,
+  useLearnWeek: () => state.week,
+  useAssetKinds: () => ({}),
+  useStandardState: () => ({ saved: true, defaultLabel: '보통' }),
+  useBenchmark: (symbols: string[]) => {
+    benchmarkCalls.push(symbols)
+    return state.benchmark
+  },
+}))
+
+// Synthetic figures and tickers only.
+const summary = (over: Partial<Summary> = {}): Summary => ({
+  market_value: 88_000,
+  market_value_krw: 123_456_789,
+  day_change: 400,
+  day_change_krw: 560_000,
+  day_change_pct: 0.46,
+  cost_basis: 80_000,
+  unrealized_pnl: 8_000,
+  unrealized_pct: 10,
+  realized_pnl: 0,
+  dividends: 0,
+  dividends_krw: 0,
+  total_pnl: 8_000,
+  cost_basis_krw: 110_000_000,
+  unrealized_pnl_krw: 13_456_789,
+  unrealized_pct_krw: 12.23,
+  realized_pnl_krw: 0,
+  total_pnl_krw: 13_456_789,
+  fx_pnl_krw: 1_000_000,
+  usd_krw: 1402.5,
+  allocation: [
+    { asset_type: 'stock', market_value: 60_000, market_value_krw: 84_000_000, weight: 68 },
+    { asset_type: 'crypto', market_value: 28_000, market_value_krw: 39_456_789, weight: 32 },
+  ],
+  holdings_count: 2,
+  ...over,
+})
+
+const holding = (over: Partial<Holding>): Holding => ({
+  symbol: 'AAA',
+  name: 'AAA',
+  asset_type: 'stock',
+  currency: 'USD',
+  quantity: 10,
+  avg_cost: 80,
+  cost_basis: 800,
+  price: 100,
+  price_as_of: `${isoDate(new Date())}T03:15:00`,
+  prev_close: 99,
+  day_change: 1,
+  day_change_pct: 1.01,
+  day_change_krw: 1400,
+  market_value: 1000,
+  unrealized_pnl: 200,
+  unrealized_pct: 25,
+  realized_pnl: 0,
+  dividends: 0,
+  avg_cost_krw: 112_000,
+  cost_basis_krw: 1_120_000,
+  price_krw: 140_000,
+  market_value_krw: 1_400_000,
+  unrealized_pnl_krw: 280_000,
+  unrealized_pct_krw: 25,
+  realized_pnl_krw: 0,
+  weight: 60,
+  ...over,
+})
+
+/** My cash flows replayed into SPY: two trade dates, the last value is what the hero shows. */
+const benchmark = {
+  mine: [
+    { date: '2026-03-02', market_value: 50_000, market_value_krw: 70_000_000 },
+    { date: '2026-11-25', market_value: 88_000, market_value_krw: 123_456_789 },
+  ],
+  benchmarks: [
+    {
+      symbol: 'SPY',
+      points: [
+        { date: '2026-03-02', value: 50_000, value_krw: 70_000_000 },
+        { date: '2026-11-25', value: 80_000, value_krw: 112_000_000 },
+      ],
+    },
+  ],
+}
+
+const loaded = () => {
+  state.summary = { data: summary() }
+  state.holdings = { data: [holding({}), holding({ symbol: 'BBB-USD', name: 'Fake Coin', asset_type: 'crypto', weight: 40 })] }
+  state.sparklines = { data: [] }
+  // One dividend waiting: the attention card has a row to show.
+  state.actions = { data: [{ id: 1, status: 'detected' }] }
+  state.rules = { data: { checks: [], total_risk_pct_equity: 0 } }
+  state.diagnosis = { data: { empty: true } }
+  state.week = { data: { items: [] } }
+  state.benchmark = { data: benchmark }
+}
+
+function renderHome(currency: 'KRW' | 'USD' = 'KRW') {
+  localStorage.setItem('asset-manager.currency', currency)
+  return render(
+    <CurrencyProvider>
+      <MemoryRouter>
+        <Dashboard />
+      </MemoryRouter>
+    </CurrencyProvider>,
+  )
+}
+
+const hero = () => screen.getByRole('heading', { level: 1 }).closest('section') as HTMLElement
+
+describe('Dashboard (home)', () => {
+  beforeEach(() => {
+    for (const key of Object.keys(state) as (keyof typeof state)[]) state[key] = {}
+    heldForecasts.calls = 0
+    heldForecasts.result = {}
+    benchmarkCalls.length = 0
+  })
+  afterEach(() => {
+    cleanup()
+    localStorage.clear()
+  })
+
+  it('shows a placeholder while the summary loads and the error when it fails', () => {
+    const { container } = renderHome()
+    expect(screen.getByRole('status')).toHaveTextContent('불러오는 중')
+    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull()
+    cleanup()
+    state.summary = { error: new Error('서버 오류') }
+    renderHome()
+    expect(screen.getByRole('alert')).toHaveTextContent('서버 오류')
+  })
+
+  it('is short: the total, what to check now and the holdings, and nothing else', () => {
+    loaded()
+    renderHome()
+    expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['총 자산'])
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['지금 확인할 것', '보유 종목'])
+    for (const gone of ['자산 추이', '앞으로의 예상 자산', '자산군 비중', '김치 프리미엄', '유명 투자자와 비교', '손익 구성 자세히']) {
+      expect(screen.queryByText(gone)).toBeNull()
+    }
+    expect(document.querySelector('details')).toBeNull()
+  })
+
+  it('puts the total on a card with one P&L line, coloured with an arrow', () => {
+    loaded()
+    renderHome()
+    expect(hero()).toHaveClass('bg-surface')
+    expect(within(hero()).getByText('123,456,789원')).toBeInTheDocument()
+    expect(within(hero()).getByText('1.23억원')).toBeInTheDocument()
+    expect(within(hero()).getByText('$88,000.00 · 원/달러 1402.50')).toBeInTheDocument()
+    const pnl = screen.getByTestId('hero-pnl')
+    expect(pnl).toHaveTextContent('지금까지')
+    // One arrow for the pair: `▲+13,456,789원(+12.23%)`.
+    expect(pnl).toHaveTextContent('지금까지▲+13,456,789원(+12.23%)')
+    expect(within(pnl).getByText(/\+13,456,789원/)).toHaveClass('text-gain')
+    // With nothing realized the rate shares the amount's basis and goes unnamed.
+    expect(within(pnl).queryByText('평가 수익률')).toBeNull()
+    // The money put in, by name, from the server's won figure (fixed at each buy's rate).
+    expect(screen.getByTestId('hero-cost')).toHaveTextContent('투자원금110,000,000원')
+    expect(screen.getByTestId('hero-cost').querySelector('[class*="text-gain"], [class*="text-loss"]')).toBeNull()
+  })
+
+  it('names the rate "평가 수익률" when realized gains or dividends are in the amount', () => {
+    loaded()
+    state.summary = { data: summary({ realized_pnl: 500, realized_pnl_krw: 700_000, total_pnl_krw: 14_156_789 }) }
+    renderHome()
+    const pnl = screen.getByTestId('hero-pnl')
+    expect(pnl).toHaveTextContent('▲+14,156,789원')
+    expect(within(pnl).getByText('평가 수익률')).toBeInTheDocument()
+    expect(pnl.textContent).not.toContain('(')
+  })
+
+  it('shows a loss in blue with a down arrow', () => {
+    loaded()
+    state.summary = { data: summary({ total_pnl_krw: -2_000_000, unrealized_pct_krw: -1.8 }) }
+    renderHome()
+    const move = within(screen.getByTestId('hero-pnl')).getByText(/−2,000,000원/)
+    expect(move).toHaveClass('text-loss')
+    expect(move).toHaveTextContent('▼−2,000,000원')
+  })
+
+  it('says what the same money in the S&P500 would be now, without a gain colour, and explains the term', () => {
+    loaded()
+    renderHome()
+    expect(benchmarkCalls.at(-1)).toEqual(['SPY'])
+    const line = screen.getByTestId('hero-sp500')
+    // The term button carries an sr-only ", 뜻 보기" after its visible word.
+    expect(line).toHaveTextContent('같은 돈을 S&P500, 뜻 보기에 넣었다면 지금 112,000,000원')
+    expect(line.querySelector('[class*="text-gain"], [class*="text-loss"]')).toBeNull()
+    expect(line.textContent).not.toMatch(/[▲▼]/)
+    const term = within(line).getByRole('button', { name: /S&P500, 뜻 보기/ })
+    fireEvent.click(term)
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+  })
+
+  it('leaves the S&P500 line out while it loads, on error, and when every trade is on one day', () => {
+    loaded()
+    state.benchmark = {}
+    renderHome()
+    expect(screen.queryByTestId('hero-sp500')).toBeNull()
+    cleanup()
+    state.benchmark = { error: new Error('비교 오류') }
+    renderHome()
+    expect(screen.queryByTestId('hero-sp500')).toBeNull()
+    expect(screen.queryByText('비교 오류')).toBeNull()
+    cleanup()
+    state.benchmark = { data: { ...benchmark, mine: [benchmark.mine[1]] } }
+    renderHome()
+    expect(screen.queryByTestId('hero-sp500')).toBeNull()
+  })
+
+  it('offers one primary action and a quieter one, and the way to the details', () => {
+    loaded()
+    renderHome()
+    const add = screen.getByRole('link', { name: '거래 추가' })
+    expect(add).toHaveAttribute('href', '/transactions')
+    expect(add).toHaveClass('bg-ink', 'text-surface')
+    const bring = screen.getByRole('link', { name: '가져오기' })
+    expect(bring).toHaveAttribute('href', '/import')
+    expect(bring).toHaveClass('bg-fill', 'text-ink')
+    expect(screen.queryByRole('button', { name: /거래 추가|가져오기/ })).toBeNull()
+    const detail = screen.getByRole('link', { name: '내 자산 자세히' })
+    expect(detail).toHaveAttribute('href', '/portfolio')
+    expect(detail).toHaveTextContent('자세히')
+  })
+
+  it('switches the hero to dollars', () => {
+    loaded()
+    renderHome('USD')
+    expect(within(hero()).getByText('$88,000.00')).toBeInTheDocument()
+    expect(within(hero()).getByText('123,456,789원 · 원/달러 1402.50')).toBeInTheDocument()
+    expect(screen.getByTestId('hero-pnl')).toHaveTextContent('▲+$8,000.00(+10.00%)')
+    expect(screen.getByTestId('hero-sp500')).toHaveTextContent('$80,000.00')
+  })
+
+  it('drops the "지금 확인할 것" heading when no row has anything to say', () => {
+    loaded()
+    state.actions = { data: [] }
+    renderHome()
+    expect(screen.queryByText('지금 확인할 것')).toBeNull()
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['보유 종목'])
+  })
+
+  it('lists the holdings with a sort, and says so when the list fails or is empty', () => {
+    loaded()
+    renderHome()
+    expect(screen.getByRole('radiogroup', { name: '정렬' })).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: '보유 종목' }).querySelectorAll('li')).toHaveLength(2)
+    cleanup()
+    state.holdings = { error: new Error('목록 오류') }
+    renderHome()
+    expect(screen.getByRole('alert')).toHaveTextContent('목록 오류')
+    expect(screen.queryByRole('radiogroup', { name: '정렬' })).toBeNull()
+    cleanup()
+    state.holdings = { data: [] }
+    renderHome()
+    expect(screen.getByText('보유 중인 종목이 없습니다.')).toBeInTheDocument()
+  })
+
+  it('quietly asks for the held forecasts so the forecast record keeps being written, and draws nothing from it', () => {
+    loaded()
+    const quiet = renderHome()
+    expect(heldForecasts.calls).toBeGreaterThan(0)
+    const html = quiet.container.innerHTML
+    cleanup()
+    heldForecasts.result = { error: new Error('예측 오류') }
+    const failed = renderHome()
+    expect(failed.container.innerHTML).toBe(html)
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(failed.container.textContent).not.toMatch(/예측 오류|변동 범위|10번 중 8번/)
+  })
+
+  it('does not ask for forecasts while the summary loads or when nothing is held', () => {
+    renderHome()
+    expect(heldForecasts.calls).toBe(0)
+    cleanup()
+    state.summary = { data: summary({ holdings_count: 0, realized_pnl: 120, realized_pnl_krw: 168_000 }) }
+    state.holdings = { data: [] }
+    renderHome()
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('총 자산')
+    expect(heldForecasts.calls).toBe(0)
+  })
+
+  it('keeps the wording rules: no advice or grading word, forecast, signal or jargon on the home page', () => {
+    loaded()
+    const { container } = renderHome()
+    const text = container.textContent ?? ''
+    expect(text).not.toMatch(BANNED_WORDS_RE)
+    expect(text).not.toMatch(GRADE_WORDS_RE)
+    expect(text).not.toMatch(/신호|변동 범위|10번 중 8번/)
+    expect(text).not.toMatch(/AM_|봉|%p|실질 종목 수/)
+  })
+
+  it('keeps the same card title and the wording rules in every state of the holdings card', () => {
+    const states: [string, () => void][] = [
+      ['loaded', () => {}],
+      ['loading', () => (state.holdings = {})],
+      ['failed', () => (state.holdings = { error: new Error('목록 오류') })],
+      ['empty', () => (state.holdings = { data: [] })],
+    ]
+    for (const [name, apply] of states) {
+      loaded()
+      apply()
+      const { container } = renderHome()
+      const titles = screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+      expect(titles.at(-1), name).toBe(HOLDINGS_TEXT.title)
+      expect(titles.at(-1), name).toBe('보유 종목')
+      const shown = [container.textContent ?? '', ...Array.from(container.querySelectorAll('[title]'), (el) => el.getAttribute('title') ?? '')]
+      for (const text of shown) {
+        expect(text, `${name}: ${text}`).not.toMatch(BANNED_WORDS_RE)
+        expect(text, `${name}: ${text}`).not.toMatch(GRADE_WORDS_RE)
+        expect(text, `${name}: ${text}`).not.toMatch(/신호|변동 범위|10번 중 8번|AM_/)
+      }
+      cleanup()
+    }
+  })
+})
+
+describe('Dashboard (first run)', () => {
+  beforeEach(() => {
+    for (const key of Object.keys(state) as (keyof typeof state)[]) state[key] = {}
+    heldForecasts.calls = 0
+    heldForecasts.result = {}
+    benchmarkCalls.length = 0
+    state.summary = { data: summary({ holdings_count: 0, realized_pnl: 0, market_value: 0, market_value_krw: 0 }) }
+  })
+  afterEach(() => {
+    cleanup()
+    localStorage.clear()
+  })
+
+  it('replaces the empty dashboard with one step: a photo, or typing it in', () => {
+    renderHome()
+    expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['사진 한 장으로 시작해요'])
+    expect(screen.queryByText('총 자산')).toBeNull()
+    const photo = screen.getByRole('link', { name: '사진 올리기' })
+    expect(photo).toHaveAttribute('href', '/import')
+    expect(photo).toHaveClass('bg-ink')
+    expect(screen.getByRole('link', { name: '직접 입력' })).toHaveAttribute('href', '/import#manual')
+    // One primary action; rules and policy are not steps, their defaults already work.
+    expect(document.querySelectorAll('a.bg-ink')).toHaveLength(1)
+    expect(screen.queryByRole('link', { name: /규칙|정책/ })).toBeNull()
+    expect(screen.getByText(/처음엔 보통 수준으로 이미 맞춰져 있어요/)).toBeInTheDocument()
+  })
+
+  it('asks for no forecast and no comparison: with no trade there is nothing to record', () => {
+    renderHome()
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent('사진 한 장으로 시작해요')
+    expect(heldForecasts.calls).toBe(0)
+    expect(benchmarkCalls).toHaveLength(0)
+  })
+
+  it('promises nothing about returns, and leaves the not-advice line to the shell footer (once)', () => {
+    const { container } = renderHome()
+    const text = container.textContent ?? ''
+    expect(text).not.toMatch(BANNED_WORDS_RE)
+    expect(text).not.toMatch(GRADE_WORDS_RE)
+    expect(text).not.toMatch(/수익률|수익을|벌 수|[▲▼]|AM_/)
+    expect(text).not.toContain('투자 조언')
+    expect(container.querySelector('[class*="text-gain"], [class*="text-loss"]')).toBeNull()
+  })
+
+  it('still shows the dashboard for an account that sold everything (realized P&L left)', () => {
+    state.summary = { data: summary({ holdings_count: 0, realized_pnl: 120, realized_pnl_krw: 168_000 }) }
+    state.holdings = { data: [] }
+    renderHome()
+    expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['총 자산'])
+    expect(screen.queryByText('사진 한 장으로 시작해요')).toBeNull()
+  })
+})

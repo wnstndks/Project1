@@ -9,11 +9,35 @@ event loop; the lesson routes are static content plus a small progress table.
 from fastapi import APIRouter, Depends
 from fastapi.concurrency import run_in_threadpool
 
-from app.deps import get_learn_service
-from app.schemas.learn import LessonOut, LessonsOut, ProgressIn, ProgressOut, SkillsOut, WeekOut
+from app.deps import get_glossary_service, get_learn_service
+from app.schemas.learn import (
+    GlossaryMineOut,
+    GlossaryOut,
+    LessonOut,
+    LessonsOut,
+    ProgressIn,
+    ProgressOut,
+    SkillsOut,
+    WeekOut,
+)
+from app.services.glossary import GlossaryService
 from app.services.learn import LearnService
 
 router = APIRouter(prefix="/learn", tags=["learn"])
+
+
+@router.get("/glossary", response_model=GlossaryOut)
+def list_glossary(service: GlossaryService = Depends(get_glossary_service)):
+    """Every word card (static content), in beginner reading order."""
+    return service.terms()
+
+
+@router.get("/glossary/{term_id}/mine", response_model=GlossaryMineOut)
+async def get_glossary_mine(term_id: str, service: GlossaryService = Depends(get_glossary_service)):
+    """The "내 돈으로 보면" line of one word, from my ledger (a year of closes for `drawdown`, the
+    same-day-same-money curve for `sp500`), so it runs off the event loop. 404 for an
+    unknown id."""
+    return await run_in_threadpool(service.mine, term_id)
 
 
 @router.get("/skills", response_model=SkillsOut)

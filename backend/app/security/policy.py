@@ -34,10 +34,23 @@ def deployment_problem(
     real_orders_enabled: bool,
     password_hash: str | None,
     session_secret: str | None,
+    guest_room: bool = False,
 ) -> str | None:
-    """Why this combination of settings must not start, or None when it may."""
+    """Why this combination of settings must not start, or None when it may.
+
+    `guest_room` is an instance lent to someone else to enter their own holdings (D-038): it
+    is writable, so unlike the demo it must always sit behind a login, whatever the
+    environment, and it is neither a demo nor a place for real orders.
+    """
     if demo_mode and real_orders_enabled:
         return "AM_DEMO_MODE cannot be combined with real orders: a public demo never trades"
+    if guest_room and demo_mode:
+        return (
+            "AM_GUEST_ROOM cannot be combined with AM_DEMO_MODE: a room takes a guest's own "
+            "entries, the demo is read-only"
+        )
+    if guest_room and real_orders_enabled:
+        return "AM_GUEST_ROOM cannot be combined with real orders: a lent room never trades"
 
     if (
         session_secret is not None
@@ -52,12 +65,17 @@ def deployment_problem(
             return f"AM_AUTH_PASSWORD_HASH: {exc}"
         if session_secret is None:
             return "AM_AUTH_PASSWORD_HASH needs AM_SESSION_SECRET to sign session cookies"
-        if production and not parsed.strong_enough_for_production:
+        if (production or guest_room) and not parsed.strong_enough_for_production:
             return (
                 "AM_AUTH_PASSWORD_HASH is too cheap for production; create it with "
                 "`python -m app.security.hash_password`"
             )
 
+    if guest_room and password_hash is None:
+        return (
+            "AM_GUEST_ROOM needs a login (AM_AUTH_PASSWORD_HASH and AM_SESSION_SECRET): "
+            "a room someone else writes to is never open"
+        )
     if production and not demo_mode and password_hash is None:
         return (
             "AM_ENV=production needs either AM_DEMO_MODE (read-only demo) or a login "

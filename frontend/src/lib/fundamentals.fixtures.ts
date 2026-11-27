@@ -1,8 +1,8 @@
 /** Test data for the fundamentals screens. Synthetic companies only (public repo): round numbers. */
 import type { Fundamentals } from '../api/client'
 
-export const DISCLAIMER_KO =
-  '공개된 재무 숫자이며 투자 조언이 아닙니다. 이 숫자만으로 매수·매도를 판단할 수 없습니다. 업종마다 기준이 다릅니다.'
+/** Mirror of the server's `schemas/fundamentals.DISCLAIMER_KO` ("투자 조언이 아닙니다" is the frame footer's). */
+export const DISCLAIMER_KO = '공개된 재무 숫자예요. 이 숫자만으로 매수·매도를 판단할 수 없어요. 업종마다 기준이 달라요.'
 
 /** A profitable company reporting in dollars. */
 export const AAA: Fundamentals = {

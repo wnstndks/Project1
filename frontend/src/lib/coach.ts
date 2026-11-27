@@ -18,14 +18,33 @@ import type {
   CoachPolicyFields,
   CoachPolicyInput,
   CoachRiskWindow,
+  CoachViolation,
   RuleCheckAll,
 } from '../api/client'
 import { displaySymbol, formatDate, formatKrw, formatKrwShort, formatQty, signed } from './format'
+import { reviewGroupPhrase, reviewGroups, stopDistancePhrase } from './rules'
+import { againstLimit, STATUS_WORDS_KO, type StatusCode } from './status'
 
 export const COACH_INTRO_KO =
-  '내가 정한 정책을 기준으로 지금 상태를 점검합니다. 예측·종목 추천·투자 조언이 아니며, 모든 숫자는 근거를 함께 적습니다.'
+  '내가 정한 정책을 기준으로 지금 상태를 점검합니다. 예측이나 종목 추천이 아니며, 모든 숫자는 근거를 함께 적습니다.'
 
-export const COACH_FOOTER_KO = '투자 조언이 아닙니다. 수수료·세금 미포함.'
+/**
+ * The page's own small print. "투자 조언이 아닙니다" is the app frame's footer, once per screen
+ * (`NAV_TEXT.footer`), so it is not repeated here (ISSUE-077).
+ */
+export const COACH_FOOTER_KO = '금액은 수수료·세금을 빼고 계산했어요.'
+
+/**
+ * A server disclaimer ("투자 조언이 아닙니다. 수수료·세금 미포함.") without its "not advice"
+ * sentence, which the frame footer already says once per screen (ISSUE-077). The rest (fees and
+ * taxes left out, past ≠ future) stays; empty when nothing else is left.
+ */
+export function withoutAdviceLine(text: string | null | undefined): string {
+  return (text ?? '')
+    .replace(/(이 화면은\s*)?투자 조언이 아닙니다\.?/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim()
+}
 
 export const CASH_NOTE_KO = '현금은 이 앱이 알 수 없어 직접 적습니다. 비우면 현금 없이 점검합니다.'
 
@@ -68,11 +87,11 @@ export const POLICY_LABELS_KO: Record<PolicyFormKey, string> = {
   goal_manwon: '목표 금액 (만원)',
   goal_date: '목표일',
   monthly_manwon: '월 적립 (만원)',
-  drawdown_tolerance_pct: '견딜 수 있는 최대 낙폭 (%)',
-  max_position_weight_pct: '종목 하나의 비중 상한 (%)',
-  max_crypto_weight_pct: '코인 합산 비중 상한 (%)',
-  max_total_risk_pct: '손절 합산 손실 상한 (총자산 %)',
-  rebalance_band_pt: '리밸런싱 허용 오차 (%p)',
+  drawdown_tolerance_pct: '견딜 수 있는 하락 (%)',
+  max_position_weight_pct: '한 종목 최대 비중 (%)',
+  max_crypto_weight_pct: '코인 전체 비중 (%)',
+  max_total_risk_pct: '손절선 손실 한도 (총자산 %)',
+  rebalance_band_pt: '비중 맞추기 허용 차이 (%포인트)',
   target_stock_pct: '주식 목표 비중 (%)',
   target_crypto_pct: '코인 목표 비중 (%)',
   target_cash_pct: '현금 목표 비중 (%)',
@@ -211,22 +230,22 @@ function cashPayload(c: CashForm): CoachPolicyInput['cash'] {
 /** Kill switch chip. Text always carries the state; the tone only underlines it. */
 export function killSwitchChip(tripped: boolean): { label: string; className: string } {
   return tripped
-    ? { label: '킬스위치 켜짐', className: 'bg-danger/10 text-danger' }
+    ? { label: '킬스위치 켜짐', className: 'bg-warn-soft text-warn' }
     : { label: '킬스위치 꺼짐', className: 'bg-fill text-ink-2' }
 }
 
 /** Real-trading chip. Read-only everywhere: only the server's AM_LIVE_TRADING changes it. */
 export function liveTradingChip(on: boolean): { label: string; description: string; className: string } {
   return on
-    ? { label: '실매매 켜짐', description: '주문이 실제로 나갈 수 있는 상태입니다.', className: 'bg-danger/10 text-danger' }
+    ? { label: '실매매 켜짐', description: '주문이 실제로 나갈 수 있는 상태입니다.', className: 'bg-warn-soft text-warn' }
     : {
         label: '실매매 꺼짐',
-        description: '모의투자 기록만 남깁니다. 이 화면에서는 켤 수 없고 서버 설정(AM_LIVE_TRADING)으로만 바뀝니다.',
+        description: '실제 주문은 꺼져 있어요. 모의투자 기록만 남깁니다. 이 화면에서는 켤 수 없고 이 PC의 설정에서 직접 켜야 해요.',
         className: 'bg-fill text-ink-2',
       }
 }
 
-export const KILL_SWITCH_RESET_CONFIRM_KO = '해제하면 모의투자 신호와 추매 검토가 다시 나옵니다. 정말 해제할까요?'
+export const KILL_SWITCH_RESET_CONFIRM_KO = "해제하면 모의투자 신호와 '더 살지 볼 때' 표시가 다시 나옵니다. 정말 해제할까요?"
 
 // --- diagnosis wording ------------------------------------------------------------------------------
 // Past-window figures (volatility, drawdown, correlation, beta) never get a gain/loss colour or
@@ -277,33 +296,44 @@ export function drawdownPhrase(
   }
 }
 
-/** ` (고점 2.1 → 저점 4.1)`, or ` (창 시작부터 4.1까지)` when the window opened at the peak. */
+/** ` (고점 2.1 → 저점 4.1)`, or ` (기간 시작부터 4.1까지)` when the window opened at the peak. */
 function drawdownSpan(w: CoachRiskWindow): string {
   if (!w.drawdown_trough) return ''
   if (w.drawdown_peak) return ` (고점 ${formatDate(w.drawdown_peak)} → 저점 ${formatDate(w.drawdown_trough)})`
-  if (w.peak_at_window_start) return ` (창 시작부터 ${formatDate(w.drawdown_trough)}까지)`
+  if (w.peak_at_window_start) return ` (기간 시작부터 ${formatDate(w.drawdown_trough)}까지)`
   return ''
 }
 
-/** Chip tone for a violation; the label and detail always say what it is. */
-export function violationTone(severity: string): string {
-  return severity === 'warn' ? 'bg-danger/10 text-danger' : 'bg-fill text-ink-2'
+/**
+ * A violation's status word, in the app's one vocabulary: a `warn` violation is past my own line
+ * (기준 넘음); a missing or old cash record is something the check could not confirm (확인 못 함);
+ * the other `info` lines are notes about how the check was done and get no status word.
+ */
+export function violationStatus(v: Pick<CoachViolation, 'severity' | 'code'>): StatusCode | undefined {
+  if (v.severity === 'warn') return 'over'
+  if (v.code === 'cash_missing' || v.code === 'cash_stale') return 'unknown'
+  return undefined
 }
 
+/** Always shown on the home row: whose yardstick this is, and that it is not advice. */
+export const COACH_ROW_CAPTION_KO = '내가 정한 정책 기준의 점검이에요.'
+
+export type CoachAttention = { name: string; count: string | number; unit?: string; caption: string; warn: boolean }
+
 /**
- * One sentence for the home card, or nothing when there is nothing to say (loading, no
- * holdings). "No holdings" is checked before "no policy": with nothing held the card stays
- * hidden even when no policy is saved (N-COACH-4).
+ * The parts of the home row "지금 확인할 것 › 코치": `정책 위반` · `1건` (only `warn` violations
+ * count). Undefined when there is nothing to say: loading, no holdings, or no violation. An
+ * unsaved policy is not a row (plan L: the defaults already work, so home does not nag about
+ * setting one up); its violations against the default policy still count. A row reading "0건"
+ * is not something to check, and when every row has nothing to say the whole card goes. The
+ * coin share and the missing cash are on the coach page; the home row stays one line.
  */
-export function coachSummary(d: Partial<CoachDiagnosis> | undefined): string | undefined {
+export function coachAttention(d: Partial<CoachDiagnosis> | undefined): CoachAttention | undefined {
   if (!d) return undefined
   if (d.empty) return undefined
-  if (!d.policy_set) return '정책을 아직 정하지 않았어요 →'
   const warns = (d.violations ?? []).filter((v) => v.severity === 'warn').length
-  const crypto = d.exposure?.crypto_pct ?? 0
-  const parts = [`정책 위반 ${warns}건`, `코인 비중 ${Math.round(crypto)}%`]
-  if (d.cash_krw === null || d.cash_krw === undefined) parts.push('현금 미입력')
-  return `${parts.join(' · ')} →`
+  if (warns === 0) return undefined
+  return { name: '정책 위반', count: warns, unit: '건', caption: COACH_ROW_CAPTION_KO, warn: true }
 }
 
 /** `SPY가 1% 움직일 때 평균 1.20% 움직였어요 (…)`: the slope in the trade currency, past year. */
@@ -325,14 +355,21 @@ export function requiredReturnPhrase(d: Pick<CoachDiagnosis, 'goal_years' | 'req
 
 // --- checklists --------------------------------------------------------------------------------------
 
-export type ChecklistState = 'ok' | 'warn' | 'info'
+/**
+ * A checklist line's state: one of the app's four status words (`lib/status.ts`), or `note` for
+ * a line that is a reminder rather than a comparison (it gets no status word at all).
+ */
+export type ChecklistState = StatusCode | 'note'
 export type ChecklistItem = { label: string; state: ChecklistState; detail: string }
 
-export const CHECKLIST_STATE_KO: Record<ChecklistState, string> = { ok: '충족', warn: '주의', info: '참고' }
+/** The chip word of a checklist state; a note has none. */
+export function checklistStateWord(state: ChecklistState): string | undefined {
+  return state === 'note' ? undefined : STATUS_WORDS_KO[state]
+}
 
 const round1 = (v: number) => Math.round(v * 10) / 10
-/** Percentage points with a real minus sign: `−30%p`. */
-const fmtPt = (v: number) => `${v < 0 ? '−' : ''}${Math.abs(round1(v))}%p`
+/** Percentage points with a real minus sign, in words: `−30%포인트`. */
+const fmtPt = (v: number) => `${v < 0 ? '−' : ''}${Math.abs(round1(v))}%포인트`
 
 /** Before a buy: room under the caps, the stop-loss total, cash and the kill switch. */
 export function preBuyChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): ChecklistItem[] {
@@ -341,35 +378,37 @@ export function preBuyChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): Checkl
   if (top) {
     const room = top.cap_pct - top.weight_pct
     items.push({
-      label: '종목 상한까지 여유',
-      state: room > 0 ? 'ok' : 'warn',
-      detail: `가장 큰 종목 ${displaySymbol(top.symbol)} ${pct1(top.weight_pct)} · 상한 ${top.cap_pct}% · 여유 ${fmtPt(room)}`,
+      label: '한 종목 최대 비중까지 여유',
+      state: againstLimit(top.weight_pct, top.cap_pct),
+      detail: `가장 큰 종목 ${displaySymbol(top.symbol)} ${pct1(top.weight_pct)} · 최대 ${top.cap_pct}% · 여유 ${fmtPt(room)}`,
     })
   }
   const total = d.total_risk_pct_equity
   const riskCap = Number(d.policy.max_total_risk_pct)
   items.push(
     total === null
-      ? { label: '손절 시 손실 vs 한도', state: 'info', detail: '규칙 점검 결과가 없어 확인하지 못했어요.' }
+      ? { label: '손절선 손실 vs 한도', state: 'unknown', detail: '규칙 점검 결과가 없어 확인하지 못했어요.' }
       : {
-          label: '손절 시 손실 vs 한도',
-          state: total > riskCap ? 'warn' : 'ok',
-          detail: `모든 손절이 걸리면 총자산의 ${pct1(total)} · 상한 ${riskCap}%`,
+          label: '손절선 손실 vs 한도',
+          state: againstLimit(total, riskCap),
+          // The further loss from today's price to each stop, in the rules page's own words.
+          detail: `${stopDistancePhrase(total)} · 상한 ${riskCap}%`,
         },
   )
   const crypto = d.exposure?.crypto_pct ?? 0
   const cryptoCap = Number(d.policy.max_crypto_weight_pct)
   items.push({
-    label: '코인 상한까지 여유',
-    state: crypto < cryptoCap ? 'ok' : 'warn',
-    detail: `코인 합산 ${pct1(crypto)} · 상한 ${cryptoCap}% · 여유 ${fmtPt(cryptoCap - crypto)}`,
+    label: '코인 전체 비중까지 여유',
+    state: againstLimit(crypto, cryptoCap),
+    detail: `코인 전체 ${pct1(crypto)} · 최대 ${cryptoCap}% · 여유 ${fmtPt(cryptoCap - crypto)}`,
   })
   items.push(
     d.cash_krw === null
-      ? { label: '현금 여유', state: 'info', detail: '현금을 적지 않아 확인할 수 없어요.' }
+      ? { label: '현금 여유', state: 'unknown', detail: '현금을 적지 않아 확인할 수 없어요.' }
       : {
           label: '현금 여유',
-          state: d.cash_stale ? 'warn' : 'ok',
+          // An old cash record cannot confirm today's cash: "could not check", not "past it".
+          state: d.cash_stale ? 'unknown' : 'inside',
           detail: `현금 ${formatKrwShort(d.cash_krw)} (기준일 ${d.cash_as_of ?? '—'}${d.cash_stale ? ', 오래됨' : ''})`,
         },
   )
@@ -377,38 +416,50 @@ export function preBuyChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): Checkl
   return items
 }
 
+/** No holding under a sell review: worded with the chips' current names (ISSUE-074). */
+export const NO_SELL_REVIEW_KO = "'팔지 다시 볼 때'인 종목이 없어요(손절선 아래·고점에서 내려옴·60일 평균 아래 모두 없음)."
+
 /** While losing: what the rules say, the real drawdown against the tolerance, the switch, and the principle. */
 export function inLossChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): ChecklistItem[] {
   const items: ChecklistItem[] = []
   if (rules) {
-    const cuts = rules.checks.filter((c) => c.status === 'cut').length
+    // Counted and worded by the same function as the home row and the chips (`reviewGroups`),
+    // so "손절선 아래 N종목" is one number on every screen (ISSUE-064). Only a holding past the
+    // stop line is a warning here; a trend-only review is a note, as its gray chip is.
+    const sells = reviewGroups(rules.checks).filter((g) => g.kind !== 'add')
     items.push({
       label: '발동한 내 규칙',
-      state: cuts > 0 ? 'warn' : 'ok',
-      detail: cuts > 0 ? `손절 검토 ${cuts}종목 — 규칙 페이지에서 확인하세요.` : '손절 검토에 걸린 종목이 없어요.',
+      state: sells.some((g) => g.kind === 'stop') ? 'over' : sells.length > 0 ? 'note' : 'inside',
+      detail:
+        sells.length > 0
+          ? `${sells.map(reviewGroupPhrase).join(' · ')} — 규칙 페이지에서 확인하세요.`
+          : NO_SELL_REVIEW_KO,
     })
   } else {
-    items.push({ label: '발동한 내 규칙', state: 'info', detail: '규칙 점검 결과를 아직 받지 못했어요.' })
+    items.push({ label: '발동한 내 규칙', state: 'unknown', detail: '규칙 점검 결과를 아직 받지 못했어요.' })
   }
   const actual = d.risk.actual
   const tolerance = Number(d.policy.drawdown_tolerance_pct)
   items.push(
     actual
       ? {
-          label: '낙폭 vs 허용 낙폭',
-          state: actual.current_drawdown_pct > tolerance ? 'warn' : 'ok',
-          detail: `지금 고점 대비 −${pct1(actual.current_drawdown_pct)} · 허용 −${tolerance}% (입금을 뺀 실제 추이 기준)`,
+          label: DRAWDOWN_LINE_KO,
+          state: againstLimit(actual.current_drawdown_pct, tolerance),
+          detail: `지금 고점 대비 −${pct1(actual.current_drawdown_pct)} · 견딜 수 있는 하락 −${tolerance}% (입금을 뺀 실제 추이 기준)`,
         }
       : // Not computed (mis-priced trades, a refused curve, too short): the server's reason as
-        // it is, as a note rather than a pass or a warning.
-        { label: '낙폭 vs 허용 낙폭', state: 'info', detail: actualCurveNote(d) },
+        // it is, as "could not check" rather than a pass or a warning.
+        { label: DRAWDOWN_LINE_KO, state: 'unknown', detail: actualCurveNote(d) },
   )
   items.push(killSwitchItem(rules))
-  items.push({ label: '판단 크기 줄이기', state: 'info', detail: `${SMALLER_DECISIONS_KO} 한 번에 결정하지 않아도 됩니다.` })
+  items.push({ label: '판단 크기 줄이기', state: 'note', detail: `${SMALLER_DECISIONS_KO} 한 번에 결정하지 않아도 됩니다.` })
   return items
 }
 
-export const ACTUAL_CURVE_SHORT_KO = '실제 추이가 아직 짧아 낙폭을 계산하지 못했어요.'
+export const ACTUAL_CURVE_SHORT_KO = '실제 추이가 아직 짧아 고점 대비 하락을 계산하지 못했어요.'
+
+/** The in-loss line that puts today's fall from the peak beside the tolerance I wrote. */
+export const DRAWDOWN_LINE_KO = '고점 대비 하락 vs 견딜 수 있는 하락'
 
 /** Why the real curve's drawdown is missing: the server's sentence verbatim, or the short-history default. */
 export function actualCurveNote(d: Pick<CoachDiagnosis, 'risk'>): string {
@@ -416,10 +467,10 @@ export function actualCurveNote(d: Pick<CoachDiagnosis, 'risk'>): string {
 }
 
 function killSwitchItem(rules?: RuleCheckAll): ChecklistItem {
-  if (!rules) return { label: '킬스위치', state: 'info', detail: '상태를 아직 받지 못했어요.' }
+  if (!rules) return { label: '킬스위치', state: 'unknown', detail: '상태를 아직 받지 못했어요.' }
   return rules.kill_switch.tripped
-    ? { label: '킬스위치', state: 'warn', detail: `켜져 있어 모의투자 신호와 추매 검토가 멈춰 있어요 (${rules.kill_switch.detail || rules.kill_switch.reason_code || ''}).` }
-    : { label: '킬스위치', state: 'ok', detail: '꺼져 있어요.' }
+    ? { label: '킬스위치', state: 'over', detail: `켜져 있어 모의투자 신호와 '더 살지 볼 때' 표시가 멈춰 있어요 (${rules.kill_switch.detail || rules.kill_switch.reason_code || ''}).` }
+    : { label: '킬스위치', state: 'inside', detail: '꺼져 있어요.' }
 }
 
 // --- rebalancing and patterns -----------------------------------------------------------------------
@@ -450,14 +501,16 @@ export function patternPhrase(p: Pick<CoachPattern, 'label_ko' | 'count'>): stri
 }
 
 /**
- * `AAA: 2026년 9월 1일부터 12봉째 손절 검토 가격 아래 ($120.00)`. When every loaded bar was
- * already below the stop, `since` is only the first bar loaded and `days` a lower bound, so it
- * reads `12봉 이상 (조회 범위 처음부터)` (N-COACH-6).
+ * `AAA: 2026년 9월 1일부터 12거래일째 손절선 아래 ($120.00)`. When every loaded day was
+ * already below the stop, `since` is only the first day loaded and `days` a lower bound, so it
+ * reads `12거래일 이상 (조회 범위 처음부터)` (N-COACH-6). A coin counts calendar days, in the
+ * server's unit (`day_unit_ko`: `12일째`, ISSUE-075).
  */
 export function lagPhrase(l: CoachLagFlag): string {
   const price = l.currency === 'KRW' ? formatKrw(l.cut_price) : `$${l.cut_price.toFixed(2)}`
-  const length = l.since_window_start ? `${l.days}봉 이상 (조회 범위 처음부터)` : `${l.days}봉째`
-  return `${displaySymbol(l.symbol)}: ${fullDate(l.since)}부터 ${length} 손절 검토 가격 아래 (${price})`
+  const unit = l.day_unit_ko?.trim() || '거래일'
+  const length = l.since_window_start ? `${l.days}${unit} 이상 (조회 범위 처음부터)` : `${l.days}${unit}째`
+  return `${displaySymbol(l.symbol)}: ${fullDate(l.since)}부터 ${length} 손절선 아래 (${price})`
 }
 
 /** `2026-10-27` → `2026년 10월 27일`, always with the year (unlike `formatDate`, which drops this year's). */

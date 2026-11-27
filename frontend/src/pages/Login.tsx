@@ -4,11 +4,16 @@ import { Navigate, useLocation } from 'react-router-dom'
 import { useAuthSession, useLogin } from '../api/hooks'
 import { Card, ErrorBox } from '../components/ui'
 import { AUTH_TEXT, loginErrorMessage, nextPath } from '../lib/auth'
+import { isGuestRoom } from '../lib/session'
 
 /**
  * The single-account login (D-035). The password goes to the server once; the session is an
  * HttpOnly cookie this page never reads. On a server without a login (local development, the
  * public demo) there is nothing to do here, so the page leaves for home.
+ *
+ * In a guest room (D-038) the page says, before the guest types anything, that this is a trial
+ * room and whose PC keeps what they enter. This page sits outside the shell, so it reads the
+ * session query itself rather than the shell's context.
  */
 export function Login() {
   const session = useAuthSession()
@@ -44,6 +49,13 @@ export function Login() {
         <p className="text-[13px] font-semibold text-muted">Asset Manager</p>
         <h1 className="mt-1 text-[20px] font-bold text-ink">{AUTH_TEXT.loginTitle}</h1>
         <p className="mt-1 text-sm text-ink-2">{AUTH_TEXT.loginIntro}</p>
+        {isGuestRoom(session.data) && (
+          // Plain gray on purpose: a fact about where the entries are kept. Amber is for things
+          // to check and blue for links, and this is neither.
+          <p role="note" className="mt-3 rounded-xl bg-fill px-3 py-2.5 text-[13px] text-ink-2">
+            {AUTH_TEXT.guestRoomNotice}
+          </p>
+        )}
         {session.error ? (
           <div className="mt-4">
             <ErrorBox error={session.error} />
@@ -68,7 +80,7 @@ export function Login() {
             />
           </label>
           {message && (
-            <p id="login-message" role="alert" className="text-sm text-danger">
+            <p id="login-message" role="alert" className="text-sm text-warn">
               {message}
             </p>
           )}

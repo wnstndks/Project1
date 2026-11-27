@@ -1,32 +1,83 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApiError } from '../api/client'
+import type { Holding } from '../api/client'
+import { CurrencyProvider } from '../lib/currency'
+import { daysAgo } from '../lib/format'
 import { AssetDetail } from './AssetDetail'
 
-const state: { infoError: unknown } = { infoError: null }
+type Bar = { date: string; open: number; high: number; low: number; close: number; volume: number }
+const state: {
+  info?: { symbol: string; name: string; asset_type: 'stock' | 'crypto' }
+  infoError: unknown
+  holdings: Partial<Holding>[]
+  fx?: { price: number }
+  history?: Bar[]
+  historySymbols: string[]
+  kinds?: unknown[]
+  forecast?: { horizons: { direction_reason: string; range_reason: string }[] }
+  chartHorizons: unknown[]
+} = { infoError: null, holdings: [], historySymbols: [], chartHorizons: [] }
 
-// Only the queries the page runs before it knows the symbol; nothing below the early return is drawn.
 vi.mock('../api/hooks', () => ({
-  useAssetInfo: () => ({ data: undefined, error: state.infoError }),
-  useHoldings: () => ({ data: [] }),
-  useUsdKrw: () => ({ data: undefined }),
+  useAssetInfo: () => ({ data: state.info, error: state.infoError }),
+  useHoldings: () => ({ data: state.holdings }),
+  useUsdKrw: () => ({ data: state.fx }),
   useConvertCurrency: () => ({ mutate: vi.fn(), isPending: false, error: null }),
-  useHistory: () => ({ data: undefined }),
-  useForecast: () => ({ data: undefined }),
+  useHistory: (symbol: string) => {
+    state.historySymbols.push(symbol)
+    return { data: state.history }
+  },
+  useForecast: () => ({ data: state.forecast }),
+  useAssetKinds: () => ({ data: state.kinds }),
 }))
 
-const renderAt = (symbol: string) =>
-  render(
-    <MemoryRouter initialEntries={[`/assets/${symbol}`]}>
-      <Routes>
-        <Route path="/assets/:symbol" element={<AssetDetail />} />
-      </Routes>
-    </MemoryRouter>,
-  )
+// The cards under the header have their own tests and requests; here they are left out so the
+// header (price, its currency, the quote date) can be read on its own.
+vi.mock('../components/PriceForecastChart', () => ({
+  PriceForecastChart: ({ horizons }: { horizons?: unknown }) => {
+    state.chartHorizons.push(horizons)
+    return <div data-testid="price-chart" />
+  },
+}))
+vi.mock('../components/CandleChart', () => ({ CandleChart: () => null }))
+vi.mock('../components/ForecastPanel', () => ({ ForecastPanel: () => null }))
+vi.mock('../components/FundamentalsCard', () => ({ FundamentalsCard: () => null }))
+vi.mock('../components/NewsCard', () => ({ NewsCard: () => null }))
+vi.mock('../components/RuleCard', () => ({ RuleCard: () => null }))
+vi.mock('../components/GuruHolders', () => ({ GuruHolders: () => null }))
+vi.mock('../components/CongressTrades', () => ({ CongressMention: () => null }))
 
-afterEach(cleanup)
+function renderAt(symbol: string, currency: 'KRW' | 'USD' = 'KRW') {
+  localStorage.setItem('asset-manager.currency', currency)
+  return render(
+    <CurrencyProvider>
+      <MemoryRouter initialEntries={[`/assets/${symbol}`]}>
+        <Routes>
+          <Route path="/assets/:symbol" element={<AssetDetail />} />
+        </Routes>
+      </MemoryRouter>
+    </CurrencyProvider>,
+  )
+}
+
+beforeEach(() => {
+  state.info = undefined
+  state.infoError = null
+  state.holdings = []
+  state.fx = undefined
+  state.history = undefined
+  state.historySymbols = []
+  state.kinds = undefined
+  state.forecast = undefined
+  state.chartHorizons = []
+})
+afterEach(() => {
+  cleanup()
+  localStorage.clear()
+})
 
 describe('AssetDetail: a symbol the server will not show', () => {
   it("on the demo, explains in the server's words and offers the way back home", () => {
@@ -44,5 +95,216 @@ describe('AssetDetail: a symbol the server will not show', () => {
     renderAt('ZZZ')
     expect(screen.getByRole('alert')).toHaveTextContent("Unknown symbol 'ZZZ'")
     expect(screen.queryByRole('link', { name: '홈에서 데모 종목 보기 →' })).not.toBeInTheDocument()
+  })
+})
+
+describe('AssetDetail: the forecast fan on the price chart', () => {
+  const bars = [1, 2, 3].map((d) => ({ date: daysAgo(4 - d), open: 100, high: 100, low: 100, close: 100, volume: 1 }))
+  const held = { symbol: 'AAA', name: 'AAA', asset_type: 'stock' as const, currency: 'USD' as const, quantity: 1, avg_cost: 100, avg_cost_krw: 140_000, price: 100, price_krw: 140_000, price_as_of: `${daysAgo(1)}T00:00:00`, day_change_pct: 0, market_value: 100, market_value_krw: 140_000, unrealized_pnl: 0, unrealized_pnl_krw: 0, unrealized_pct: 0, unrealized_pct_krw: 0, realized_pnl: 0, realized_pnl_krw: 0, weight: 100 }
+  const reasons = (direction_reason: string, range_reason: string) => ({ horizons: [{ direction_reason, range_reason }, { direction_reason, range_reason }] })
+
+  it('leaves the fan off the chart, and says where it went, while no verdict passed', () => {
+    state.info = { symbol: 'AAA', name: 'Triple A', asset_type: 'stock' }
+    state.history = bars
+    state.holdings = [held]
+    state.forecast = reasons('not_significant', 'forward_test_pending')
+    renderAt('AAA', 'USD')
+    expect(state.chartHorizons.at(-1)).toBeUndefined()
+    expect(screen.getByRole('heading', { name: '가격' })).toBeInTheDocument()
+    expect(screen.getByText(/예측 범위는 아래 '이 예측, 믿을 만한가요\?' 안에 접어 두었어요/)).toBeInTheDocument()
+    // "Not advice" is the app frame's footer: the chart card no longer repeats it.
+    expect(document.body.textContent).not.toContain('투자 조언')
+  })
+
+  it('draws the fan where a verdict passed on every horizon', () => {
+    state.info = { symbol: 'AAA', name: 'Triple A', asset_type: 'stock' }
+    state.history = bars
+    state.holdings = [held]
+    state.forecast = reasons('not_significant', 'edge')
+    renderAt('AAA', 'USD')
+    expect(state.chartHorizons.at(-1)).toEqual(state.forecast.horizons)
+    expect(screen.getByRole('heading', { name: '가격과 예측' })).toBeInTheDocument()
+  })
+})
+
+describe('AssetDetail header: what the asset is', () => {
+  // Synthetic: a 3x fund with the catalog's daily-reset caution.
+  const fund = {
+    symbol: 'AAA',
+    kind: 'etf',
+    label_ko: 'ETF',
+    one_line_ko: '나스닥100 하루 움직임의 3배를 따르는 ETF',
+    caution_ko: '매일 배수를 다시 맞춰서, 오래 들면 지수가 제자리여도 손해가 날 수 있어요',
+    name_ko: '가상운용 나스닥100 3배',
+    short_ko: '나스닥100 3배',
+    sector_ko: null,
+  }
+
+  it("puts the server's badge, plain line and caution under the ticker, all in grey", () => {
+    state.info = { symbol: 'AAA', name: 'Triple A', asset_type: 'stock' }
+    state.kinds = [fund]
+    renderAt('AAA')
+    const badge = screen.getByText('ETF', { exact: true })
+    expect(badge).toHaveClass('bg-fill', 'text-ink-2')
+    expect(screen.getByText('Triple A')).toBeInTheDocument()
+    expect(screen.getByTestId('kind-line')).toHaveTextContent('나스닥100 하루 움직임의 3배를 따르는 ETF')
+    const caution = screen.getByTestId('kind-caution')
+    expect(caution).toHaveTextContent('매일 배수를 다시 맞춰서')
+    for (const el of [badge, screen.getByTestId('kind-line'), caution]) expect(el.className).not.toMatch(/warn|gain|loss/)
+    expect(screen.queryByText(/미국 주식/)).toBeNull()
+  })
+
+  it('keeps the plain name and kind words while the kinds have not come', () => {
+    state.info = { symbol: 'AAA', name: 'Triple A', asset_type: 'stock' }
+    renderAt('AAA')
+    expect(screen.getByText('Triple A · 미국 주식')).toBeInTheDocument()
+    expect(screen.queryByTestId('kind-line')).toBeNull()
+    expect(screen.queryByTestId('kind-caution')).toBeNull()
+  })
+})
+
+describe('AssetDetail header: the price and its currency', () => {
+  // Synthetic tickers and prices only. Dollar bars for a stock: the last close is $337.13.
+  const bar = (days: number, close: number): Bar => ({ date: daysAgo(days), open: close, high: close, low: close, close, volume: 1000 })
+  const dollarBars = [bar(3, 330), bar(2, 335.5), bar(1, 337.13)]
+  const stock = { symbol: 'AAA', name: 'Triple A', asset_type: 'stock' as const }
+  /** The headline price: the big figure under the ticker. */
+  const headline = () => document.querySelector('span.text-3xl') as HTMLElement
+  /** Everything on the headline's line: price, the other currency, the quote date, the move. */
+  const priceLine = () => headline().parentElement as HTMLElement
+
+  it('shows a symbol that is not held in won with its real dollar price, never the won number with a "$"', () => {
+    state.info = stock
+    state.fx = { price: 1400 }
+    state.history = dollarBars
+    renderAt('AAA')
+    // 337.13 dollars at today's rate.
+    expect(headline()).toHaveTextContent('471,982원')
+    expect(priceLine()).toHaveTextContent('$337.13')
+    // The bug: the converted close printed again as dollars ("471,982원 $471,982.00").
+    expect(priceLine().textContent).not.toMatch(/\$471/)
+    expect(priceLine().textContent?.match(/\$/g)).toHaveLength(1)
+    expect(screen.getByText(/달러 시세를 오늘 환율로 환산했습니다/)).toBeInTheDocument()
+  })
+
+  it('shows only dollars in the dollar view', () => {
+    state.info = stock
+    state.fx = { price: 1400 }
+    state.history = dollarBars
+    renderAt('AAA', 'USD')
+    expect(headline()).toHaveTextContent('$337.13')
+    expect(priceLine().textContent).not.toContain('원')
+    expect(priceLine().textContent?.match(/\$/g)).toHaveLength(1)
+  })
+
+  it('says dollars while the rate is not known, rather than a dollar number with "원"', () => {
+    state.info = stock
+    state.history = dollarBars
+    renderAt('AAA')
+    expect(headline()).toHaveTextContent('$337.13')
+    expect(priceLine().textContent).not.toMatch(/337원|\$337\.13.*\$/)
+  })
+
+  it('shows an unheld coin in won from the Upbit market, with no dollar figure at all', () => {
+    state.info = { symbol: 'BBB-USD', name: 'Fake Coin', asset_type: 'crypto' }
+    state.fx = { price: 1400 }
+    // Upbit bars are won already; nothing is converted and nothing is known in dollars.
+    state.history = [bar(2, 1_480_000), bar(1, 1_500_000)]
+    renderAt('BBB-USD')
+    expect(state.historySymbols).toContain('KRW-BBB')
+    expect(headline()).toHaveTextContent('1,500,000원')
+    expect(priceLine().textContent).not.toContain('$')
+    expect(screen.getByText(/업비트 원화 시세/)).toBeInTheDocument()
+  })
+
+  it("uses the backend's won and dollar prices for a held symbol, not one times the rate", () => {
+    state.info = stock
+    state.fx = { price: 1400 }
+    state.history = dollarBars
+    state.holdings = [
+      {
+        symbol: 'AAA',
+        name: 'AAA',
+        asset_type: 'stock',
+        currency: 'USD',
+        quantity: 3,
+        avg_cost: 90,
+        avg_cost_krw: 120_000,
+        price: 100,
+        // Deliberately not 100 x 1400: the page must take this figure as it is.
+        price_krw: 141_000,
+        price_as_of: `${daysAgo(1)}T00:00:00`,
+        day_change_pct: 1.5,
+        market_value: 300,
+        market_value_krw: 423_000,
+        unrealized_pnl: 30,
+        unrealized_pnl_krw: 63_000,
+        unrealized_pct: 11.1,
+        unrealized_pct_krw: 17.5,
+        realized_pnl: 0,
+        realized_pnl_krw: 0,
+        weight: 100,
+      },
+    ]
+    renderAt('AAA')
+    expect(headline()).toHaveTextContent('141,000원')
+    expect(priceLine()).toHaveTextContent('$100.00')
+    expect(priceLine().textContent?.match(/\$/g)).toHaveLength(1)
+    // An ordinary cost: nothing to check.
+    expect(screen.queryByRole('link', { name: '단가 확인' })).toBeNull()
+  })
+
+  it('flags an average cost 20x off the price in amber, the colour the home list uses for it', () => {
+    state.info = stock
+    state.fx = { price: 1400 }
+    state.history = dollarBars
+    state.holdings = [
+      {
+        symbol: 'AAA',
+        name: 'AAA',
+        asset_type: 'stock',
+        currency: 'USD',
+        quantity: 3,
+        // 50x under the price: the import read something else as the unit price.
+        avg_cost: 2,
+        avg_cost_krw: 2_800,
+        price: 100,
+        price_krw: 141_000,
+        price_as_of: `${daysAgo(1)}T00:00:00`,
+        day_change_pct: 1.5,
+        market_value: 300,
+        market_value_krw: 423_000,
+        unrealized_pnl: 294,
+        unrealized_pnl_krw: 414_600,
+        unrealized_pct: 4900,
+        unrealized_pct_krw: 4900,
+        realized_pnl: 0,
+        realized_pnl_krw: 0,
+        weight: 100,
+      },
+    ]
+    renderAt('AAA')
+    const badge = screen.getByRole('link', { name: '단가 확인' })
+    expect(badge).toHaveAttribute('href', '/transactions?check=1')
+    // One colour, one meaning: amber is "check this"; red stays with gains and errors.
+    expect(badge).toHaveClass('bg-warn-soft', 'text-warn', 'text-[13px]')
+    expect(badge.className).not.toMatch(/danger|gain|loss/)
+  })
+})
+
+describe('AssetDetail: the first forecast horizon of a symbol not held', () => {
+  const bar = (days: number, close: number): Bar => ({ date: daysAgo(days), open: close, high: close, low: close, close, volume: 1 })
+
+  it('says "내일" for a coin, which trades every day, and "다음 거래일" for a stock (ISSUE-075)', () => {
+    state.info = { symbol: 'BBB-USD', name: 'Fake Coin', asset_type: 'crypto' }
+    state.history = [bar(2, 1_480_000), bar(1, 1_500_000)]
+    renderAt('BBB-USD')
+    expect(screen.getByText(/이 종목을 보유하면 내일·1주·1개월 뒤/)).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('거래일')
+    cleanup()
+    state.info = { symbol: 'AAA', name: 'Triple A', asset_type: 'stock' }
+    state.history = [bar(2, 100), bar(1, 101)]
+    renderAt('AAA', 'USD')
+    expect(screen.getByText(/이 종목을 보유하면 다음 거래일·1주·1개월 뒤/)).toBeInTheDocument()
   })
 })

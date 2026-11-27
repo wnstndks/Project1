@@ -1,10 +1,10 @@
 """The security middleware stack (DECISIONS.md D-035), as plain ASGI classes.
 
 Order, outermost first (`build_stack`): trusted host, security headers, CORS, request limit,
-body limit, demo read-only, session + CSRF, then the router. A layer is only installed when
-its setting is on, so the development default (no login, no demo) keeps the old stack of
-trusted host + CORS. Rejections are produced inside the security headers layer, so 401, 403
-and 429 answers carry the same headers as everything else.
+body limit, demo read-only, guest-room deny list, session + CSRF, then the router. A layer is
+only installed when its setting is on, so the development default (no login, no demo) keeps
+the old stack of trusted host + CORS. Rejections are produced inside the security headers
+layer, so 401, 403 and 429 answers carry the same headers as everything else.
 """
 
 import threading
@@ -30,6 +30,7 @@ from app.security.demo import (
     READ_ONLY_DETAIL,
     SAFE_METHODS,
 )
+from app.security.guest import NOT_ALLOWED_CODE, NOT_ALLOWED_DETAIL, denied_in_guest_room
 from app.security.passwords import ScryptHash, parse_hash
 from app.security.paths import is_api, route_path
 from app.security.ratelimit import (
@@ -239,6 +240,20 @@ class DemoReadOnlyMiddleware:
         await self.app(scope, receive, send)
 
 
+class GuestRoomMiddleware:
+    """A room lent to a guest: everything works except the few owner-only jobs listed in
+    app/security/guest.py (model training), which answer 403 before any work starts."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and denied_in_guest_room(scope["method"], route_path(scope)):
+            await rejection(403, NOT_ALLOWED_DETAIL, NOT_ALLOWED_CODE)(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
 class AuthMiddleware:
     """With a login configured: /api needs a valid session cookie (except the health check
     and /api/auth/*), and a write whose Origin is another site is refused."""
@@ -314,6 +329,8 @@ def build_stack(settings: Settings, state: SecurityState) -> list[Middleware]:
         stack.append(Middleware(PublicBodyLimitMiddleware, demo_mode=settings.demo_mode))
     if settings.demo_mode:
         stack.append(Middleware(DemoReadOnlyMiddleware))
+    if settings.guest_room:
+        stack.append(Middleware(GuestRoomMiddleware))
     if state.sessions is not None:
         stack.append(
             Middleware(

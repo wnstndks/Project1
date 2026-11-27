@@ -115,7 +115,7 @@ function StatusLines({ status }: { status: CongressStatus }) {
       {status.stale && (
         <p className="text-xs text-muted">마지막으로 받은 지 오래되어 최근 공시가 빠져 있을 수 있습니다.</p>
       )}
-      {status.error && <p className="text-xs text-danger">최근 갱신 실패: {status.error}</p>}
+      {status.error && <p className="text-xs text-warn">최근 갱신 실패: {status.error}</p>}
     </div>
   )
 }

@@ -4,19 +4,44 @@ import { Link } from 'react-router-dom'
 import { useMoney } from '../lib/currency'
 import { changeMark, formatPct, signed } from '../lib/format'
 
-export function Card({ title, actions, children, className = '' }: {
+/**
+ * Class names that follow the card's padding (`--card-pad` in index.css: 20px on phones, 24px
+ * from `sm`). Anything inside a card that reaches its edges uses these, never a literal
+ * `-mx-6` / `px-6`, so the padding can change in one place (ISSUE-063).
+ * A wide table: `<div className={`${CARD_BLEED} overflow-x-auto`}>`, with `CARD_PL` on its first
+ * column and `CARD_PR` on its last so the text lines up with the card's other content.
+ */
+export const CARD_PAD = 'card-pad'
+export const CARD_BLEED = 'card-bleed'
+export const CARD_PX = 'card-px'
+export const CARD_PL = 'card-pl'
+export const CARD_PR = 'card-pr'
+
+/**
+ * White card on the gray page. Phones get 20px of padding, wider screens 24px (`CARD_PAD`).
+ * `actionsInline` keeps short actions (a three-chip sort) on the title's line at every width;
+ * without it they drop under the title on phones.
+ */
+export function Card({ title, actions, actionsInline = false, children, className = '' }: {
   title?: string
   actions?: ReactNode
+  actionsInline?: boolean
   children: ReactNode
   className?: string
 }) {
   return (
-    <section className={`rounded-2xl bg-surface p-6 ${className}`}>
+    <section className={`rounded-2xl bg-surface ${CARD_PAD} ${className}`}>
       {(title || actions) && (
         // On phones the actions (period chips, toggles) drop under the title instead of squeezing it.
-        <header className="mb-4 flex flex-wrap items-center justify-between gap-3">
-          {title && <h2 className="text-[17px] font-bold text-ink">{title}</h2>}
-          {actions && <div className="flex min-w-0 basis-full justify-start sm:basis-auto sm:justify-end">{actions}</div>}
+        <header className="mb-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+          {title && <h2 className="text-[19px] font-bold text-ink">{title}</h2>}
+          {actions && (
+            <div
+              className={`flex min-w-0 ${actionsInline ? 'justify-end' : 'basis-full justify-start sm:basis-auto sm:justify-end'}`}
+            >
+              {actions}
+            </div>
+          )}
         </header>
       )}
       {children}
@@ -65,8 +90,68 @@ export function StatTile({ label, value, sub }: { label: string; value: ReactNod
     <div className="rounded-2xl bg-surface p-5">
       <div className="text-[13px] text-muted">{label}</div>
       <div className="mt-1 text-lg font-bold">{value}</div>
-      {sub && <div className="mt-0.5 text-xs text-ink-2">{sub}</div>}
+      {sub && <div className="mt-0.5 text-[13px] text-ink-2">{sub}</div>}
     </div>
+  )
+}
+
+function Chevron({ className = '' }: { className?: string }) {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 20 20" className={`size-4 shrink-0 text-muted ${className}`}>
+      <path d="M7.5 5l5 5-5 5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  )
+}
+
+export type AttentionTone = 'warn' | 'neutral'
+
+/**
+ * One compact row of the home card "지금 확인할 것": a tinted icon badge, the name with its caption
+ * under it, then a bold count with its unit and a chevron. The whole row is one link.
+ * `warn` (amber badge and count) marks a row that needs the user; the name says what it is in
+ * words, so the colour is never the only cue. `note` is a second caption line for a figure.
+ * Captions sit on the white card, never on the amber tint, so ink tones keep their contrast.
+ * Height budget on a 390px phone: 20px name + two 17px caption lines + 12px padding = 66px a row,
+ * so three rows stay near 200px. The caption spans under the count too, to wrap as late as it can.
+ */
+export function AttentionRow({ to, icon, name, caption, note, count, unit, tone = 'neutral' }: {
+  to: string
+  icon: ReactNode
+  name: string
+  caption: string
+  note?: string
+  count: string | number
+  unit?: string
+  tone?: AttentionTone
+}) {
+  const warn = tone === 'warn'
+  return (
+    <Link
+      to={to}
+      className="-mx-3 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-xl px-3 py-1.5 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent"
+    >
+      <span
+        aria-hidden="true"
+        className={`row-span-2 flex size-9 items-center justify-center self-start rounded-full ${
+          warn ? 'bg-warn-soft text-warn' : 'bg-fill text-ink-2'
+        }`}
+      >
+        {icon}
+      </span>
+      <span className="truncate text-[15px] leading-5 font-semibold text-ink">{name}</span>
+      <span className="flex items-center gap-1 whitespace-nowrap">
+        <span className={`num text-[17px] leading-5 font-bold ${warn ? 'text-warn' : 'text-ink'}`}>
+          {count}
+          {unit && <span className="ml-0.5 text-[13px] font-semibold">{unit}</span>}
+        </span>
+        <Chevron />
+      </span>
+      {/* Under the name and the count, so a caption gets the row's full width before it wraps. */}
+      <span className="col-span-2 col-start-2 text-[13px] leading-[17px] text-ink-2">
+        <span className="block">{caption}</span>
+        {note && <span className="num block">{note}</span>}
+      </span>
+    </Link>
   )
 }
 
@@ -120,18 +205,7 @@ export function ListRow({ to, avatar, title, subtitle, middle, value, subValue, 
           {subValue && <div className="mt-0.5 text-[13px]">{subValue}</div>}
         </div>
       )}
-      {chevron && (
-        <svg aria-hidden="true" viewBox="0 0 20 20" className="size-4 shrink-0 text-muted">
-          <path
-            d="M7.5 5l5 5-5 5"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-        </svg>
-      )}
+      {chevron && <Chevron />}
       {footer && <div className={`order-last w-full ${indent}`}>{footer}</div>}
     </>
   )
@@ -148,7 +222,7 @@ export function ListRow({ to, avatar, title, subtitle, middle, value, subValue, 
 /**
  * Folded section on native <details>, so it opens with Enter/Space and is announced as expandable.
  * Children stay mounted while closed: their queries still run (the forecast log relies on that).
- * `card` makes it its own white card with a 17px title; otherwise it is an inline "자세히" toggle.
+ * `card` makes it its own white card with the card title size; otherwise it is an inline "자세히" toggle.
  */
 export function Disclosure({ summary, children, card = false }: {
   summary: ReactNode
@@ -159,7 +233,7 @@ export function Disclosure({ summary, children, card = false }: {
     <details className={`group ${card ? 'rounded-2xl bg-surface' : ''}`}>
       <summary
         className={`flex cursor-pointer list-none items-center justify-between gap-3 rounded-2xl focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden ${
-          card ? 'p-6 text-[17px] font-bold text-ink' : 'py-1 text-[15px] font-medium text-ink-2'
+          card ? `${CARD_PAD} text-[19px] font-bold text-ink` : 'py-1 text-[15px] font-medium text-ink-2'
         }`}
       >
         {summary}
@@ -178,7 +252,7 @@ export function Disclosure({ summary, children, card = false }: {
           />
         </svg>
       </summary>
-      <div className={card ? 'px-6 pb-6' : 'pt-2'}>{children}</div>
+      <div className={card ? `${CARD_PX} card-pb` : 'pt-2'}>{children}</div>
     </details>
   )
 }
@@ -296,7 +370,7 @@ export function ChartLegend({ items, className = 'mt-3' }: {
   className?: string
 }) {
   return (
-    <ul className={`flex flex-wrap gap-x-4 gap-y-1.5 text-xs text-ink-2 ${className}`} aria-label="범례">
+    <ul className={`flex flex-wrap gap-x-4 gap-y-1.5 text-[13px] text-ink-2 ${className}`} aria-label="범례">
       {items.map((item) => (
         <li key={item.label} className="flex items-center gap-1.5">
           {item.swatch}
@@ -307,10 +381,11 @@ export function ChartLegend({ items, className = 'mt-3' }: {
   )
 }
 
+/** An error the reader should notice: amber "needs a look", never red (red is a gain in this app). */
 export function ErrorBox({ error }: { error: unknown }) {
   const message = error instanceof Error ? error.message : String(error)
   return (
-    <div role="alert" className="rounded-2xl border border-danger/40 bg-surface px-5 py-4 text-sm text-danger">
+    <div role="alert" className="rounded-2xl border border-warn/40 bg-warn-soft px-5 py-4 text-sm text-ink">
       {message}
     </div>
   )

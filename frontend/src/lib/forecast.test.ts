@@ -1,8 +1,15 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  BAND_FOLDED_KO,
   badCasePhrase,
   bandLabel,
+  forecastLeads,
+  HIDE_BAND_KO,
+  NO_EDGE_LINE_KO,
+  NO_EDGE_TERM_KO,
+  SHOW_BAND_KO,
+  UP_PROB_KO,
   bandLegend,
   coverageNote,
   edgeLabels,
@@ -20,6 +27,7 @@ import {
   weekRangeHint,
   worstHorizonVerdict,
 } from './forecast'
+import { BANNED_WORDS_RE } from './learn'
 
 const week = { horizon: '1w', low_ratio: 0.964, high_ratio: 1.045, p_up: 0.53, direction_reason: 'not_significant' }
 
@@ -58,8 +66,27 @@ describe('forecast wording', () => {
     expect(weekRangeHint({ horizons: [{ ...week, horizon: '1d' }] })).toBeUndefined()
     expect(weekRangeHint({ horizons: [week] })).toBe('1주 변동 범위 대체로 −3.6%~+4.5% 사이 (10번 중 8번) · 참고용')
     expect(weekRangeHint({ horizons: [{ ...week, direction_reason: 'edge', p_up: 0.574 }] })).toBe(
-      '1주 변동 범위 대체로 −3.6%~+4.5% 사이 (10번 중 8번) · 오를 확률 57% · 참고용',
+      '1주 변동 범위 대체로 −3.6%~+4.5% 사이 (10번 중 8번) · 상승 확률 57% · 참고용',
     )
+  })
+
+  it('lets the numbers lead only where a direction or range verdict passed on every horizon', () => {
+    const v = (direction_reason: string, range_reason: string) => ({ direction_reason, range_reason })
+    expect(forecastLeads(undefined)).toBe(false)
+    expect(forecastLeads([])).toBe(false)
+    expect(forecastLeads([v('not_significant', 'forward_test_pending'), v('no_data', 'no_data')])).toBe(false)
+    expect(forecastLeads([v('not_significant', 'edge'), v('not_significant', 'edge')])).toBe(true)
+    expect(forecastLeads([v('edge', 'no_data'), v('edge', 'not_significant')])).toBe(true)
+    // One horizon without it is enough to fold the numbers (the most conservative verdict).
+    expect(forecastLeads([v('edge', 'edge'), v('not_significant', 'forward_test_pending')])).toBe(false)
+  })
+
+  it('says the no-edge line in plain words, with no banned word and no market average', () => {
+    for (const s of [NO_EDGE_LINE_KO, NO_EDGE_TERM_KO, BAND_FOLDED_KO, SHOW_BAND_KO, HIDE_BAND_KO, UP_PROB_KO]) {
+      expect(s).not.toMatch(BANNED_WORDS_RE)
+      expect(s).not.toMatch(/시장 평균|EWMA|Student|conformal|Brier|분위수|LightGBM/)
+    }
+    expect(NO_EDGE_LINE_KO).toContain('단순한 통계 기준')
   })
 
   it('writes the quantile band as signed moves from the base price', () => {
@@ -124,7 +151,7 @@ describe('modelStatusSentence', () => {
       },
     }
     expect(modelStatusSentence(live)).toBe(
-      '오를지 내릴지는 단순 기준선(과거에 오른 날 비율)보다 잘 맞히지 못합니다. ' +
+      '가격의 방향(위·아래)은 단순 기준선(과거에 오른 날 비율)보다 잘 맞히지 못합니다. ' +
         '가격 범위의 폭은 과거 검증은 통과했지만 아직 실전 검증 전입니다. 참고만 하세요.',
     )
   })
@@ -132,7 +159,7 @@ describe('modelStatusSentence', () => {
   it('says the range is no different from the simple estimate when nothing passed or is pending', () => {
     const live = { stock: { '1d': verdict('not_significant', 'not_significant') } }
     expect(modelStatusSentence(live)).toBe(
-      '오를지 내릴지는 단순 기준선(과거에 오른 날 비율)보다 잘 맞히지 못합니다. ' +
+      '가격의 방향(위·아래)은 단순 기준선(과거에 오른 날 비율)보다 잘 맞히지 못합니다. ' +
         '가격 범위도 단순 추정과 차이가 없습니다. 참고만 하세요.',
     )
   })
@@ -143,7 +170,7 @@ describe('modelStatusSentence', () => {
       crypto: { '1m': verdict('not_significant', 'edge') },
     }
     expect(modelStatusSentence(live)).toBe(
-      '오를지 내릴지는 주식 1주에서 기준선(과거에 오른 날 비율)보다 잘 맞혔고, 그 밖에는 우위 없음입니다. ' +
+      '가격의 방향(위·아래)은 주식 1주에서 기준선(과거에 오른 날 비율)보다 잘 맞혔고, 그 밖에는 우위 없음입니다. ' +
         '가격 범위의 폭은 주식 1일·코인 1개월에서 조금 더 정확했습니다. 참고만 하세요.',
     )
   })

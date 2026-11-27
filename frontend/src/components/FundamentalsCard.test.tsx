@@ -73,8 +73,9 @@ describe('FundamentalsCard', () => {
     }
 
     expect(screen.getByText(`Yahoo Finance · 2026-11-11 기준. ${DISCLAIMER_KO}`)).toBeInTheDocument()
-    expect(screen.getByText(/이 숫자만으로 매수·매도를 판단할 수 없습니다. 업종마다 기준이 다릅니다./)).toBeInTheDocument()
-    expect(screen.getByText(/투자 조언이 아닙니다/)).toBeInTheDocument()
+    expect(screen.getByText(/이 숫자만으로 매수·매도를 판단할 수 없어요. 업종마다 기준이 달라요./)).toBeInTheDocument()
+    // The app frame's footer says "투자 조언이 아닙니다" once; the card does not say it again.
+    expect(screen.queryByText(/투자 조언/)).not.toBeInTheDocument()
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
@@ -210,17 +211,18 @@ describe('FundamentalsCard', () => {
     renderCard()
     const note = screen.getByRole('status')
     expect(note).toHaveTextContent('새 값을 받지 못해 마지막으로 받은 값을 보여 줘요.')
-    expect(note).toHaveTextContent('yfinance info failed for AAA: rate limited')
+    // The provider's error text is for developers; the reader gets the plain line only.
+    expect(screen.queryByText(/yfinance|rate limited/)).not.toBeInTheDocument()
     expect(screen.getByText(`Yahoo Finance · 2026-11-11 기준 · 마지막으로 받은 값. ${DISCLAIMER_KO}`)).toBeInTheDocument()
     // The figures are still there.
     expect(valueOf('PER')).toHaveTextContent('28.4배')
   })
 
-  it('says so in one line when nothing could be fetched yet, with the reason and no figures', () => {
+  it('says so in one plain line when nothing could be fetched yet, with no figures and no developer text', () => {
     state.query = { data: FAILED }
-    renderCard('DDD')
-    expect(screen.getByText(/지금은 재무 숫자를 받지 못했어요\./)).toBeInTheDocument()
-    expect(screen.getByText('(yfinance info failed for DDD: timeout)')).toBeInTheDocument()
+    const { container } = renderCard('DDD')
+    expect(screen.getByText('지금은 재무 숫자를 받지 못했어요.')).toBeInTheDocument()
+    expect(container.textContent).not.toMatch(/yfinance|timeout|AM_/)
     expect(screen.queryByRole('term')).not.toBeInTheDocument()
     expect(screen.queryByRole('table')).not.toBeInTheDocument()
   })
@@ -248,15 +250,17 @@ describe('FundamentalsCard', () => {
     expect(screen.getByText('금액은 재무제표 통화(TWD) 기준이에요.')).toBeInTheDocument()
   })
 
-  it('shows a placeholder while loading and the error box on a failure', () => {
+  it('shows a placeholder while loading and one plain line on a failure', () => {
     state.query = {}
     const { container } = renderCard()
     expect(screen.getByRole('status')).toHaveTextContent('불러오는 중')
     expect(container.querySelector('[aria-busy="true"]')).not.toBeNull()
     cleanup()
     state.query = { error: new ApiError(502, 'yfinance request failed') }
-    renderCard()
-    expect(screen.getByRole('alert')).toHaveTextContent('yfinance request failed')
+    const failed = renderCard()
+    expect(screen.getByRole('alert')).toHaveTextContent('지금은 재무 숫자를 받지 못했어요.')
+    expect(failed.container.textContent).not.toMatch(/yfinance/)
+    expect(failed.container.querySelector('[class*="danger"]')).toBeNull()
     expect(screen.getByRole('heading', { name: '기업 재무' })).toBeInTheDocument()
   })
 

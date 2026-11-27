@@ -1,4 +1,4 @@
-"""Check that every lesson reference URL answers HTTP 200 (network; not part of pytest).
+"""Check that every lesson and glossary reference URL answers HTTP 200 (network; not pytest).
 
 Run from `backend/`:
 
@@ -28,6 +28,7 @@ except ImportError:  # pragma: no cover - fallback outside the uv environment
     httpx = None  # type: ignore[assignment]
 
 from app.learn.catalog import LESSONS
+from app.learn.glossary import GLOSSARY
 
 TIMEOUT = 10.0
 USER_AGENT = (
@@ -122,9 +123,11 @@ def main(argv: list[str] | None = None) -> int:
 
     failures = 0
     seen: dict[str, Result] = {}
-    for lesson in LESSONS.values():
-        print(f"[{lesson.id}]")
-        for i, ref in enumerate(lesson.references, start=1):
+    groups = [(f"[{x.id}]", x.references) for x in LESSONS.values()]
+    groups += [(f"[glossary:{t.id}]", t.references) for t in GLOSSARY.values()]
+    for label, references in groups:
+        print(label)
+        for i, ref in enumerate(references, start=1):
             result = seen.get(ref.url)
             if result is None:
                 result = probe(ref.url)
@@ -132,7 +135,7 @@ def main(argv: list[str] | None = None) -> int:
             print(_format(result, ref.url, f"[{i}]"))
             if not result.ok:
                 failures += 1
-    total = sum(len(x.references) for x in LESSONS.values())
+    total = sum(len(refs) for _, refs in groups)
     print(f"\n{total - failures}/{total} references answered 200 ({len(seen)} unique URLs)")
     return 1 if failures else 0
 

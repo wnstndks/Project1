@@ -81,6 +81,9 @@ export function pctRange(p10: number, p90: number, base: number): string {
   return `${pct(p10)}~${pct(p90)}`
 }
 
+/** The chance of a higher close, shown only where the direction verdict is an edge. */
+export const UP_PROB_KO = '상승 확률'
+
 type WeekRatios = {
   horizons: { horizon: string; low_ratio: number; high_ratio: number; p_up: number; direction_reason: string }[]
 }
@@ -96,7 +99,7 @@ export function weekRangeHint(forecast: WeekRatios | undefined): string | undefi
   if (!week) return undefined
   const pct = (ratio: number) => formatPct((ratio - 1) * 100, true, 1)
   const parts = [`1주 변동 범위 ${rangePhrase(pct(week.low_ratio), pct(week.high_ratio))}`]
-  if (week.direction_reason === 'edge') parts.push(`오를 확률 ${Math.round(week.p_up * 100)}%`)
+  if (week.direction_reason === 'edge') parts.push(`${UP_PROB_KO} ${Math.round(week.p_up * 100)}%`)
   parts.push('참고용')
   return parts.join(' · ')
 }
@@ -159,6 +162,34 @@ export function worstHorizonVerdict(horizons: Verdict[]): Verdict | undefined {
   return { direction_reason: worst('direction_reason'), range_reason: worst('range_reason') }
 }
 
+/**
+ * Whether the forecast numbers may lead on the asset page: only when, across all three horizons,
+ * the direction or the range passed the live verdict (`edge`). Otherwise the median, the band and
+ * the chart's fan stay folded under "이 예측, 믿을 만한가요?" behind one plain line (NO_EDGE_LINE_KO),
+ * so a beginner does not read an unproven number as a prediction. Reads the server's reasons only.
+ */
+export function forecastLeads(horizons: Verdict[] | undefined): boolean {
+  const worst = worstHorizonVerdict(horizons ?? [])
+  return worst !== undefined && (worst.direction_reason === 'edge' || worst.range_reason === 'edge')
+}
+
+/** The glossary word in front of the plain line (`<Term id="no-edge">`). */
+export const NO_EDGE_TERM_KO = '우위 없음'
+
+/**
+ * The one line the asset page shows where `forecastLeads` is false. The baseline is a simple
+ * statistic (the share of up days), never "the market".
+ */
+export const NO_EDGE_LINE_KO =
+  '이 앱의 예측은 가격이 위로 갈지 아래로 갈지를 단순한 통계 기준보다 잘 맞힌다는 것을 아직 보여 주지 못했어요. 그래서 숫자와 범위는 아래에 접어 두었어요.'
+
+/** Under the chart when the fan is folded away. */
+export const BAND_FOLDED_KO = "예측 범위는 아래 '이 예측, 믿을 만한가요?' 안에 접어 두었어요."
+
+/** The switch inside the disclosure that draws the folded fan on the price chart. */
+export const SHOW_BAND_KO = '가격 차트에 예측 범위 그려 보기'
+export const HIDE_BAND_KO = '가격 차트에서 예측 범위 지우기'
+
 /** `/api/forecasts/status`'s `live`: asset class → horizon → { direction, range } reasons. */
 export type LiveVerdicts = Record<string, Record<string, { direction: string; range: string }>>
 
@@ -198,8 +229,8 @@ export function modelStatusSentence(live: LiveVerdicts | null | undefined): stri
 
   const direction =
     dirEdge.length === 0
-      ? '오를지 내릴지는 단순 기준선(과거에 오른 날 비율)보다 잘 맞히지 못합니다.'
-      : `오를지 내릴지는 ${where(dirEdge)}에서 기준선(과거에 오른 날 비율)보다 잘 맞혔고, 그 밖에는 우위 없음입니다.`
+      ? '가격의 방향(위·아래)은 단순 기준선(과거에 오른 날 비율)보다 잘 맞히지 못합니다.'
+      : `가격의 방향(위·아래)은 ${where(dirEdge)}에서 기준선(과거에 오른 날 비율)보다 잘 맞혔고, 그 밖에는 우위 없음입니다.`
   const range =
     rangeEdge.length > 0
       ? `가격 범위의 폭은 ${where(rangeEdge)}에서 조금 더 정확했습니다.`

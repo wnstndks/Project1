@@ -1,8 +1,13 @@
 import { ApiError } from '../api/errors'
 
 /**
- * Login, logout and the read-only demo (DECISIONS.md D-035): every sentence the user sees about
- * them lives here. The server decides who may do what; these only explain its answers.
+ * Login, logout, the read-only demo (DECISIONS.md D-035) and the guest room (D-038): every
+ * sentence the user sees about them lives here. The server decides who may do what; these only
+ * explain its answers.
+ *
+ * A guest room is an instance the owner lends to a friend for the friend's own holdings. The
+ * guest is usually on a phone and has no access to the owner's PC, so the guest sentences say
+ * where things happen ("이 방을 연 사람의 PC") instead of "내 PC", and never give setup steps.
  */
 export const AUTH_TEXT = {
   loginTitle: '로그인',
@@ -27,6 +32,17 @@ export const AUTH_TEXT = {
   // Under the server's own sentence when a visitor opens a ticker outside the demo ledger.
   demoSymbolHome: '홈에서 데모 종목 보기 →',
   tooManyRequests: '요청이 많아요. 잠시 뒤 다시 시도해 주세요',
+  // Guest room: said on the login page before anything is typed, and again under 전체 › 설정.
+  guestRoomNotice: '체험용 방이에요. 여기에 넣은 종목은 이 방을 연 사람의 PC에 저장돼요.',
+  // Import page, in place of the owner's "내 PC의 AI가 읽습니다" line: the photo leaves the phone.
+  guestReaderLine: '사진은 이 방을 연 사람의 PC에서 읽고, 저장하지 않아요.',
+  // Import page, when the reader is not running: the guest cannot fix it, so no setup steps.
+  // No "아래"/"오른쪽": the manual card sits under the photo card on a phone and beside it on a wide screen.
+  guestReaderUnavailable: "지금은 사진 읽기를 쓸 수 없어요. '직접 입력'에서 종목과 수량을 넣어 주세요.",
+  // Where the "예측 모델 학습하기" button would be while no model is trained. A room refuses
+  // training (403 `guest_room_not_allowed`: it runs for minutes on the room owner's PC), so the
+  // button is not drawn and this says who can start it. "체험방" is the server's own word.
+  guestNoTraining: '체험방에서는 예측 모델 학습을 시작할 수 없어요. 이 방을 연 사람이 학습해 두면 여기에 보여요.',
 } as const
 
 export const LOGIN_PATH = '/login'

@@ -16,12 +16,10 @@ import {
   toggleBenchmark,
 } from '../lib/benchmarks'
 import { displaySymbol } from '../lib/format'
-import { isLoaded, needsSecUserAgent, pct, sourceLabel } from '../lib/gurus'
+import { isLoaded, needsSecUserAgent, pct, SEC_SETUP_KO, sourceLabel } from '../lib/gurus'
 import { MIN_HISTORY_DAYS, historySpanDays } from '../lib/history'
 import { RANGE_OPTIONS, rangeStart, type RangeKey } from '../lib/ranges'
 import { useDemoMode } from '../lib/session'
-
-const SEC_HINT = "backend/.env에 AM_SEC_USER_AGENT를 '앱이름 이메일' 형식으로 넣으면 비교할 수 있습니다."
 
 /**
  * Compare page: my value against benchmarks fed with my own cash flows, which of my tickers each
@@ -32,13 +30,12 @@ export function Compare() {
   return (
     <div className="space-y-6">
       <header>
-        <Link to="/" className="text-xs text-muted hover:underline">← 홈</Link>
-        <h1 className="mt-2 text-2xl font-bold">유명 투자자와 비교</h1>
+        <h1 className="text-2xl font-bold">유명 투자자와 비교</h1>
         <p className="mt-2 max-w-3xl text-sm leading-relaxed text-ink-2">
           캐시 우드는 ARK 액티브 ETF의 보유 종목이지 개인 계좌가 아닙니다. 버핏 등 다른 투자자는 SEC 13F 보고서로,
           분기 말 뒤 최대 45일 지연되고 미국 상장 롱 포지션만 담겨 현금·공매도·옵션은 빠져 있습니다. 트럼프 등
           대통령·개인의 계좌는 공시되는 포트폴리오가 없어(연 1회 재산 공개는 금액 구간만) 비교 대상에 없습니다. 의원
-          거래는 하원 공시만 보여 줍니다. 공개 자료를 그대로 옮긴 참고 정보이며 투자 조언이 아닙니다.
+          거래는 하원 공시만 보여 줍니다. 공개 자료를 그대로 옮긴 참고 정보예요.
         </p>
       </header>
       <BenchmarkSection />
@@ -136,7 +133,7 @@ function BenchmarkSection() {
           )}
           <p className="mt-3 text-xs text-muted">
             내 매수·매도 날짜와 금액을 그대로 그 종목에 넣었다고 가정한 비교입니다. 수수료·세금은 뺐고, 과거 성과는
-            미래를 보장하지 않습니다. 투자 조언이 아닙니다.
+            미래를 보장하지 않습니다.
           </p>
         </>
       )}
@@ -201,17 +198,15 @@ function OverlapSection() {
 
 /**
  * The 13F investors the server cannot fetch without a SEC User-Agent, folded into one card instead
- * of one empty card each. The reason is the server's own wording; the names are `name_ko`.
+ * of one empty card each. The server's reason names a setting, so the card says it in plain words
+ * (`SEC_SETUP_KO`, ISSUE-077); the names are `name_ko`.
  */
 function SecMissingCard({ items }: { items: GuruCompare[] }) {
-  const reason = items.find((g) => g.guru.error)?.guru.error ?? 'AM_SEC_USER_AGENT 미설정'
   return (
     <section className="mt-4 rounded-xl border border-line p-4" aria-label={`13F 투자자 ${items.length}명 (동기화 안 됨)`}>
       <h3 className="text-[15px] font-bold text-ink">13F 투자자 {items.length}명</h3>
       <p className="mt-1 text-xs text-ink-2">{items.map((g) => g.guru.name_ko).join(', ')}</p>
-      <p className="mt-2 text-sm text-ink-2">
-        {reason} — {SEC_HINT}
-      </p>
+      <p className="mt-2 text-sm text-ink-2">{SEC_SETUP_KO}</p>
     </section>
   )
 }
@@ -224,7 +219,7 @@ function GuruCard({ item }: { item: GuruCompare }) {
       <GuruHeader guru={guru} />
       <div className="mt-3">
         {guru.error && !loaded ? (
-          <p className="text-sm text-danger">{guru.error}</p>
+          <p className="text-sm text-warn">{guru.error}</p>
         ) : !loaded ? (
           <p className="text-sm text-muted">아직 자료가 없습니다.</p>
         ) : (
@@ -254,7 +249,7 @@ function GuruHeader({ guru }: { guru: Guru }) {
       </div>
       <p className="mt-1 text-xs text-ink-2">{guru.note}</p>
       {guru.sync_note && <p className="mt-1 text-xs text-muted">{guru.sync_note}</p>}
-      {guru.error && loaded && <p className="mt-1 text-xs text-danger">최근 갱신 실패: {guru.error}</p>}
+      {guru.error && loaded && <p className="mt-1 text-xs text-warn">최근 갱신 실패: {guru.error}</p>}
     </header>
   )
 }
@@ -342,7 +337,7 @@ function HoldingsSection() {
                   </table>
                   <p className="mt-2 text-xs text-muted">
                     전체 {holdings.data.total}종목 중 상위 {holdings.data.holdings.length}개. 티커가 없는 행은 비상장·현금
-                    등으로 이름만 표시합니다. 투자 조언이 아닙니다.
+                    등으로 이름만 표시합니다.
                   </p>
                 </>
               )}

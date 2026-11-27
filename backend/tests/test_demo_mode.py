@@ -42,6 +42,7 @@ from app.deps import (
     get_finnhub,
     get_gdelt,
     get_guru_provider,
+    get_projection_service,
     get_provider,
     get_quote_cache,
     get_scorer,
@@ -60,6 +61,7 @@ from app.security.demo import (
 )
 from app.security.passwords import hash_password
 from app.services.market_data import QuoteCache
+from tests.test_projection import projection_as_of_today
 
 PASSWORD = "test-only passphrase 0001"
 SECRET = "test-only-session-secret-" + "0" * 32
@@ -114,6 +116,7 @@ REVIEWED_WRITES = {
     ("PUT", "/api/rules/settings"): BLOCKED,
     ("POST", "/api/rules/kill-switch/reset"): BLOCKED,
     ("PUT", "/api/coach/policy"): BLOCKED,
+    ("PUT", "/api/coach/preset"): BLOCKED,
     ("PUT", "/api/learn/progress/{lesson_id}"): BLOCKED,
 }
 
@@ -136,12 +139,22 @@ REVIEWED_SYMBOL_READS = {
     # the `fundamentals` table. Its sibling /api/fundamentals/held takes no parameter and
     # only covers the ledger's stocks (test_fundamentals_stay_inside_the_demo_ledger).
     "/api/fundamentals/{symbol}",
+    # Plan L part B: the stock / ETF / coin badge per symbol. Coins and catalog ETFs are
+    # static; a stock's sector goes through the same fundamentals cache as above.
+    "/api/fundamentals/kinds",
+    # D-039: the before-buy check prices one symbol (a quote, 60 s cache) and the what-if
+    # only accepts symbols already in the ledger; neither stores anything.
+    "/api/coach/pretrade",
+    "/api/coach/what-if",
 }
 # Every other path or query parameter of a read route, each checked not to carry a ticker.
 # A new name fails test_every_read_parameter_is_reviewed until it is added here or to
 # SYMBOL_PARAMS.
 REVIEWED_OTHER_PARAMS = {
     "action_id",
+    # D-039: a won amount (a bounded number) and a comma-separated list of percentages.
+    "amount_krw",
+    "weights_pct",
     "asset_type",
     "confirm",
     "days",
@@ -151,6 +164,9 @@ REVIEWED_OTHER_PARAMS = {
     "lesson_id",
     "month",
     "start",
+    # Plan L-2: a glossary word id (kebab-case, 404 when unknown); its example reads only
+    # the demo ledger, never a ticker from the request.
+    "term_id",
     "top",
     "tx_id",
 }
@@ -295,7 +311,7 @@ def test_every_write_route_is_allow_listed_or_answers_403(demo, db, provider):
         assert res.status_code == 403, (method, path)
         assert res.json() == READ_ONLY, (method, path)
         blocked += 1
-    assert blocked == len(REVIEWED_WRITES) - len(DEMO_WRITE_ALLOWLIST) == 20
+    assert blocked == len(REVIEWED_WRITES) - len(DEMO_WRITE_ALLOWLIST) == 21
     # Nothing ran: no row written, no state changed, the provider never asked.
     assert {m: count(db, m) for m in before} == before
     assert count(db, KillSwitchEvent) == 0 and count(db, LessonProgress) == 0
@@ -369,6 +385,8 @@ def test_any_other_method_or_path_under_api_is_closed(demo):
 
 
 def test_the_compute_only_route_works_and_stores_nothing(demo, db):
+    # The fake prices end on the fixtures' TODAY, so the projection's clock is pinned there.
+    demo.app.dependency_overrides[get_projection_service] = projection_as_of_today
     res = demo.post("/api/projection/simulate", json={"years": 2, "simulations": 500})
     assert res.status_code == 200
     assert len(res.json()["years"]) == 3
@@ -383,6 +401,7 @@ def test_reads_work_and_the_session_says_demo(demo):
         "auth_required": False,
         "authenticated": False,
         "demo_mode": True,
+        "guest_room": False,
     }
     assert demo.get("/api/health").json() == {"status": "ok"}
     assert len(demo.get("/api/transactions").json()) == 2
@@ -465,7 +484,7 @@ def test_ticker_routes_refuse_symbols_outside_the_demo(demo, db, provider):
             assert res.status_code == 403, (path, name)
             assert res.json() == NOT_ALLOWED, (path, name)
             checked += 1
-    assert checked == len(REVIEWED_SYMBOL_READS) == 14
+    assert checked == len(REVIEWED_SYMBOL_READS) == 17
     # Refused before any dependency reached the provider or the cache.
     assert provider.history_calls == [] and quoted == []
     assert provider.fundamentals_calls == []
@@ -548,10 +567,13 @@ def cheap_hash() -> str:
 def test_demo_with_a_login_applies_both_locks(db, provider, ledger):
     config = settings(demo_mode=True, auth_password_hash=cheap_hash(), session_secret=SECRET)
     with make_client(db, provider, config) as c:
+        # The fake prices end on the fixtures' TODAY, so the projection's clock is pinned there.
+        c.app.dependency_overrides[get_projection_service] = projection_as_of_today
         assert c.get("/api/auth/session").json() == {
             "auth_required": True,
             "authenticated": False,
             "demo_mode": True,
+            "guest_room": False,
         }
         assert c.get("/api/transactions").status_code == 401
         assert c.post("/api/transactions", json=TRADE).json() == READ_ONLY  # outer layer first

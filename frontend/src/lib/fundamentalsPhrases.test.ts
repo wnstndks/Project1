@@ -113,8 +113,9 @@ describe('fundamentals wording', () => {
   it('lets the disclaimer through and catches a verdict', () => {
     // The server's disclaimer says the figures cannot decide a trade; that is not a verdict.
     expect(DISCLAIMER_KO).not.toMatch(FUNDAMENTALS_BANNED_RE)
-    expect(DISCLAIMER_KO).toContain('투자 조언이 아닙니다')
-    expect(DISCLAIMER_KO).toContain('이 숫자만으로 매수·매도를 판단할 수 없습니다')
+    // "투자 조언이 아닙니다" is the frame footer's, once per screen.
+    expect(DISCLAIMER_KO).not.toContain('투자 조언')
+    expect(DISCLAIMER_KO).toContain('이 숫자만으로 매수·매도를 판단할 수 없어요')
     for (const verdict of [
       '저평가 구간',
       '고평가',

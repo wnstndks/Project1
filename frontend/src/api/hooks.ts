@@ -11,6 +11,7 @@ import {
   learnApi,
   type ActionStatus,
   type CoachPolicyInput,
+  type CoachPresetName,
   type Currency,
   type ImportCommit,
   type LessonProgressInput,
@@ -18,8 +19,10 @@ import {
   type ProjectionInput,
   type RuleSettingsInput,
   type TransactionInput,
+  type WhatIfInput,
 } from './client'
 import { pollDelay, sessionKey } from './queryClient'
+import { UNKNOWN_STANDARD, type StandardState } from '../lib/standard'
 
 // --- Login and the read-only demo (D-035). Keys under ['auth']. ---
 
@@ -318,6 +321,37 @@ export function useUpdateCoachPolicy() {
   })
 }
 
+/** "내 기준": the three presets and which one is in use. */
+export const useCoachPresets = () =>
+  useQuery({ queryKey: ['coach', 'presets'] as const, queryFn: coachApi.presets, retry: false })
+
+/**
+ * Whether the user chose a standard, and the default's label, for the sentences that name it
+ * ("내 기준은 …" only once one was chosen; "기본 기준(보통)은 …" before). Unknown while loading.
+ */
+export function useStandardState(): StandardState {
+  const d = useCoachPresets().data
+  if (!d) return UNKNOWN_STANDARD
+  const label = d.presets.find((p) => p.name === d.default)?.label_ko ?? UNKNOWN_STANDARD.defaultLabel
+  return { saved: d.saved, defaultLabel: label }
+}
+
+/**
+ * Choose a preset: it writes the policy and the rule settings together, so everything that
+ * reads either is refreshed (the rule check, the coach, the before-buy check, the study page).
+ */
+export function useApplyCoachPreset() {
+  const client = useQueryClient()
+  return useMutation({
+    mutationFn: (name: CoachPresetName) => coachApi.applyPreset(name),
+    onSuccess: () => {
+      void client.invalidateQueries({ queryKey: ['coach'] })
+      void client.invalidateQueries({ queryKey: ['rules'] })
+      void client.invalidateQueries({ queryKey: ['learn'] })
+    },
+  })
+}
+
 // The checks load years of bars on a first visit; five minutes of staleness is fine and a
 // failure is shown, not retried.
 const coachQuery = { staleTime: 5 * 60_000, retry: false } as const
@@ -341,6 +375,35 @@ export const useCoachReview = (month?: string, enabled = true) =>
     placeholderData: keepPreviousData,
     enabled,
   })
+
+/**
+ * "사기 전 확인" (D-039): asked only once both inputs are set, i.e. after the button is pressed.
+ * Under ['coach'], so a ledger, rule or policy change refreshes an open result; the last result
+ * stays on screen while the next one loads.
+ */
+export const usePretrade = (symbol: string | undefined, amountKrw: number | undefined) =>
+  useQuery({
+    queryKey: ['coach', 'pretrade', symbol, amountKrw] as const,
+    queryFn: () => coachApi.pretrade(symbol!, amountKrw!),
+    ...coachQuery,
+    placeholderData: keepPreviousData,
+    enabled: symbol !== undefined && amountKrw !== undefined,
+  })
+
+/** "비중을 바꿔 보면" (D-039): asked only with the weights of a pressed "다시 계산". */
+export const useWhatIf = (input: WhatIfInput | undefined) =>
+  useQuery({
+    queryKey: ['coach', 'what-if', input?.symbols.join(','), input?.weights.join(',')] as const,
+    queryFn: () => coachApi.whatIf(input!),
+    ...coachQuery,
+    placeholderData: keepPreviousData,
+    enabled: input !== undefined,
+  })
+
+/** "과거 폭락이 지금 내 돈에 오면" (plan M-B). Under ['coach'], so a ledger, rule or policy change
+ *  refreshes it; the first call may take a few seconds while long histories load. */
+export const useCoachStress = () =>
+  useQuery({ queryKey: ['coach', 'stress'] as const, queryFn: coachApi.stress, ...coachQuery })
 
 /** The user turns the kill switch off from the app (the server fixes the actor). The rule
  *  check carries the switch state and the coach shows it, so both refetch. */
@@ -373,6 +436,23 @@ export const useLearnWeek = (enabled = true) =>
 
 export const useLessons = () =>
   useQuery({ queryKey: ['learn', 'lessons'] as const, queryFn: learnApi.lessons, ...learnQuery })
+
+/**
+ * The word cards (plan L-2). Static content, so it is kept for the whole visit; a failure falls
+ * back to the few built-in cards (`lib/terms.ts`). The "내 돈으로 보면" line of one word is
+ * fetched when its card opens (`glossaryMineKey`, read by `GlossaryProvider`) and is under
+ * ['learn'], so a ledger change refreshes it.
+ */
+export const useGlossary = (enabled = true) =>
+  useQuery({
+    queryKey: ['learn', 'glossary'] as const,
+    queryFn: learnApi.glossary,
+    staleTime: Infinity,
+    retry: false,
+    enabled,
+  })
+
+export const glossaryMineKey = (id: string) => ['learn', 'glossary', id, 'mine'] as const
 
 export const useLesson = (id: string | undefined) =>
   useQuery({
@@ -412,6 +492,18 @@ export const useFundamentals = (symbol: string) =>
 /** Every held stock's figures in one request (home summary); refetched after a ledger change. */
 export const useHeldFundamentals = () =>
   useQuery({ queryKey: ['fundamentals', 'held'] as const, queryFn: fundamentalsApi.held, ...fundamentalsQuery })
+
+/**
+ * Stock / ETF / coin and one plain line per symbol (plan L, part B), keyed by the symbols in
+ * the order asked. Static words except a stock's sector, which the server caches for a day.
+ */
+export const useAssetKinds = (symbols: readonly string[]) =>
+  useQuery({
+    queryKey: ['fundamentals', 'kinds', symbols.join(',')] as const,
+    queryFn: async () => (await fundamentalsApi.kinds([...symbols])).items,
+    ...fundamentalsQuery,
+    enabled: symbols.length > 0,
+  })
 
 // --- Well-known investors and "same money" benchmarks (Compare page) ---
 const compareKeys = {

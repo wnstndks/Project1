@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="robots" content="noindex" />
+    <title>앱 미리보기 (개발용)</title>
+    <!-- Development only: the app in a phone-sized frame, for looking at the app form on a wide
+         desktop window (http://localhost:5173/phone-preview.html). It sits at the Vite root, not in
+         public/, and vite.config.ts has no multi-page input, so `npm run build` does not ship it.
+         Plain HTML and CSS, no script. The frame's inside is exactly 390px wide (the ring is a
+         box-shadow, not a border), so the app lays out as on a 390px phone. Only this outer page
+         follows the OS light/dark setting; the app inside keeps its own theme. -->
+    <style>
+      :root {
+        color-scheme: light dark;
+        --backdrop: #e5e8eb;
+        --caption: #4e5968;
+        --ring: rgb(25 31 40 / 0.16);
+        --shade: rgb(25 31 40 / 0.18);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --backdrop: #101014;
+          --caption: #c3c3c6;
+          --ring: rgb(255 255 255 / 0.18);
+          --shade: rgb(0 0 0 / 0.5);
+        }
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+      }
+      body {
+        box-sizing: border-box;
+        display: grid;
+        place-content: center;
+        justify-items: center;
+        gap: 12px;
+        padding: 16px;
+        background: var(--backdrop);
+        font-family: system-ui, -apple-system, 'Segoe UI', 'Malgun Gothic', sans-serif;
+      }
+      p {
+        margin: 0;
+        color: var(--caption);
+        font-size: 14px;
+        line-height: 20px;
+        text-align: center;
+      }
+      /* 96px leaves room for the caption (20px), the gap (12px) and the page padding (32px). */
+      .phone {
+        width: 390px;
+        height: min(844px, calc(100vh - 96px));
+        overflow: hidden;
+        border-radius: 32px;
+        background: #ffffff;
+        box-shadow:
+          0 0 0 1px var(--ring),
+          0 24px 60px var(--shade);
+      }
+      .phone iframe {
+        display: block;
+        width: 100%;
+        height: 100%;
+        border: 0;
+      }
+    </style>
+  </head>
+  <body>
+    <p>휴대폰에서 보이는 앱 화면입니다 · 개발 중 미리보기 전용</p>
+    <div class="phone">
+      <iframe src="/" title="앱 미리보기"></iframe>
+    </div>
+  </body>
+</html>

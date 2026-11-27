@@ -111,7 +111,9 @@ describe('Compare page', () => {
     const folded = screen.getByRole('region', { name: '13F 투자자 3명 (동기화 안 됨)' })
     expect(within(folded).getByRole('heading', { level: 3 })).toHaveTextContent('13F 투자자 3명')
     expect(within(folded).getByText('투자자 B (운용사 B), 투자자 C (운용사 C), 투자자 D')).toBeInTheDocument()
-    expect(within(folded).getByText(/AM_SEC_USER_AGENT 미설정 — backend\/\.env에 AM_SEC_USER_AGENT/)).toBeInTheDocument()
+    // In plain words: never the setting's name or the server's raw reason (ISSUE-077).
+    expect(within(folded).getByText(/유명 투자자 공시\(SEC 13F\)를 받으려면 이 PC에서 설정이 하나 필요해요/)).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/AM_|\.env|미설정/)
     expect(screen.queryByRole('heading', { level: 3, name: '투자자 B (운용사 B)' })).toBeNull()
     expect(screen.queryAllByText('아직 자료가 없습니다.')).toHaveLength(0)
     // The investor picker for the top-20 table also skips them.
@@ -151,7 +153,7 @@ describe('Compare page', () => {
     }
     state.holdings = { data: [] }
     renderPage()
-    expect(screen.queryByText(/AM_SEC_USER_AGENT/)).toBeNull()
+    expect(screen.queryByText(/설정이 하나 필요해요/)).toBeNull()
     expect(screen.getByText('보유한 주식이 없어 보여 줄 거래가 없습니다.')).toBeInTheDocument()
   })
 })

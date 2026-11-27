@@ -7,6 +7,9 @@
  * Korean market convention: gains are red, losses are blue. Text tones (--gain, --loss, --muted, --accent)
  * are the nearest darker (light) / lighter (dark) steps of the Toss hues that reach 4.5:1 on both --surface
  * and --page; the raw Toss hues stay in --gain-mark / --loss-mark for chart marks (3:1 non-text).
+ * --warn / --warn-soft (amber) mean "check this": a rule review, a policy violation, a suspicious cost. It is a
+ * third meaning beside gain/loss and the accent, so each of those keeps one job. --warn text reaches 4.5:1 on
+ * --warn-soft, --surface and --page in both themes; --muted does not on --warn-soft, so use the ink tones there.
  *
  * Theme selection (src/lib/theme.tsx writes `data-theme` on <html>; index.html presets it before paint):
  * light is the default, like Toss, whatever the OS prefers. Dark applies only for `data-theme="dark"`, or
@@ -35,6 +38,8 @@
   --gain-mark: #f04452;
   --loss-mark: #3182f6;
   --danger: #d22030;
+  --warn: #8c5a00;
+  --warn-soft: #fff4cc;
 }
 
 /* dark tokens: explicit choice */
@@ -60,6 +65,8 @@
   --gain-mark: #f04452;
   --loss-mark: #3182f6;
   --danger: #f66570;
+  --warn: #f2b544;
+  --warn-soft: #3a2e12;
 }
 
 /* dark tokens: following the OS, only when asked to */
@@ -86,6 +93,8 @@
     --gain-mark: #f04452;
     --loss-mark: #3182f6;
     --danger: #f66570;
+    --warn: #f2b544;
+    --warn-soft: #3a2e12;
   }
 }
 
@@ -105,6 +114,8 @@
   --color-gain: var(--gain);
   --color-loss: var(--loss);
   --color-danger: var(--danger);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
   --font-sans: 'Pretendard Variable', Pretendard, system-ui, -apple-system, 'Segoe UI', 'Malgun Gothic', sans-serif;
 }
 
@@ -119,4 +130,50 @@ body {
 
 .num {
   font-variant-numeric: tabular-nums;
+}
+
+/*
+ * Card padding lives in one variable: 20px on phones, 24px from `sm` (640px). `Card` and the card
+ * form of `Disclosure` (components/ui.tsx) pad themselves with it, and a wide table inside a card
+ * that has to reach the card's edges uses the helpers below instead of a hard-coded `-mx-6` and
+ * `px-6`. A change to the padding then cannot leave a table sticking out of its card (ISSUE-063:
+ * the card went to 20px on phones while five tables still pulled 24px).
+ *   .card-pad    the card's own padding
+ *   .card-bleed  undo that padding sideways, so a scroll box spans the card edge to edge
+ *   .card-px / .card-pl / .card-pr / .card-pb  put the same amount back on the content inside
+ * These rules are unlayered on purpose: they win over a Tailwind `px-3` on the same element, so
+ * `px-3 py-2 card-pl` reads "3 on the inner side, the card's padding on the outer side".
+ */
+html {
+  --card-pad: 1.25rem;
+}
+
+@media (min-width: 40rem) {
+  html {
+    --card-pad: 1.5rem;
+  }
+}
+
+.card-pad {
+  padding: var(--card-pad);
+}
+
+.card-bleed {
+  margin-inline: calc(var(--card-pad) * -1);
+}
+
+.card-px {
+  padding-inline: var(--card-pad);
+}
+
+.card-pl {
+  padding-left: var(--card-pad);
+}
+
+.card-pr {
+  padding-right: var(--card-pad);
+}
+
+.card-pb {
+  padding-bottom: var(--card-pad);
 }

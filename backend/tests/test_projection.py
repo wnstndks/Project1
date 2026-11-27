@@ -1,7 +1,23 @@
 import numpy as np
 import pytest
+from fastapi import Depends
 
-from app.services.projection import ProjectionParams, simulate
+from app.deps import get_market_service, get_portfolio_service, get_projection_service
+from app.services.market_data import MarketDataService
+from app.services.portfolio import PortfolioService
+from app.services.projection import ProjectionParams, ProjectionService, simulate
+from tests.conftest import TODAY
+
+
+def projection_as_of_today(
+    market: MarketDataService = Depends(get_market_service),
+    portfolio: PortfolioService = Depends(get_portfolio_service),
+) -> ProjectionService:
+    """`get_projection_service` with its clock on the fixtures' TODAY. The fake prices end
+    there and the volatility estimate reads the five years before "today": on the real clock
+    that window slides past them in 2031 (found with tests/shifted_clock.py at +2000 days).
+    Also used by tests/test_demo_mode.py."""
+    return ProjectionService(market, portfolio, today=lambda: TODAY)
 
 
 def run(**kwargs):
@@ -69,8 +85,7 @@ def test_projection_falls_back_to_proxy_for_short_history(client, provider):
     import math
     from datetime import timedelta
 
-    from tests.conftest import TODAY
-
+    client.app.dependency_overrides[get_projection_service] = projection_as_of_today
     # NEWCO only has two months of bars: too few monthly returns for a volatility estimate.
     original = provider.get_history
 
@@ -105,6 +120,7 @@ def test_projection_rejects_negative_seed(client):
 
 
 def test_projection_api(client, provider):
+    client.app.dependency_overrides[get_projection_service] = projection_as_of_today
     client.post(
         "/api/transactions",
         json={

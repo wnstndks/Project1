@@ -13,7 +13,7 @@ import {
 
 import type { Assumptions, Projection as ProjectionResult, ProjectionInput } from '../api/client'
 import { useAssumptions, useProjection } from '../api/hooks'
-import { Card, ErrorBox, Muted, SegmentedControl, StatTile } from '../components/ui'
+import { Card, CARD_BLEED, CARD_PX, ErrorBox, Muted, SegmentedControl, StatTile } from '../components/ui'
 import { useMoney } from '../lib/currency'
 import { bandLabel, tailPhrase } from '../lib/forecast'
 import { formatKrwShort } from '../lib/format'
@@ -78,7 +78,7 @@ function ProjectionView({ a }: { a: Assumptions }) {
         <h1 className="text-2xl font-semibold">장기 시뮬레이션</h1>
         <p className="mt-1 text-sm text-ink-2">
           현재 보유 자산 {formatKrwShort(a.start_value_krw)}에서 시작해 매달 적립했을 때의 자산을 5,000번
-          시뮬레이션합니다. 결과는 확률적 범위이며 투자 조언이 아닙니다.
+          시뮬레이션합니다. 결과는 확률적 범위이며 미래를 보장하지 않습니다.
         </p>
       </div>
 
@@ -243,25 +243,25 @@ function Results({ data, hasTarget, usdKrw }: { data: ProjectionResult; hasTarge
 
         <details className="mt-4 text-sm">
           <summary className="cursor-pointer text-xs text-muted">연도별 표 보기</summary>
-          <div className="-mx-5 mt-2 overflow-x-auto">
+          <div className={`${CARD_BLEED} mt-2 overflow-x-auto`}>
             <table className="num w-full min-w-[560px]">
               <thead>
                 <tr className="border-b border-line text-right text-xs text-muted">
-                  <th className="px-5 py-2 text-left font-medium">연도</th>
+                  <th className={`${CARD_PX} py-2 text-left font-medium`}>연도</th>
                   <th className="px-3 py-2 font-medium">총 납입</th>
                   <th className="px-3 py-2 font-medium">운 나쁜 경우</th>
                   <th className="px-3 py-2 font-medium">예상 중간값</th>
-                  <th className="px-5 py-2 font-medium">운 좋은 경우</th>
+                  <th className={`${CARD_PX} py-2 font-medium`}>운 좋은 경우</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
                   <tr key={r.year} className="border-b border-line text-right last:border-0">
-                    <td className="px-5 py-1.5 text-left text-ink-2">{r.year}년</td>
+                    <td className={`${CARD_PX} py-1.5 text-left text-ink-2`}>{r.year}년</td>
                     <td className="px-3 py-1.5">{format(r.contributed)}</td>
                     <td className="px-3 py-1.5">{format(r.band[0])}</td>
                     <td className="px-3 py-1.5 font-medium">{format(r.p50)}</td>
-                    <td className="px-5 py-1.5">{format(r.band[1])}</td>
+                    <td className={`${CARD_PX} py-1.5`}>{format(r.band[1])}</td>
                   </tr>
                 ))}
               </tbody>

@@ -1,7 +1,20 @@
+from datetime import timedelta
+
 import pytest
 
 from app.deps import get_extractor
 from app.services.screenshot_extractor import ExtractedHolding, ExtractedStatement, FakeExtractor
+
+from .clocks import pin_service_clocks
+from .conftest import TODAY
+
+
+@pytest.fixture(autouse=True)
+def _fixed_clock(client, tmp_path):
+    """The import's transaction and portfolio services on the provider's `today`, so the
+    future-date check and the fixed dates below never depend on the wall clock (ISSUE-062)."""
+    pin_service_clocks(client.app, TODAY, tmp_path)
+
 
 PNG = ("holdings.png", b"\x89PNG\r\n\x1a\nfake image body", "image/png")
 
@@ -197,6 +210,93 @@ def test_commit_creates_buys_with_actual_fx(client, extractor):
     assert aapl["cost_basis_krw"] == pytest.approx(10 * 150 * 1400)
 
 
+def test_commit_with_an_estimated_date_says_so_and_moves_stocks_to_a_session(client, extractor):
+    # "대략 언제 샀어요?" picked a Saturday (2026-10-03). The stock moves back to Friday's
+    # session, the coin keeps the day (coins trade every day), and both notes say "추정".
+    res = client.post(
+        "/api/imports/commit",
+        json={
+            "trade_date": "2026-10-03",
+            "date_estimated": True,
+            "rows": [
+                {"asset_type": "stock", "symbol": "AAPL", "quantity": "2", "price": "150"},
+                {"asset_type": "crypto", "symbol": "BTC", "quantity": "0.01", "price": "60000"},
+            ],
+        },
+    )
+    assert res.status_code == 200 and res.json() == {"created": 2}
+    txs = {t["symbol"]: t for t in client.get("/api/transactions").json()}
+    assert txs["AAPL"]["trade_date"] == "2026-10-02"
+    assert txs["BTC-USD"]["trade_date"] == "2026-10-03"
+    assert {t["note"] for t in txs.values()} == {"스크린샷 가져오기 · 매수일 추정"}
+
+    # Still "imported": the bulk delete of imports removes estimated ones too.
+    res = client.delete("/api/transactions", params={"confirm": "imports"})
+    assert res.status_code == 200 and res.json() == {"deleted": 2}
+    assert client.get("/api/transactions").json() == []
+
+
+def test_commit_with_an_exact_date_keeps_it_and_the_plain_note(client, extractor):
+    res = client.post(
+        "/api/imports/commit",
+        json={
+            "trade_date": "2026-10-03",
+            "rows": [{"asset_type": "stock", "symbol": "AAPL", "quantity": "2", "price": "150"}],
+        },
+    )
+    assert res.status_code == 200
+    (tx,) = client.get("/api/transactions").json()
+    assert tx["trade_date"] == "2026-10-03" and tx["note"] == "스크린샷 가져오기"
+
+
+def test_commit_keeps_the_won_amount_on_screen_for_a_past_date(client, extractor):
+    # A Toss-style row: only the won purchase amount was on screen, so the preview's dollar
+    # price came from today's rate. Recorded on a past date, the won cost must stay 1,500,000.
+    res = client.post(
+        "/api/imports/commit",
+        json={
+            "trade_date": "2026-06-01",
+            "date_estimated": True,
+            "rows": [
+                {
+                    "asset_type": "stock",
+                    "symbol": "AAPL",
+                    "quantity": "3",
+                    "price": "350",
+                    "cost_krw": "1500000",
+                }
+            ],
+        },
+    )
+    assert res.status_code == 200, res.text
+    (tx,) = client.get("/api/transactions").json()
+    rate = tx["fx_rate"]
+    assert rate is not None and rate > 0
+    assert tx["price"] == pytest.approx(1_500_000 / 3 / rate, rel=1e-6)
+    aapl = next(h for h in client.get("/api/portfolio/holdings").json() if h["symbol"] == "AAPL")
+    assert aapl["cost_basis_krw"] == pytest.approx(1_500_000, rel=1e-6)
+
+
+def test_a_renamed_etf_is_recorded_under_its_current_ticker(client, extractor):
+    res = client.post(
+        "/api/imports/commit",
+        json={
+            "trade_date": "2026-10-01",
+            "rows": [{"asset_type": "stock", "symbol": "SPLG", "quantity": "1", "price": "70"}],
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert [t["symbol"] for t in client.get("/api/transactions").json()] == ["SPYM"]
+
+
+def test_estimated_import_still_counts_as_imported_for_the_learn_coach():
+    from app.services.coach import _origin
+
+    assert _origin("스크린샷 가져오기") == "import"
+    assert _origin("스크린샷 가져오기 · 매수일 추정") == "import"
+    assert _origin("내 메모") == "manual"
+
+
 def test_commit_is_all_or_nothing(client, extractor):
     res = client.post(
         "/api/imports/commit",
@@ -207,6 +307,78 @@ def test_commit_is_all_or_nothing(client, extractor):
                 {"asset_type": "stock", "symbol": "ZZZZ", "quantity": "1", "price": "1"},
             ],
         },
+    )
+    assert res.status_code == 422
+    assert client.get("/api/transactions").json() == []
+
+
+def test_rows_can_carry_their_own_purchase_dates_in_one_commit(client, extractor):
+    # Stocks "6개월쯤" (a Saturday, estimated) and a coin with an exact date in one request:
+    # each row keeps its own date rule and note.
+    res = client.post(
+        "/api/imports/commit",
+        json={
+            "trade_date": "2026-10-16",
+            "rows": [
+                {
+                    "asset_type": "stock",
+                    "symbol": "AAA",
+                    "quantity": "2",
+                    "price": "100",
+                    "trade_date": "2026-10-03",
+                    "date_estimated": True,
+                },
+                {
+                    "asset_type": "crypto",
+                    "symbol": "BTC",
+                    "quantity": "0.01",
+                    "price": "60000",
+                    "trade_date": "2026-09-27",
+                    "date_estimated": False,
+                },
+                {"asset_type": "stock", "symbol": "BBB", "quantity": "1", "price": "50"},
+            ],
+        },
+    )
+    assert res.status_code == 200, res.text
+    assert res.json() == {"created": 3}
+    txs = {t["symbol"]: t for t in client.get("/api/transactions").json()}
+    assert txs["AAA"]["trade_date"] == "2026-10-02"  # Saturday -> Friday's session
+    assert txs["AAA"]["note"] == "스크린샷 가져오기 · 매수일 추정"
+    assert txs["BTC-USD"]["trade_date"] == "2026-09-27"
+    assert txs["BTC-USD"]["note"] == "스크린샷 가져오기"
+    assert txs["BBB"]["trade_date"] == "2026-10-16"  # no own date: the request's
+    assert txs["BBB"]["note"] == "스크린샷 가져오기"
+
+
+@pytest.mark.parametrize(
+    "bad_row",
+    [
+        # An unknown ticker in the second date group.
+        {"asset_type": "stock", "symbol": "ZZZZ", "quantity": "1", "price": "1"},
+        # A future date in the second date group: the day after the pinned `TODAY`.
+        {
+            "asset_type": "crypto",
+            "symbol": "BTC",
+            "quantity": "0.01",
+            "price": "60000",
+            "trade_date": (TODAY + timedelta(days=1)).isoformat(),
+        },
+    ],
+)
+def test_a_failing_second_date_group_writes_nothing(client, extractor, bad_row):
+    first_group = {
+        "asset_type": "stock",
+        "symbol": "AAA",
+        "quantity": "1",
+        "price": "100",
+        "trade_date": "2026-04-17",
+        "date_estimated": True,
+    }
+    second_group = {**bad_row, "trade_date": bad_row.get("trade_date", "2026-09-27")}
+    res = client.post(
+        "/api/imports/commit",
+        json={"trade_date": "2026-10-16", "rows": [first_group, second_group]},
     )
     assert res.status_code == 422
     assert client.get("/api/transactions").json() == []

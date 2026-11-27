@@ -1,0 +1,213 @@
+import { useState } from 'react'
+import { Link } from 'react-router-dom'
+
+import type { CoachPreset, CoachPresetName } from '../api/client'
+import { useApplyCoachPreset, useCoachPresets } from '../api/hooks'
+import { StressCard } from '../components/StressCard'
+import { Term } from '../components/Term'
+import { CARD_PAD, ErrorBox, Skeleton } from '../components/ui'
+import { AUTH_TEXT } from '../lib/auth'
+import { useDemoMode } from '../lib/session'
+import {
+  appliedLine,
+  nowStandardLine,
+  STANDARD_FIGURE_LABELS,
+  STANDARD_TEXT as T,
+  standardFigure,
+  type StandardFigureKey,
+} from '../lib/standard'
+
+const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+const FIGURES = Object.keys(STANDARD_FIGURE_LABELS) as StandardFigureKey[]
+
+/**
+ * "내 기준" (`/my-standard`, plan L-5): pick one of three ready-made sets of my own limits. Each
+ * card shows the server's one-line summary in won, its numbers under their names, and what to
+ * know before choosing it; the one in use is marked. Choosing is one radio and one button, so a
+ * stray tap changes nothing. The write is off in the read-only demo.
+ *
+ * Not a recommendation and not a forecast: the cards are the same shape and colour, none is
+ * marked better, and nothing here says what to buy.
+ */
+export function MyStandard() {
+  const presets = useCoachPresets()
+  const apply = useApplyCoachPreset()
+  const demo = useDemoMode()
+  const [picked, setPicked] = useState<CoachPresetName | null>(null)
+  const [applied, setApplied] = useState<string | null>(null)
+
+  if (presets.error) return <ErrorBox error={presets.error} />
+  if (!presets.data) return <StandardSkeleton />
+  const { current, saved, presets: items } = presets.data
+  const choice = picked ?? current ?? null
+  const chosen = items.find((p) => p.name === choice)
+  const currentLabel = items.find((p) => p.name === current)?.label_ko ?? null
+  // Before anything was saved the default is in use but was never chosen: it can still be saved.
+  const isSavedCurrent = (name: CoachPresetName) => saved && name === current
+
+  const submit = () => {
+    if (!chosen) return
+    apply.mutate(chosen.name, {
+      onSuccess: () => {
+        setApplied(appliedLine(chosen.label_ko))
+        setPicked(null)
+      },
+    })
+  }
+
+  return (
+    <div className="space-y-4">
+      <header>
+        <h1 className="text-[22px] font-bold text-ink">{T.title}</h1>
+        <p className="mt-1 text-[15px] leading-6 text-ink-2">{T.intro}</p>
+        <p className="mt-3 text-[17px] font-bold text-ink" data-testid="standard-now">
+          {nowStandardLine(saved, currentLabel)}
+        </p>
+        {!saved && <p className="mt-1 text-[14px] leading-6 text-ink-2">{T.notChosen}</p>}
+        {current === null && <p className="mt-1 text-[14px] leading-6 text-ink-2">{T.custom}</p>}
+      </header>
+
+      <fieldset>
+        <legend className="sr-only">{T.groupLabel}</legend>
+        <div className="space-y-3">
+          {items.map((p) => (
+            <PresetCard
+              key={p.name}
+              preset={p}
+              checked={choice === p.name}
+              current={current === p.name ? (saved ? T.current : T.currentDefault) : null}
+              onPick={() => {
+                setPicked(p.name)
+                setApplied(null)
+              }}
+            />
+          ))}
+        </div>
+      </fieldset>
+      <p className="text-[14px] leading-6 text-ink-2" data-testid="drawdown-explain">
+        {T.drawdownName}: {presets.data.drawdown_tolerance_explain_ko}
+      </p>
+
+      <div className="space-y-2">
+        <button
+          type="button"
+          onClick={submit}
+          disabled={demo || apply.isPending || !chosen || isSavedCurrent(chosen.name)}
+          title={demo ? AUTH_TEXT.demoReadOnly : undefined}
+          className={`flex h-12 w-full items-center justify-center rounded-xl bg-ink px-5 text-[16px] font-semibold text-surface hover:opacity-90 disabled:opacity-40 sm:w-auto ${FOCUS}`}
+        >
+          {apply.isPending ? T.applying : chosen && isSavedCurrent(chosen.name) ? T.alreadyCurrent : T.apply}
+        </button>
+        {demo && <p className="text-[13px] text-ink-2">{AUTH_TEXT.demoReadOnly}</p>}
+        {applied && (
+          <p role="status" className="text-[15px] font-semibold text-ink">
+            {applied}
+          </p>
+        )}
+        {apply.error && <ErrorBox error={apply.error} />}
+        <p className="text-[13px] leading-5 text-ink-2">{T.keeps}</p>
+      </div>
+
+      <p className="text-[14px] text-ink-2">
+        {T.byHand}:{' '}
+        <Link to="/rules" className={`font-semibold text-accent hover:underline ${FOCUS}`}>
+          {T.rulesLink}
+        </Link>
+        {' · '}
+        <Link to="/coach" className={`font-semibold text-accent hover:underline ${FOCUS}`}>
+          {T.coachLink}
+        </Link>
+      </p>
+      {/* What the past crashes would do to my money today, against "견딜 수 있는 하락" (plan M-B).
+          Below the whole choose-and-save form so it does not split it; the card names the line
+          again with its term card. Draws nothing while loading, on an error or with nothing held. */}
+      <StressCard />
+      <p className="text-[13px] text-muted">{T.footer}</p>
+    </div>
+  )
+}
+
+/** The words of a figure name that open a term card; a tap on them does not pick the card. */
+const FIGURE_TERMS: Partial<Record<StandardFigureKey, { id: string; word: string }>> = {
+  max_position_weight_pct: { id: 'max-single-weight', word: '한 종목 최대 비중' },
+  cut_loss_pct: { id: 'stop-loss-line', word: '손절선' },
+  drawdown_tolerance_pct: { id: 'drawdown-tolerance', word: '견딜 수 있는 하락' },
+}
+
+function FigureName({ k }: { k: StandardFigureKey }) {
+  const label = STANDARD_FIGURE_LABELS[k]
+  const term = FIGURE_TERMS[k]
+  if (!term || !label.startsWith(term.word)) return <>{label}</>
+  return (
+    // The card is a click target; the term's own button must not pick it.
+    <span onClick={(e) => e.stopPropagation()}>
+      <Term id={term.id}>{term.word}</Term>
+      {label.slice(term.word.length)}
+    </span>
+  )
+}
+
+function PresetCard({
+  preset: p,
+  checked,
+  current,
+  onPick,
+}: {
+  preset: CoachPreset
+  checked: boolean
+  /** The chip on the card in use: "지금 쓰는 기준", or with "기본값" while none was chosen. */
+  current: string | null
+  onPick: () => void
+}) {
+  // The radio and its name are the control; a click anywhere else on the card picks it too
+  // (a mouse convenience; the keyboard and screen readers use the radio).
+  return (
+    <div
+      onClick={onPick}
+      className={`cursor-pointer rounded-2xl bg-surface ${CARD_PAD} ring-inset ${checked ? 'ring-2 ring-ink' : 'ring-1 ring-line'}`}
+      data-preset={p.name}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="flex min-h-9 items-center gap-2.5">
+          <input type="radio" name="preset" value={p.name} checked={checked} onChange={onPick} className={`size-4 shrink-0 accent-ink ${FOCUS}`} />
+          <span className="text-[17px] font-bold text-ink">{p.label_ko}</span>
+        </label>
+        {current && <span className="rounded-md bg-fill px-2 py-0.5 text-[13px] font-semibold text-ink-2">{current}</span>}
+      </div>
+      <p className="mt-1 text-[14px] leading-6 text-ink-2">{p.blurb_ko}</p>
+      <p className="num mt-2 text-[15px] leading-6 text-ink">{p.summary_ko}</p>
+      <p className="num text-[14px] leading-6 text-ink-2">{p.crypto_summary_ko}</p>
+      <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1 text-[14px] sm:grid-cols-2">
+        {FIGURES.map((key) => (
+          <div key={key} className="flex justify-between gap-3 border-t border-line pt-1">
+            <dt className="text-ink-2">
+              <FigureName k={key} />
+            </dt>
+            <dd className="num font-semibold text-ink">{standardFigure(key, p[key])}</dd>
+          </div>
+        ))}
+      </dl>
+      {p.notes_ko.length > 0 && (
+        <ul className="mt-2 space-y-0.5 text-[13px] leading-5 text-ink-2">
+          {p.notes_ko.map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+function StandardSkeleton() {
+  return (
+    <div className="space-y-4" aria-busy="true">
+      <p role="status" className="sr-only">
+        불러오는 중
+      </p>
+      <Skeleton className="h-8 w-32" />
+      <Skeleton className="h-40" />
+      <Skeleton className="h-40" />
+      <Skeleton className="h-40" />
+    </div>
+  )
+}

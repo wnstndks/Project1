@@ -43,6 +43,7 @@ from app.strategy.rules import (
     BLOCK_LABELS,
     PROB_CAVEAT_KO,
     STATUS_LABELS,
+    STOP_BASIS_LABELS_KO,
     AssetClassRule,
     LimitState,
     PositionView,
@@ -51,6 +52,7 @@ from app.strategy.rules import (
     evaluate,
     prob_below,
     prob_below_label,
+    weight_room_ko,
 )
 
 log = logging.getLogger(__name__)
@@ -307,6 +309,8 @@ class RuleService:
             price=price,
             weight_pct=float(h.weight),
             add_steps_done=steps,
+            # So the trigger details name prices as the stop line is shown ("$359.98", "N원").
+            currency="KRW" if krw else "USD",
         )
         has_bars = bars is not None and not bars.empty
         check = evaluate(
@@ -340,6 +344,15 @@ class RuleService:
             "add_cap_krw": check.add_cap_krw,
             "risk_pct_equity": check.risk_pct_equity,
             "weight_room_pt": check.weight_room_pt,
+            # Over the cap is said as such ("최대 비중보다 N%포인트 많아요"), never "0.0 left".
+            "over_cap_pt": check.over_cap_pt,
+            "weight_room_ko": weight_room_ko(check.weight_room_pt, check.over_cap_pt),
+            # The one stop line (`levels.cut_price`) is reached and the position is in a loss:
+            # the amber "손절선 아래" chip and every count of it read only this.
+            "below_stop": check.below_stop,
+            # Which basis set `levels.cut_price`: "avg_cost" or "trailing" (strictly higher).
+            "stop_basis": check.stop_basis,
+            "stop_basis_ko": STOP_BASIS_LABELS_KO[check.stop_basis],
             "notes": list(check.notes),
             "as_of": check.as_of,
             "bars": int(len(bars)) if has_bars else 0,

@@ -39,6 +39,7 @@ from typing import Literal
 import numpy as np
 import pandas as pd
 
+from app.data.assets import is_reference_index
 from app.strategy.risk import (
     Book,
     Order,
@@ -83,7 +84,19 @@ class Instrument:
         return self.asset_class == "crypto"
 
 
+class NotTradableError(ValueError):
+    """A reference index (`^GSPC`) given as something to trade: no account can buy it, so
+    the stock costs, taxes and next-open fills of this backtest do not apply to it."""
+
+
 def instrument(symbol: str, asset_class: str, *, upbit: bool = False) -> Instrument:
+    if is_reference_index(symbol):
+        # Era checks on indices (plan M-A, layer 2) run outside this engine with their own
+        # stated switch cost (0.1% per change) and caveat; see `assets.INTERNAL_INDEXES`.
+        raise NotTradableError(
+            f"{symbol} is a reference index, not a tradable instrument; score it as a "
+            "reference series with an explicit switch cost instead"
+        )
     if asset_class == "stock":
         return Instrument(symbol, "stock", "us_stock")
     return Instrument(symbol, "crypto", "upbit_krw" if upbit else "crypto_usd")

@@ -49,6 +49,7 @@ async def session(request: Request, response: Response) -> SessionOut:
         auth_required=state.auth_enabled,
         authenticated=authenticated,
         demo_mode=state.settings.demo_mode,
+        guest_room=state.settings.guest_room,
     )
 
 

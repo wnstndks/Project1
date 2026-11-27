@@ -49,6 +49,29 @@ jobs:
           git diff --exit-code ../frontend/src/api/openapi.json || {
             echo "::error::Run 'npm run gen:api' in frontend/ and commit the result"; exit 1; }
 
+  # The same suite on three later days (backend/tests/shifted_clock.py: +1, +45 and +400 days,
+  # side by side). The fixtures have fixed dates, so a test that reads the real clock passes
+  # on the day it is written and fails weeks later (ISSUE-051, 054, 062). Here it fails on the
+  # commit that adds it. Same setup as the backend job above; only the last step differs.
+  backend-later-dates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      UV_NO_SYNC: "1"
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      # The dev group carries time-machine, which moves the clock of the test process.
+      - name: Install
+        run: uv sync --locked --no-group ml
+      - name: Test as if it were 1, 45 and 400 days later
+        run: uv run python -m tests.shifted_clock
+
   frontend:
     runs-on: ubuntu-latest
     defaults:

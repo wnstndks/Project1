@@ -19,17 +19,20 @@ from fastapi.routing import APIRoute, iter_route_contexts
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.pool import StaticPool
 from starlette.websockets import WebSocketDisconnect
 
 from app.config import Settings, get_settings
+from app.db.base import Base
 from app.db.models import Transaction
-from app.db.session import get_db
+from app.db.session import get_db, make_engine
 from app.deps import (
     get_artifacts_dir,
     get_congress_provider,
     get_cusip_resolver,
     get_extractor,
     get_finnhub,
+    get_forecast_training,
     get_gdelt,
     get_guru_provider,
     get_provider,
@@ -37,8 +40,10 @@ from app.deps import (
     get_scorer,
     get_sec_configured,
     get_session_factory,
+    get_training_jobs,
 )
 from app.main import create_app
+from app.security.guest import GUEST_ROOM_DENYLIST, denied_in_guest_room
 from app.security.passwords import MAX_PASSWORD_CHARS, hash_password
 from app.security.ratelimit import AttemptLimiter
 from app.security.sessions import COOKIE_NAME, SECURE_COOKIE_NAME, SessionSigner
@@ -163,6 +168,7 @@ def test_without_a_login_the_api_is_open_as_before(client):
         "auth_required": False,
         "authenticated": False,
         "demo_mode": False,
+        "guest_room": False,
     }
     assert client.get("/api/transactions").status_code == 200
     assert client.post("/api/transactions", json=TRADE).status_code == 201
@@ -260,6 +266,7 @@ def test_health_auth_routes_and_static_paths_stay_public(db, provider):
             "auth_required": True,
             "authenticated": False,
             "demo_mode": False,
+            "guest_room": False,
         }
         assert c.get("/assets/app.js").status_code == 200  # the login page must load
         assert c.post("/api/auth/logout").status_code == 204
@@ -556,6 +563,190 @@ def test_cors_preflight_is_answered_without_a_session(auth_client):
     res = auth_client.get("/api/transactions", headers={"origin": "http://localhost:5173"})
     assert res.status_code == 401
     assert res.headers["access-control-allow-origin"] == "http://localhost:5173"
+
+
+# --- a room lent to a guest (D-038): writable, always behind the login --------------------
+
+
+def room_settings(**kwargs) -> Settings:
+    """A room the way deploy/docker-compose.rooms.yml runs one."""
+    return settings(
+        **(
+            {
+                "env": "production",
+                "guest_room": True,
+                "auth_password_hash": production_hash(),
+                "session_secret": SECRET,
+                "cors_origins": [],
+            }
+            | kwargs
+        )
+    )
+
+
+def test_guest_room_is_closed_until_login_and_then_writable(db, provider):
+    with make_client(db, provider, room_settings(), https=True) as c:
+        # No demo lock and no ticker guard in the stack: the login is the only gate.
+        layers = [m.cls.__name__ for m in c.app.user_middleware]
+        assert "AuthMiddleware" in layers and "DemoReadOnlyMiddleware" not in layers
+        assert c.get("/api/auth/session").json() == {
+            "auth_required": True,
+            "authenticated": False,
+            "demo_mode": False,
+            "guest_room": True,
+        }
+        for method, path in (
+            ("GET", "/api/transactions"),
+            ("POST", "/api/transactions"),
+            ("POST", "/api/imports/manual"),
+            ("POST", "/api/imports/commit"),
+            ("GET", "/api/imports/status"),
+        ):
+            res = c.request(method, path, json=TRADE)
+            assert res.status_code == 401 and res.json() == AUTH_REQUIRED, (method, path)
+        assert trade_count(db) == 0
+
+        assert login(c, "not-the-room-password").status_code == 401
+        res = login(c)
+        assert res.status_code == 204
+        assert res.headers["set-cookie"].startswith(f"{SECURE_COOKIE_NAME}=v1.")
+        session = c.get("/api/auth/session").json()
+        assert session["authenticated"] is True and session["guest_room"] is True
+
+        # The guest enters their own holdings: writes work, any ticker is allowed.
+        assert c.post("/api/transactions", json=TRADE).status_code == 201
+        assert trade_count(db) == 1
+        assert c.get("/api/market/BBB/quote").status_code == 200
+        # Writes still have to come from the room's own pages.
+        evil = c.post("/api/transactions", json=TRADE, headers={"origin": "https://evil.example"})
+        assert evil.status_code == 403 and evil.json()["code"] == "csrf_origin_mismatch"
+        assert trade_count(db) == 1
+
+        assert c.post("/api/auth/logout").status_code == 204
+        assert c.get("/api/transactions").status_code == 401
+
+
+def test_each_guest_room_has_its_own_ledger_and_sessions(provider):
+    """Two rooms are two processes with two databases and two secrets: a session of one is
+    worth nothing in the other, and neither sees the other's entries."""
+    engines = [make_engine("sqlite://", poolclass=StaticPool) for _ in range(2)]
+    try:
+        ledgers = []
+        for engine in engines:
+            Base.metadata.create_all(engine)
+            ledgers.append(sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)())
+        first_db, second_db = ledgers
+        other_secret = "another-room-session-secret-" + "1" * 32
+        with (
+            make_client(first_db, provider, room_settings(), https=True) as first,
+            make_client(
+                second_db, provider, room_settings(session_secret=other_secret), https=True
+            ) as second,
+        ):
+            assert login(first).status_code == 204
+            assert first.post("/api/transactions", json=TRADE).status_code == 201
+            token = first.cookies[SECURE_COOKIE_NAME]
+            second.cookies.set(SECURE_COOKIE_NAME, token)
+            assert second.get("/api/transactions").status_code == 401
+            second.cookies.clear()
+            assert login(second).status_code == 204
+            assert second.get("/api/transactions").json() == []
+        assert trade_count(first_db) == 1 and trade_count(second_db) == 0
+    finally:
+        for ledger in ledgers:
+            ledger.close()
+        for engine in engines:
+            engine.dispose()
+
+
+GUEST_REFUSED = {"detail": "체험방에서는 쓸 수 없는 기능이에요", "code": "guest_room_not_allowed"}
+
+
+class NeverStarted:
+    """Stands in for the training job registries: starting a job fails the test."""
+
+    job = None
+
+    def start(self, *args, **kwargs):
+        raise AssertionError("a guest room must not start training")
+
+    def get(self, *args, **kwargs):
+        return None
+
+
+def test_guest_room_refuses_the_owner_only_jobs_and_nothing_else(db, provider):
+    client = make_client(db, provider, room_settings(), https=True)
+    client.app.dependency_overrides[get_forecast_training] = NeverStarted
+    client.app.dependency_overrides[get_training_jobs] = NeverStarted
+    with client as c:
+        layers = [m.cls.__name__ for m in c.app.user_middleware]
+        assert layers.index("GuestRoomMiddleware") < layers.index("AuthMiddleware")
+        training = (
+            "/api/forecasts/train",
+            "/api/predictions/AAA/train",
+            "/api/predictions/BTC-USD/train",
+            "/api/forecasts/%74rain",  # reaches the router as /api/forecasts/train
+        )
+        for path in training:  # the same answer with and without a session
+            res = c.post(path)
+            assert res.status_code == 403 and res.json() == GUEST_REFUSED, path
+        assert login(c).status_code == 204
+        for path in training:
+            res = c.post(path, json={})
+            assert res.status_code == 403 and res.json() == GUEST_REFUSED, path
+            assert res.headers["cache-control"] == "no-store"
+
+        # Reading about those jobs is not refused by this rule, and neither is anything a
+        # guest came for: the ledger, both import paths, learning progress, the sync buttons.
+        for path in ("/api/forecasts/status", "/api/predictions/AAA/train"):
+            assert c.get(path).json().get("code") != "guest_room_not_allowed", path
+        assert c.post("/api/transactions", json=TRADE).status_code == 201
+        rows = [{"asset_type": "stock", "symbol": "BBB", "quantity": "3", "avg_price": "20"}]
+        preview = c.post("/api/imports/manual", json={"rows": rows})
+        assert preview.status_code == 200 and preview.json()["rows"][0]["status"] == "ok"
+        commit = {
+            "trade_date": "2026-10-02",
+            "rows": [{"asset_type": "stock", "symbol": "BBB", "quantity": "3", "price": "20"}],
+        }
+        assert c.post("/api/imports/commit", json=commit).json() == {"created": 1}
+        assert trade_count(db) == 2
+        lesson = c.get("/api/learn/lessons").json()["lessons"][0]["id"]
+        assert c.put(f"/api/learn/progress/{lesson}", json={"read": True}).status_code == 200
+
+
+def test_guest_room_deny_list_is_exactly_the_reviewed_one(db, provider):
+    with make_client(db, provider, room_settings(), https=True) as c:
+        writes = {(m, p) for m, p in api_routes(c.app) if m not in ("GET", "HEAD", "OPTIONS")}
+    assert len(writes) >= 23
+    denied = {(m, p) for m, p in writes if denied_in_guest_room(m, concrete(p))}
+    # Model training only. Every entry matches a served route (no stale pattern).
+    assert denied == {("POST", "/api/forecasts/train"), ("POST", "/api/predictions/{symbol}/train")}
+    assert len(GUEST_ROOM_DENYLIST) == len(denied)
+
+    for method, path in (
+        ("GET", "/api/forecasts/train"),
+        ("GET", "/api/predictions/AAA/train"),
+        ("PUT", "/api/forecasts/train"),
+        ("POST", "/api/forecasts/train/extra"),
+        ("POST", "/api/forecasts/trainer"),
+        ("POST", "/api/predictions/train"),
+        ("POST", "/api/predictions/a/b/train"),
+        ("POST", "/x/api/forecasts/train"),
+        ("POST", "/api/gurus/sync"),
+        ("POST", "/api/congress/sync"),
+        ("POST", "/api/imports/screenshot"),
+        ("PUT", "/api/rules/settings"),
+        ("PUT", "/api/coach/policy"),
+        ("POST", "/api/rules/kill-switch/reset"),
+        ("DELETE", "/api/transactions"),
+    ):
+        assert not denied_in_guest_room(method, path), (method, path)
+
+
+def test_the_guest_room_rule_exists_only_in_a_guest_room(db, provider):
+    for config in (login_settings(), settings(), settings(demo_mode=True)):
+        with make_client(db, provider, config) as c:
+            assert "GuestRoomMiddleware" not in [m.cls.__name__ for m in c.app.user_middleware]
 
 
 # --- nothing secret in the logs ----------------------------------------------------------

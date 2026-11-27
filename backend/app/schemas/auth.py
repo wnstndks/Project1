@@ -10,6 +10,9 @@ class SessionOut(BaseModel):
     authenticated: bool
     # Read-only public demo: writes answer 403 `demo_read_only`.
     demo_mode: bool
+    # An instance lent to a guest for their own holdings (D-038): writable, always behind the
+    # login, and not the owner's ledger. The screen says whose data this is.
+    guest_room: bool
 
 
 class LoginIn(BaseModel):

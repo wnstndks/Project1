@@ -5,7 +5,7 @@ import type { Holding, RuleCheckAll, RuleSettings } from '../api/client'
 import { useHoldings, useRuleCheck, useRuleSettings, useUpdateRuleSettings, useUsdKrw } from '../api/hooks'
 import { Field } from '../components/FormField'
 import { RuleStatusChip } from '../components/RuleStatusChip'
-import { Card, ErrorBox, Muted, Skeleton } from '../components/ui'
+import { Card, CARD_BLEED, CARD_PR, CARD_PX, ErrorBox, Muted, Skeleton } from '../components/ui'
 import { AUTH_TEXT } from '../lib/auth'
 import { displaySymbol, formatKrwShort, formatPct } from '../lib/format'
 import {
@@ -21,6 +21,8 @@ import {
   PRICE_BASIS_KO,
   RULES_FOOTNOTE_KO,
   settingsToForm,
+  STOP_DISTANCE_NOTE_KO,
+  stopDistancePhrase,
   SYMBOL_LABELS,
   SYMBOL_PCT_KEYS,
   type CryptoKey,
@@ -47,9 +49,9 @@ export function Rules() {
       <header>
         <h1 className="text-2xl font-bold">추매·손절 규칙</h1>
         <p className="mt-2 max-w-3xl text-sm text-ink-2">
-          보유 종목마다 내가 정한 손절·추매 규칙을 점검해 <strong>매도 검토 / 추매 검토 / 관망</strong>과 발동 가격을 보여
+          보유 종목마다 내가 정한 손절·추매 규칙을 점검해 <strong>팔지 다시 볼 때 / 더 살지 볼 때 / 그대로 두기</strong>와 발동 가격을 보여
           줍니다. 이것은 예측이 아니라 규칙의 결과이고, 예측 모델의 매매 신호는 현재 &lsquo;우위 없음&rsquo;입니다. 어떤 종목이든
-          비중 상한·킬스위치에 걸리면 추매 검토를 내지 않습니다.
+          비중 상한·킬스위치에 걸리면 &lsquo;더 살지 볼 때&rsquo;를 내지 않습니다.
         </p>
         {settings.data && <LiveTradingState on={settings.data.live_trading} />}
       </header>
@@ -85,14 +87,14 @@ function LiveTradingState({ on }: { on: boolean }) {
   return (
     <p className="mt-3 flex flex-wrap items-center gap-2 text-sm">
       <span
-        className={`rounded-md px-2 py-0.5 text-xs font-semibold ${on ? 'bg-danger/10 text-danger' : 'bg-fill text-ink-2'}`}
+        className={`rounded-md px-2 py-0.5 text-xs font-semibold ${on ? 'bg-warn-soft text-warn' : 'bg-fill text-ink-2'}`}
       >
         {on ? '실매매 켜짐' : '실매매 꺼짐'}
       </span>
       <span className="text-muted">
         {on
           ? '주문이 실제로 나갈 수 있는 상태입니다.'
-          : '모의투자 기록만 남깁니다. 이 화면에서는 켤 수 없고 서버 설정(AM_LIVE_TRADING)으로만 바뀝니다.'}
+          : '실제 주문은 꺼져 있어요. 모의투자 기록만 남깁니다. 이 화면에서는 켤 수 없고 이 PC의 설정에서 직접 켜야 해요.'}
       </span>
     </p>
   )
@@ -172,8 +174,10 @@ function RulesForm({ settings, holdings, onSave, pending, saved, error }: {
           </label>
         </div>
         <p className="mt-4 text-xs text-muted">
-          손절 조건(평균단가 대비, 고점 대비, 장기선 아래 연속)은 하나라도 맞으면 매도 검토입니다. 추매는 분할매수(단계 가격 이하,
-          단기선 위) 또는 목표 비중 미달이 맞고 한도에 걸리지 않을 때 추매 검토입니다. {PRICE_BASIS_KO} 일수는 모두 확정 봉 수로
+          손절 조건(평균단가 대비, 고점 대비, 장기선 아래 연속)은 하나라도 맞으면 &lsquo;팔지 다시 볼 때&rsquo;로 봅니다. 현재가가 손절선
+          아래이고 평균단가보다 낮으면 &lsquo;손절선 아래&rsquo;, 고점 대비 조건만 맞고 아직 이익 중이면 &lsquo;고점에서 내려옴&rsquo;, 장기선 조건만
+          맞으면 &lsquo;60일 평균 아래&rsquo;로 적습니다. 추매는 분할매수(단계 가격 이하,
+          단기선 위) 또는 목표 비중 미달이 맞고 한도에 걸리지 않을 때 &lsquo;더 살지 볼 때&rsquo;입니다. {PRICE_BASIS_KO} 일수는 모두 마감된 날의 수로
           셉니다(코인은 달력일, 주식은 거래일).
         </p>
       </Card>
@@ -191,7 +195,7 @@ function RulesForm({ settings, holdings, onSave, pending, saved, error }: {
           ))}
         </div>
         <p className="mt-4 text-xs text-muted">
-          코인은 주식보다 변동이 커서 손절·추적 손절·추매 단계 폭을 따로 둡니다. 비우면 전역값을 씁니다. 종목별 값이 있으면 그것이
+          코인은 주식보다 변동이 커서 손절선·고점 대비 하락 손절선·추매 단계 폭을 따로 둡니다. 비우면 전역값을 씁니다. 종목별 값이 있으면 그것이
           우선합니다.
         </p>
       </Card>
@@ -200,21 +204,22 @@ function RulesForm({ settings, holdings, onSave, pending, saved, error }: {
         {Object.keys(form.targets).length === 0 ? (
           <Muted>보유 종목이 없습니다. 종목을 보유하면 여기에서 목표 비중과 손절 폭을 따로 정할 수 있습니다.</Muted>
         ) : (
-          <div className="-mx-6 overflow-x-auto">
+          // Edge to edge inside the card: the bleed and the outer cell padding follow the card's padding.
+          <div className={`${CARD_BLEED} overflow-x-auto`}>
             <table className="w-full min-w-[640px] text-sm">
               <thead>
                 <tr className="border-b border-line text-left text-xs text-muted">
-                  <th className="px-6 py-2 font-medium">종목</th>
+                  <th className={`${CARD_PX} py-2 font-medium`}>종목</th>
                   {SYMBOL_PCT_KEYS.map((key) => (
                     <th key={key} className="px-3 py-2 font-medium">{SYMBOL_LABELS[key]}</th>
                   ))}
-                  <th className="px-3 py-2 pr-6 font-medium">{SYMBOL_LABELS.add_max_steps}</th>
+                  <th className={`px-3 py-2 ${CARD_PR} font-medium`}>{SYMBOL_LABELS.add_max_steps}</th>
                 </tr>
               </thead>
               <tbody>
                 {Object.entries(form.targets).map(([symbol, t]) => (
                   <tr key={symbol} className="border-b border-line last:border-0">
-                    <td className="px-6 py-2">
+                    <td className={`${CARD_PX} py-2`}>
                       <span className="font-semibold">{displaySymbol(symbol)}</span>
                       {!assetType.has(symbol) && <span className="ml-1.5 text-xs text-muted">보유 없음</span>}
                     </td>
@@ -240,7 +245,7 @@ function RulesForm({ settings, holdings, onSave, pending, saved, error }: {
                         />
                       </td>
                     ))}
-                    <td className="px-3 py-2 pr-6">
+                    <td className={`px-3 py-2 ${CARD_PR}`}>
                       <input
                         aria-label={`${displaySymbol(symbol)} ${SYMBOL_LABELS.add_max_steps}`}
                         inputMode="numeric"
@@ -327,16 +332,16 @@ function PreviewTable({ data, fx }: { data: RuleCheckAll; fx?: number }) {
     currency === 'KRW' ? formatKrwShort(amount) : fx !== undefined ? formatKrwShort(amount * fx) : undefined
   return (
     <>
-      <div className="-mx-6 overflow-x-auto">
+      <div className={`${CARD_BLEED} overflow-x-auto`}>
         <table className="num w-full min-w-[720px] text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs text-muted">
-              <th className="px-6 py-2 font-medium">종목</th>
+              <th className={`${CARD_PX} py-2 font-medium`}>종목</th>
               <th className="px-3 py-2 font-medium">상태</th>
-              <th className="px-3 py-2 text-right font-medium">손절 검토 가격</th>
+              <th className="px-3 py-2 text-right font-medium">손절선</th>
               <th className="px-3 py-2 text-right font-medium">다음 추매가</th>
               <th className="px-3 py-2 text-right font-medium">거리 (손절 · 추매)</th>
-              <th className="px-3 py-2 pr-6 text-right font-medium">손절 시 손실</th>
+              <th className={`px-3 py-2 ${CARD_PR} text-right font-medium`}>손절 시 손실</th>
             </tr>
           </thead>
           <tbody>
@@ -344,16 +349,14 @@ function PreviewTable({ data, fx }: { data: RuleCheckAll; fx?: number }) {
               const loss = lossKrw(c.levels.risk_amount, c.currency)
               return (
                 <tr key={c.symbol} className="border-b border-line last:border-0">
-                  <td className="px-6 py-2.5">
+                  <td className={`${CARD_PX} py-2.5`}>
                     <Link to={`/assets/${encodeURIComponent(c.symbol)}`} className="font-semibold hover:underline">
                       {displaySymbol(c.symbol)}
                     </Link>
                   </td>
                   <td className="px-3 py-2.5">
-                    <span className="flex flex-wrap items-center gap-1.5">
-                      <RuleStatusChip status={c.status} label={c.chip_ko} />
-                      {c.label_ko !== c.chip_ko && <span className="text-xs text-ink-2">{c.label_ko}</span>}
-                    </span>
+                    {/* The chip is worded by the check's own label (손절선 아래 / 고점에서 내려옴 / 60일 평균 아래), so it is not repeated beside it. */}
+                    <RuleStatusChip check={c} />
                   </td>
                   <td className="px-3 py-2.5 text-right">{formatInCurrency(c.levels.cut_price, c.currency)}</td>
                   <td className="px-3 py-2.5 text-right">
@@ -368,7 +371,7 @@ function PreviewTable({ data, fx }: { data: RuleCheckAll; fx?: number }) {
                     <span className="mx-1 text-muted">·</span>
                     {c.add_distance_pct !== null ? formatPct(c.add_distance_pct, true, 1) : '—'}
                   </td>
-                  <td className="px-3 py-2.5 pr-6 text-right whitespace-nowrap">
+                  <td className={`px-3 py-2.5 ${CARD_PR} text-right whitespace-nowrap`}>
                     약 {loss ?? formatInCurrency(c.levels.risk_amount, c.currency)}
                     {c.risk_pct_equity !== null && (
                       <span className="ml-1 text-xs text-muted">({c.risk_pct_equity.toFixed(1)}%)</span>
@@ -379,8 +382,8 @@ function PreviewTable({ data, fx }: { data: RuleCheckAll; fx?: number }) {
             })}
             {data.skipped.map((s) => (
               <tr key={s.symbol} className="border-b border-line last:border-0">
-                <td className="px-6 py-2.5 font-semibold">{displaySymbol(s.symbol)}</td>
-                <td className="px-3 py-2.5 text-xs text-danger" colSpan={5}>
+                <td className={`${CARD_PX} py-2.5 font-semibold`}>{displaySymbol(s.symbol)}</td>
+                <td className="px-3 py-2.5 text-xs text-warn" colSpan={5}>
                   점검하지 못했습니다: {s.reason}
                 </td>
               </tr>
@@ -390,10 +393,13 @@ function PreviewTable({ data, fx }: { data: RuleCheckAll; fx?: number }) {
       </div>
       <div className="mt-3 space-y-1 text-xs text-muted">
         {typeof data.total_risk_pct_equity === 'number' && (
-          <p className="num">모든 손절이 걸리면 총자산의 {data.total_risk_pct_equity.toFixed(1)}%를 잃습니다.</p>
+          // The further loss from today's price to each stop, and the page says so: it is not a total.
+          <p className="num">
+            {stopDistancePhrase(data.total_risk_pct_equity)}. {STOP_DISTANCE_NOTE_KO}
+          </p>
         )}
         {data.kill_switch.tripped && (
-          <p className="text-danger">킬스위치 발동 중: 추매 검토를 내지 않습니다 ({data.kill_switch.detail}).</p>
+          <p className="text-warn">킬스위치 발동 중: &lsquo;더 살지 볼 때&rsquo;를 내지 않습니다 ({data.kill_switch.detail}).</p>
         )}
         {data.settings_notes.map((n) => <p key={n}>{n}</p>)}
         <p>

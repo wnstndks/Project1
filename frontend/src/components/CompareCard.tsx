@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import { useBenchmark, useGuruCompare, usePortfolioHistory } from '../api/hooks'
 import { latestPair } from '../lib/benchmarks'
 import { useMoney } from '../lib/currency'
-import { isLoaded, needsSecUserAgent, overlapCounts, overlapSentence } from '../lib/gurus'
+import { isLoaded, needsSecUserAgent, overlapCounts, overlapSentence, SEC_SETUP_KO } from '../lib/gurus'
 import { MIN_HISTORY_DAYS, historySpanDays } from '../lib/history'
 import { Card } from './ui'
 
@@ -39,7 +39,7 @@ export function CompareCard() {
     >
       <div className="space-y-1.5 text-[15px] text-ink-2">
         {compare.error ? (
-          <p className="text-danger">비교 자료를 불러오지 못했습니다.</p>
+          <p className="text-warn">비교 자료를 불러오지 못했습니다.</p>
         ) : !compare.data || (compare.data.syncing && loaded === 0) ? (
           <p>불러오는 중…</p>
         ) : counts.length > 0 ? (
@@ -50,9 +50,8 @@ export function CompareCard() {
           <p>아직 투자자 자료가 없습니다.</p>
         )}
         {secMissing && (
-          <p className="text-xs text-muted">
-            backend/.env에 AM_SEC_USER_AGENT를 넣으면 버핏 등 13F 투자자도 비교할 수 있어요.
-          </p>
+          // Plain words, never the setting's name (ISSUE-077).
+          <p className="text-xs text-muted">{SEC_SETUP_KO}</p>
         )}
         {enough && pair && (
           <p className="num">

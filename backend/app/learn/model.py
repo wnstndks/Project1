@@ -8,7 +8,10 @@ lesson that breaks a rule cannot be constructed (and the catalog cannot import i
 - honesty: no banned advice words or grading words in any string, no `%` figures inside a
   `principle` (opinion) section, and a tax/fee figure (`세율|수수료|…` next to `12%`) only in a
   sentence that cites a `[n]` reference whose `note_ko` names the year it was checked;
-- size: 700-1,500 body characters, summary <= 120 chars / 2 sentences, takeaway <= 60.
+- size: 700-1,800 body characters, summary <= 120 chars / 2 sentences, takeaway <= 60.
+
+`check_footnotes` and `check_wording` are public so the glossary (`glossary.py`) applies the
+same footnote, tax/fee and wording rules to its terms.
 
 `lesson_minutes` is derived (`max(2, ceil(body_chars / 400))`), never stored. `to_dict` is the
 JSON shape the API's `LessonOut` schema mirrors; keep its key names stable.
@@ -45,8 +48,7 @@ WATCH_KINDS: tuple[str, ...] = (
     "near_cap",
     "market_closure",
     "events_stale",
-    "policy_unset",
-    "cash_missing",
+    # No policy_unset / cash_missing reminders (plan L: the default standard already runs).
     "cash_stale",
 )
 LESSON_LEVELS: tuple[str, ...] = ("basic", "intermediate")
@@ -328,24 +330,36 @@ class Lesson:
         return tuple(out)
 
     def _check_footnotes(self) -> None:
-        n_refs = len(self.references)
-        for text in self.prose():
-            for m in FOOTNOTE_PATTERN.finditer(text):
-                n = int(m.group(1))
-                if not 1 <= n <= n_refs:
-                    raise ValueError(f"footnote [{n}] has no reference (have {n_refs}): {text!r}")
-            for sentence in sentences(text):
-                if COST_WORD_PATTERN.search(sentence) and PERCENT_PATTERN.search(sentence):
-                    marks = [int(x) for x in FOOTNOTE_PATTERN.findall(sentence)]
-                    if not marks:
-                        raise ValueError(
-                            f"a tax/fee figure needs a [n] footnote in its sentence: {sentence!r}"
-                        )
-                    if not any(YEAR_PATTERN.search(self.references[k - 1].note_ko) for k in marks):
-                        raise ValueError(
-                            "a tax/fee figure's reference note_ko must state the year "
-                            f"(e.g. '2026년 기준'): {sentence!r}"
-                        )
+        check_footnotes(self.prose(), self.references)
+
+
+def check_footnotes(texts: tuple[str, ...], references: tuple[Reference, ...]) -> None:
+    """Every `[n]` in `texts` points at one of `references`, and every sentence that puts a
+    tax/fee word next to a `12%` figure cites a reference whose `note_ko` names the year.
+    Shared by lessons and glossary terms (`glossary.py`)."""
+    n_refs = len(references)
+    for text in texts:
+        for m in FOOTNOTE_PATTERN.finditer(text):
+            n = int(m.group(1))
+            if not 1 <= n <= n_refs:
+                raise ValueError(f"footnote [{n}] has no reference (have {n_refs}): {text!r}")
+        for sentence in sentences(text):
+            if COST_WORD_PATTERN.search(sentence) and PERCENT_PATTERN.search(sentence):
+                marks = [int(x) for x in FOOTNOTE_PATTERN.findall(sentence)]
+                if not marks:
+                    raise ValueError(
+                        f"a tax/fee figure needs a [n] footnote in its sentence: {sentence!r}"
+                    )
+                if not any(YEAR_PATTERN.search(references[k - 1].note_ko) for k in marks):
+                    raise ValueError(
+                        "a tax/fee figure's reference note_ko must state the year "
+                        f"(e.g. '2026년 기준'): {sentence!r}"
+                    )
+
+
+def check_wording(name: str, obj: Any) -> None:
+    """Raise when any string reachable from `obj` holds a banned advice word or grading word."""
+    _check_wording(name, obj)
 
 
 def _check_codes(name: str, codes: object, allowed: tuple[str, ...]) -> None:

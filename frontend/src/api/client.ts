@@ -229,6 +229,9 @@ export type LiveVerdict = Schemas['LiveVerdictOut']
 export type CoachPolicy = Schemas['PolicyOut']
 export type CoachPolicyFields = Schemas['PolicyFieldsOut']
 export type CoachPolicyInput = Schemas['PolicyIn']
+export type CoachPresets = Schemas['PresetsOut']
+export type CoachPreset = Schemas['PresetOut']
+export type CoachPresetName = Schemas['PresetIn']['name']
 export type KillSwitchState = Schemas['KillSwitchOut']
 export type CoachDiagnosis = Schemas['DiagnosisOut']
 export type CoachRiskWindow = Schemas['RiskWindowOut']
@@ -241,6 +244,21 @@ export type CoachPattern = Schemas['PatternOut']
 export type CoachFlag = Schemas['FlagOut']
 export type CoachLagFlag = Schemas['LagFlagOut']
 export type CoachReview = Schemas['ReviewOut']
+// D-039: the before-buy check, each holding's share of the swing, and the what-if weights.
+export type CoachContributions = Schemas['RiskContributionsOut']
+export type CoachContribution = Schemas['RiskContributionOut']
+export type Pretrade = Schemas['PretradeOut']
+export type PretradeItem = Schemas['PretradeItemOut']
+export type PretradeStatus = PretradeItem['status']
+export type WhatIf = Schemas['WhatIfOut']
+export type WhatIfSide = Schemas['WhatIfSideOut']
+/** One weight per symbol, in the order sent; the server reads both lists side by side. */
+export type WhatIfInput = { symbols: string[]; weights: number[] }
+// Plan M-B: past crashes applied to today's holdings (a past assumption, not a forecast).
+export type CoachStress = Schemas['StressOut']
+export type StressScenario = Schemas['StressScenarioOut']
+export type StressHolding = Schemas['StressHoldingOut']
+export type StressRecovery = Schemas['StressRecoveryOut']
 
 /** Own object like `compareApi`, so edits here never collide with `api`. */
 export const coachApi = {
@@ -248,12 +266,23 @@ export const coachApi = {
   // Numbers go as strings so the backend parses exact decimals.
   updatePolicy: (data: CoachPolicyInput) =>
     request<CoachPolicy>('/coach/policy', { method: 'PUT', body: JSON.stringify(data) }),
+  // "내 기준": three presets that set the policy's limits and the rule settings together.
+  presets: () => request<CoachPresets>('/coach/presets'),
+  applyPreset: (name: CoachPresetName) =>
+    request<CoachPresets>('/coach/preset', { method: 'PUT', body: JSON.stringify({ name }) }),
   // The checks: weights and past-window risk, the rebalance the policy implies (never placed),
   // habits in the trade log, and one calendar month (`month` = YYYY-MM, this month by default).
   diagnosis: () => request<CoachDiagnosis>('/coach/diagnosis'),
   rebalance: () => request<CoachRebalance>('/coach/rebalance'),
   patterns: () => request<CoachPatterns>('/coach/patterns'),
   review: (month?: string) => request<CoachReview>(`/coach/review${query({ month })}`),
+  // Both are reads (nothing is placed or stored), so they also work in the read-only demo.
+  pretrade: (symbol: string, amountKrw: number) =>
+    request<Pretrade>(`/coach/pretrade${query({ symbol, amount_krw: String(amountKrw) })}`),
+  whatIf: (input: WhatIfInput) =>
+    request<WhatIf>(`/coach/what-if${query({ symbols: input.symbols.join(','), weights_pct: input.weights.join(',') })}`),
+  // "과거 폭락이 지금 내 돈에 오면" (plan M-B): fixed past windows on today's holdings, a read.
+  stress: () => request<CoachStress>('/coach/stress'),
 }
 
 // --- Learn coach (D-034): evidence from my own trade log, what to check this week, and the study
@@ -277,11 +306,18 @@ export type LearnWatchItem = Schemas['WatchItemOut']
 /** now (지금 확인) / soon (이번 주) / setup (준비). */
 export type LearnSeverity = LearnWatchItem['severity']
 export type LearnWeek = Schemas['WeekOut']
+/** The word cards (plan L-2), in beginner reading order. */
+export type Glossary = Schemas['GlossaryOut']
+export type GlossaryTerm = Schemas['GlossaryTermOut']
+/** "내 돈으로 보면" for one word, from my own ledger. */
+export type GlossaryMine = Schemas['GlossaryMineOut']
 
 /** Own object like `coachApi`, so edits here never collide with `api`. */
 export const learnApi = {
   skills: () => request<LearnSkills>('/learn/skills'),
   week: () => request<LearnWeek>('/learn/week'),
+  glossary: () => request<Glossary>('/learn/glossary'),
+  glossaryMine: (id: string) => request<GlossaryMine>(`/learn/glossary/${encodeURIComponent(id)}/mine`),
   lessons: () => request<LessonList>('/learn/lessons'),
   lesson: (id: string) => request<LessonDetail>(`/learn/lessons/${encodeURIComponent(id)}`),
   // `read` marks the lesson read/unread; `answers` (one choice index per question) is scored
@@ -301,11 +337,16 @@ export type FundamentalsStatement = Schemas['StatementRowOut']
 /** Why a figure is missing, as a code; the wording is in `lib/fundamentals.ts`. */
 export type FundamentalsNote = Fundamentals['notes'][number]
 export type HeldFundamentals = Schemas['HeldFundamentalsOut']
+/** Stock / ETF / coin and one plain line (plan L, part B). */
+export type AssetKind = Schemas['AssetKindOut']
 
 /** Own object like `learnApi`, so edits here never collide with `api`. */
 export const fundamentalsApi = {
   /** Every held stock in one request, largest position first; coins are left out. */
   held: () => request<HeldFundamentals>('/fundamentals/held'),
+  /** The badge and one plain line per symbol, in the order given. */
+  kinds: (symbols: string[]) =>
+    request<Schemas['AssetKindsOut']>(`/fundamentals/kinds${query({ symbols: symbols.join(',') || undefined })}`),
   /** One symbol. A coin or an ETF answers `supported: false` with every figure null. */
   one: (symbol: string) => request<Fundamentals>(`/fundamentals/${encodeURIComponent(symbol)}`),
 }

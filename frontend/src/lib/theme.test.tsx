@@ -191,4 +191,81 @@ describe('index.css theme tokens', () => {
     const dark = explicit.filter((l) => l.startsWith('--')).map((l) => l.split(':')[0])
     expect(dark).toEqual(light)
   })
+
+  // --- one colour, one meaning ---------------------------------------------------------------------
+
+  const tokens = (selector: string): Record<string, string> =>
+    Object.fromEntries(
+      block(selector)
+        .filter((l) => l.startsWith('--'))
+        .map((l) => {
+          const [name, value] = l.replace(/;$/, '').split(':')
+          return [name.trim(), value.trim().toLowerCase()]
+        }),
+    )
+  const rgb = (hex: string) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16))
+  /** Hue in degrees (0 red, 45 amber, 215 blue). */
+  const hue = (hex: string): number => {
+    const [r, g, b] = rgb(hex).map((v) => v / 255)
+    const max = Math.max(r, g, b)
+    const d = max - Math.min(r, g, b)
+    if (d === 0) return 0
+    const h = max === r ? ((g - b) / d) % 6 : max === g ? (b - r) / d + 2 : (r - g) / d + 4
+    return (h * 60 + 360) % 360
+  }
+  const hueGap = (a: string, b: string) => {
+    const d = Math.abs(hue(a) - hue(b))
+    return Math.min(d, 360 - d)
+  }
+  const luminance = (hex: string) => {
+    const [r, g, b] = rgb(hex).map((v) => {
+      const c = v / 255
+      return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const contrast = (a: string, b: string) => {
+    const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x)
+    return (hi + 0.05) / (lo + 0.05)
+  }
+
+  it.each([
+    ['light', ':root {'],
+    ['dark', ":root[data-theme='dark']"],
+  ])('keeps the warning colour its own in the %s theme: amber, never the gain red or the loss blue', (_, selector) => {
+    const t = tokens(selector)
+    for (const name of ['--warn', '--warn-soft', '--gain', '--loss', '--accent', '--danger', '--surface', '--page']) {
+      expect(t[name], name).toMatch(/^#[0-9a-f]{6}$/)
+    }
+    // Not the same value as any colour that already means something else...
+    for (const other of ['--gain', '--loss', '--accent', '--danger', '--gain-mark', '--loss-mark']) {
+      expect(t['--warn'], `--warn vs ${other}`).not.toBe(t[other])
+      expect(t['--warn-soft'], `--warn-soft vs ${other}`).not.toBe(t[other])
+    }
+    // ...and not a near miss either: amber sits between orange and yellow, well away from the
+    // gain red (hue near 355) and the loss blue (hue near 215).
+    expect(hue(t['--warn'])).toBeGreaterThanOrEqual(30)
+    expect(hue(t['--warn'])).toBeLessThanOrEqual(55)
+    expect(hue(t['--warn-soft'])).toBeGreaterThanOrEqual(30)
+    expect(hue(t['--warn-soft'])).toBeLessThanOrEqual(55)
+    expect(hueGap(t['--warn'], t['--gain'])).toBeGreaterThanOrEqual(30)
+    expect(hueGap(t['--warn'], t['--danger'])).toBeGreaterThanOrEqual(30)
+    expect(hueGap(t['--warn'], t['--loss'])).toBeGreaterThanOrEqual(120)
+    // Readable as text on its own tint, on a card and on the page (WCAG 4.5:1).
+    for (const bg of ['--warn-soft', '--surface', '--page']) {
+      expect(contrast(t['--warn'], t[bg]), `--warn on ${bg}`).toBeGreaterThanOrEqual(4.5)
+    }
+  })
+
+  it('maps the warning colour to Tailwind and pads cards from one variable', () => {
+    expect(css).toMatch(/--color-warn:\s*var\(--warn\)/)
+    expect(css).toMatch(/--color-warn-soft:\s*var\(--warn-soft\)/)
+    // The card's padding and the "bleed to the card's edge" helper read the same variable, so a
+    // table inside a card cannot stick out when the padding changes (ISSUE-063).
+    expect(css).toMatch(/\.card-pad\s*\{\s*padding:\s*var\(--card-pad\);\s*\}/)
+    expect(css).toMatch(/\.card-bleed\s*\{\s*margin-inline:\s*calc\(var\(--card-pad\) \* -1\);\s*\}/)
+    expect(css).toMatch(/\.card-px\s*\{\s*padding-inline:\s*var\(--card-pad\);\s*\}/)
+    expect(css).toMatch(/html\s*\{\s*--card-pad:\s*1\.25rem;\s*\}/)
+    expect(css).toMatch(/@media \(min-width: 40rem\)\s*\{\s*html\s*\{\s*--card-pad:\s*1\.5rem;/)
+  })
 })

@@ -1,21 +1,29 @@
 """The pooled forecaster end to end on the fake provider: train, serve, aggregate."""
 
 from datetime import date
+from pathlib import Path
 
 import numpy as np
 import pytest
-from sqlalchemy.orm import sessionmaker
+from fastapi import Depends
+from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from app.data.fake_provider import FakeProvider
 from app.db.base import Base
-from app.db.session import make_engine
-from app.deps import get_artifacts_dir
+from app.db.session import get_db, make_engine
+from app.deps import (
+    get_artifacts_dir,
+    get_forecast_service,
+    get_market_service,
+    get_portfolio_service,
+)
 from app.forecast import aggregate, universe
 from app.forecast.data import load_inputs
 from app.forecast.train import train
 from app.services import forecasts
 from app.services.market_data import MarketDataService, QuoteCache
+from app.services.portfolio import PortfolioService
 from tests.conftest import TODAY
 
 
@@ -80,9 +88,27 @@ def trained_dir(tmp_path_factory):
     engine.dispose()
 
 
+def _forecasts_as_of_today(
+    db: Session = Depends(get_db),
+    market: MarketDataService = Depends(get_market_service),
+    portfolio: PortfolioService = Depends(get_portfolio_service),
+    artifacts_dir: Path = Depends(get_artifacts_dir),
+) -> forecasts.ForecastService:
+    """`get_forecast_service` with its clock on the fixtures' TODAY. The fake prices end
+    there and the service counts its history windows back from "today": on the real clock
+    they shrink day by day until nothing is left to predict from (ISSUE-051)."""
+    return forecasts.ForecastService(db, market, portfolio, artifacts_dir, today=lambda: TODAY)
+
+
 @pytest.fixture
-def trained(client, trained_dir):
+def model(client, trained_dir):
+    """The trained model behind the API, with nothing held yet."""
     client.app.dependency_overrides[get_artifacts_dir] = lambda: trained_dir
+    client.app.dependency_overrides[get_forecast_service] = _forecasts_as_of_today
+
+
+@pytest.fixture
+def trained(client, model):
     buy(client, "AAPL", 10, 150)
     buy(client, "BTC", "0.01", "100000000", asset_type="crypto", currency="KRW")
 
@@ -280,6 +306,48 @@ def test_untrained_status_has_no_live_verdicts_and_no_held_list(client, artifact
     assert body["trained"] is False and body["live"] == {}
     res = client.get("/api/forecasts/held")
     assert res.status_code == 404 and res.json()["code"] == "not_trained"
+
+
+def test_nothing_held_answers_empty_instead_of_failing(client, model, provider):
+    """ISSUE-067: with a trained model and an empty ledger the models were asked to predict
+    zero rows and every forecast route ended in a 500."""
+    held = client.get("/api/forecasts/held")
+    assert held.status_code == 200 and held.json() == []
+    # Nothing to predict, so no price history was loaded for it either.
+    assert provider.history_calls == []
+
+    # The other routes that share the inference answer as they do for any unheld symbol
+    # and for a portfolio worth nothing.
+    one = client.get("/api/forecasts/AAPL")
+    assert one.status_code == 404 and "보유 종목이 아니라" in one.json()["detail"]
+    portfolio = client.get("/api/forecasts/portfolio")
+    assert portfolio.status_code == 200
+    body = portfolio.json()
+    assert [h["horizon"] for h in body["horizons"]] == ["1d", "1w", "1m"]
+    assert all(h["value_krw"] == 0 and h["p10"] == h["p90"] == 0 for h in body["horizons"])
+    assert body["excluded"] == [] and body["kimchi_premium"] == {}
+
+
+def test_only_symbols_without_enough_history_held_is_not_a_failure_either(
+    client, model, monkeypatch
+):
+    """The same empty batch, reached another way: something is held, but no held symbol has
+    a row in the panel."""
+    real = forecasts.load_inputs
+
+    def without_msft(*args, **kwargs):
+        inputs = real(*args, **kwargs)
+        inputs.assets.pop("MSFT", None)
+        return inputs
+
+    monkeypatch.setattr(forecasts, "load_inputs", without_msft)
+    buy(client, "MSFT", 1, 400)
+    held = client.get("/api/forecasts/held")
+    assert held.status_code == 200 and held.json() == []
+    res = client.get("/api/forecasts/MSFT")
+    assert res.status_code == 422 and res.json()["code"] == "insufficient_history"
+    portfolio = client.get("/api/forecasts/portfolio")
+    assert portfolio.status_code == 200 and portfolio.json()["excluded"] == ["MSFT"]
 
 
 def test_held_forecasts_list_every_held_symbol_once_as_ratios(client, trained):

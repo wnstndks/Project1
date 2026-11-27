@@ -23,9 +23,15 @@ because a position under review for cutting is never also a buy candidate. A buy
 condition that is met but blocked by a limit stays `hold`, with the condition listed and
 the reason in `blocked_by`, so the UI can say "조건은 맞지만 한도로 보류".
 
-Labels: `RuleCheck.label_ko` names the review by what fired, so a position in profit whose
-trailing stop tripped reads "이익 보전 검토", never "손절 검토"; `chip_ko` is the short
-form for the holdings list. `STATUS_LABELS` stays for compatibility only.
+Labels: `RuleCheck.label_ko` names the review by the fact that fired, in plain words. The
+screen names one stop line (`Levels.cut_price`, the higher of the average-cost and the
+recent-high stop), so: "손절선 아래" when the price is at or under that line while under
+the average cost (`RuleCheck.below_stop`, whichever basis set the line; `stop_basis` says
+which, and the trigger detail starts with "평균단가 기준:" or "고점 기준:"), "고점에서
+내려옴" (the trailing stop hit while in profit), "60일 평균 아래" (only the moving-average
+condition). Trigger labels follow the same words. `chip_ko` is "팔지 다시 볼 때" for every
+sell review: a moment to look again, never "sell". `STATUS_LABELS` stays for compatibility
+only.
 """
 
 import math
@@ -48,12 +54,40 @@ TriggerKind = Literal["cut", "add", "info"]
 
 # Compatibility only: the home chip uses `RuleCheck.chip_ko`, the detail `label_ko`, which
 # distinguish a stop-loss from a trailing stop on a position in profit.
-STATUS_LABELS: dict[Status, str] = {"cut": "손절 검토", "add": "추매 검토", "hold": "관망"}
+# "hold": nothing in the user's rules fired, so the plain wording is to leave it as it is.
+HOLD_LABEL_KO = "그대로 두기"
+# "add": a buy-more rule fired; the pair of "팔지 다시 볼 때", never "추매" or "사세요".
+ADD_LABEL_KO = "더 살지 볼 때"
+STATUS_LABELS: dict[Status, str] = {
+    "cut": "팔지 다시 볼 때",
+    "add": ADD_LABEL_KO,
+    "hold": HOLD_LABEL_KO,
+}
+# The words of a sell review (`RuleCheck.chip_ko` / `label_ko`), by the fact that fired.
+SELL_CHIP_KO = "팔지 다시 볼 때"
+CUT_LOSS_LABEL_KO = "손절선 아래"
+TRAILING_LABEL_KO = "고점에서 내려옴"
+BELOW_MA_LABEL_KO = "{ma}일 평균 아래"
+# Which of the two stop lines is the one stop line (`Levels.cut_price`, the higher one):
+# `RuleCheck.stop_basis` and the prefix of the stop triggers' detail.
+StopBasisName = Literal["avg_cost", "trailing"]
+STOP_BASIS_LABELS_KO: dict[str, str] = {"avg_cost": "평균단가 기준", "trailing": "고점 기준"}
+# A count of daily closes: "거래일" for a stock, "일" for a coin (it trades every day). The
+# same words as `coach.DAY_UNIT_KO`; kept here so the rule check does not import the coach.
+DAY_UNIT_KO: dict[str, str] = {"stock": "거래일", "crypto": "일"}
+
+
+def display_symbol(symbol: str) -> str:
+    """The name a reader sees in a sentence: "BTC-USD" and "KRW-BTC" are both "BTC" (as
+    `coach.display_symbol`)."""
+    return symbol.removesuffix("-USD").removeprefix("KRW-")
+
+
 # Why a buy would not be allowed right now; codes come from `check_order` plus the kill switch.
 BLOCK_LABELS: dict[str, str] = {
     "kill_switch": "킬스위치 발동 중",
-    "max_position_weight": "종목 비중 상한",
-    "max_index_fund_weight": "지수 ETF 비중 상한",
+    "max_position_weight": "한 종목 최대 비중",
+    "max_index_fund_weight": "지수 ETF 최대 비중",
     "max_order_fraction": "1회 주문 상한",
     "max_order_krw": "1회 주문 상한(원화)",
     "cash": "현금 부족",
@@ -62,11 +96,28 @@ BLOCK_LABELS: dict[str, str] = {
 }
 # Clip for `prob_below`: three quantiles say nothing reliable about the far tails.
 PROB_FLOOR, PROB_CEIL = 0.01, 0.99
-# Shown next to every `prob_below` figure: the forecast is for the close at the horizon, and
-# a level is touched on the way roughly twice as often as it is still breached at the end
-# (reflection principle of a driftless walk).
-PROB_CAVEAT_KO = "기간 끝에 그 아래일 확률이며, 도중에 한 번 닿을 확률은 대략 두 배입니다"
-NO_CASH_NOTE_KO = "현금 기록이 없어 추매 가능 금액을 확인하지 못했습니다"
+# Shown next to every `prob_below_label`: the forecast is for the close at the horizon, and a
+# level is touched on the way more often than it is still breached at the end. No number
+# here: "about twice" next to a high bucket read as more than 100%.
+PROB_CAVEAT_KO = (
+    "기간이 끝나는 날의 종가 기준이에요. 기간 중간에 잠깐 그 아래로 내려갔다가 다시 "
+    "올라오는 경우는 이보다 더 자주 있어요"
+)
+# `prob_below_label` buckets: (upper bound of the probability, words). Inside the forecast
+# range the probability is between 0.1 and 0.9; outside it nothing is shown as a number.
+PROB_BUCKETS_KO: tuple[tuple[float, str], ...] = (
+    (0.3, "낮은 편(10번 중 1~3번)"),
+    (0.6, "중간(10번 중 3~6번)"),
+    (1.0, "높은 편(10번 중 6~9번)"),
+)
+PROB_BELOW_RANGE_KO = "아주 낮은 편(10번 중 1번 미만)"
+PROB_ABOVE_RANGE_KO = "아주 높은 편(10번 중 9번 넘게)"
+PROB_SENTENCE_KO = "{horizon} {level} 아래로 끝날 가능성: {bucket}"
+# The symbol's room under its weight cap (`weight_room_ko`).
+WEIGHT_ROOM_KO = "최대 비중까지 {pt}%포인트 남았어요"
+WEIGHT_OVER_KO = "최대 비중보다 {pt}%포인트 많아요"
+WEIGHT_AT_CAP_KO = "최대 비중에 딱 닿아 있어요"
+NO_CASH_NOTE_KO = "현금 기록이 없어 추가로 살 수 있는 금액을 확인하지 못했어요"
 
 
 # --- settings -------------------------------------------------------------------------
@@ -221,8 +272,8 @@ class RuleSettings:
             last = r.add_step_pct * r.add_max_steps
             if r.add_max_steps > 0 and last > r.cut_loss_pct + EPS:
                 notes.append(
-                    f"{scope}: 분할매수 마지막 회차(−{last:g}%)가 손절(−{r.cut_loss_pct:g}%) "
-                    "아래라 손절 검토가 먼저 옵니다"
+                    f"{scope}: 마지막 추가 매수(−{last:g}%)가 손절선(−{r.cut_loss_pct:g}%) "
+                    "아래라 손절선에 먼저 닿아요"
                 )
 
         check("전역", self.resolve(""))
@@ -231,7 +282,7 @@ class RuleSettings:
         for symbol in sorted(self.targets):
             o = self.targets[symbol]
             if (o.cut_loss_pct, o.add_step_pct, o.add_max_steps) != (None, None, None):
-                check(symbol, self.resolve(symbol))
+                check(display_symbol(symbol), self.resolve(symbol))
         return tuple(notes)
 
     @property
@@ -273,6 +324,9 @@ class PositionView:
     price: float
     weight_pct: float
     add_steps_done: int = 0
+    # The trade currency ("USD" | "KRW"), so the detail text names prices as the stop line is
+    # shown ("$359.98", "52,000,000원"). None keeps a bare number (older callers).
+    currency: str | None = None
 
 
 @dataclass(frozen=True)
@@ -337,8 +391,9 @@ class RuleCheck:
     add_cap_krw: float | None
     # Date of the last final bar the bar-based conditions were evaluated on.
     as_of: date
-    # What the review is, by what fired: 손절 검토 / 이익 보전 검토 / 추세 이탈 · 매도 검토 /
-    # 추매 검토 / 관망. `chip_ko` is the short form for the holdings list.
+    # What the review is, by the fact that fired: 손절선 아래 / 고점에서 내려옴 / 60일 평균
+    # 아래 / 더 살지 볼 때 / 그대로 두기. `chip_ko` is the short form for the holdings list
+    # (팔지 다시 볼 때 for every sell review).
     label_ko: str = ""
     chip_ko: str = ""
     # `levels.risk_amount` as a share of `equity`, when the caller gave one.
@@ -347,6 +402,18 @@ class RuleCheck:
     weight_room_pt: float | None = None
     # Plain-language caveats about what could not be checked.
     notes: tuple[str, ...] = ()
+    # How far the weight is above its cap, in percentage points (0 when at or under it), so
+    # the screen can say "최대 비중보다 N%포인트 많아요" where `weight_room_pt` is clipped
+    # at 0. `weight_room_ko` words both.
+    over_cap_pt: float = 0.0
+    # The one field the chip and the home count read: the price is at or under the one stop
+    # line (`levels.cut_price`, whichever basis set it) AND under the average cost (a loss).
+    # Then `label_ko` is "손절선 아래". A trailing stop hit while in profit is False
+    # ("고점에서 내려옴"), and so is a review by the moving average alone.
+    below_stop: bool = False
+    # Which basis set `levels.cut_price`: "trailing" when the recent-high stop is higher,
+    # else "avg_cost" (a tie too). `STOP_BASIS_LABELS_KO` names it.
+    stop_basis: StopBasisName = "avg_cost"
 
 
 # --- helpers --------------------------------------------------------------------------
@@ -444,6 +511,18 @@ def _fmt(x: float) -> str:
     return f"{x:,.2f}".rstrip("0").rstrip(".")
 
 
+def money_ko(x: float, currency: str | None) -> str:
+    """A price in the position's currency, as the stop line is shown: "$359.98" for USD,
+    "52,000,000원" for KRW, and the bare `_fmt` number when the currency is not known."""
+    if currency == "USD":
+        return f"${x:,.2f}"
+    if currency == "KRW":
+        return f"{x:,.0f}원"
+    if currency is None:
+        return _fmt(x)
+    raise ValueError(f"currency must be USD, KRW or None, not {currency!r}")
+
+
 # --- the check ------------------------------------------------------------------------
 
 
@@ -486,6 +565,25 @@ def weight_room_pt(position: PositionView, limits: LimitState) -> float:
     """Percentage points the symbol may still add before its weight cap; 0 when over."""
     cap = limits.limits.symbol_cap(position.symbol) * 100.0
     return max(cap - position.weight_pct, 0.0)
+
+
+def over_cap_pt(position: PositionView, limits: LimitState) -> float:
+    """Percentage points the symbol's weight is above its cap; 0 when at or under it."""
+    cap = limits.limits.symbol_cap(position.symbol) * 100.0
+    return max(position.weight_pct - cap, 0.0)
+
+
+def weight_room_ko(weight_room: float | None, over_cap: float) -> str | None:
+    """The room under the weight cap in words: "최대 비중까지 7.5%포인트 남았어요", "최대
+    비중보다 3.0%포인트 많아요" or "최대 비중에 딱 닿아 있어요" (both under 0.05). None when
+    the room is unknown."""
+    if weight_room is None:
+        return None
+    if over_cap >= 0.05:
+        return WEIGHT_OVER_KO.format(pt=f"{over_cap:.1f}")
+    if weight_room < 0.05:
+        return WEIGHT_AT_CAP_KO
+    return WEIGHT_ROOM_KO.format(pt=f"{weight_room:.1f}")
 
 
 def evaluate(
@@ -546,13 +644,22 @@ def evaluate(
     add: list[RuleTrigger] = []
     info: list[RuleTrigger] = []
 
-    # Stop-loss conditions
+    # Stop-loss conditions. The screen names one stop line, `cut_price`, so the review
+    # follows it: at or under it while in a loss is "손절선 아래" whichever basis set it; the
+    # trailing stop hit while in profit is "고점에서 내려옴".
+    stop_basis: StopBasisName = "trailing" if trailing_stop_price > cut_loss_price else "avg_cost"
+    in_loss = price < cost
+    # Prices in the position's currency; daily closes counted in 거래일 (stock) or 일 (coin).
+    cur = position.currency
+    unit = DAY_UNIT_KO.get(position.asset_class, "거래일")
+    below_stop = in_loss and price <= cut_price * (1 + EPS)
     if price <= cut_loss_price * (1 + EPS):
         cut.append(
             RuleTrigger(
                 "cut_loss",
-                "손절 기준 도달",
-                f"평균단가 대비 {_pct(price, cost):+.1f}% (기준 −{rule.cut_loss_pct:g}%)",
+                CUT_LOSS_LABEL_KO,
+                f"{STOP_BASIS_LABELS_KO['avg_cost']}: 평균단가보다 "
+                f"{-_pct(price, cost):.1f}% 아래예요(손절선 −{rule.cut_loss_pct:g}%)",
                 "cut",
             )
         )
@@ -560,9 +667,10 @@ def evaluate(
         cut.append(
             RuleTrigger(
                 "trailing_stop",
-                "고점 대비 하락",
-                f"최근 {rule.trailing_lookback_days}봉 고점 {_fmt(high)} 대비 "
-                f"{_pct(price, high):+.1f}% (기준 −{rule.trailing_drop_pct:g}%)",
+                CUT_LOSS_LABEL_KO if in_loss else TRAILING_LABEL_KO,
+                f"{STOP_BASIS_LABELS_KO['trailing']}: 최근 {rule.trailing_lookback_days}{unit} "
+                f"중 가장 높았던 값 {money_ko(high, cur)}보다 {-_pct(price, high):.1f}% 내려왔어요"
+                f"(손절선 −{rule.trailing_drop_pct:g}%)",
                 "cut",
             )
         )
@@ -570,8 +678,8 @@ def evaluate(
     need = rule.ma_long + rule.below_ma_days - 1
     if len(closes) < need:
         skipped.append(
-            f"{rule.ma_long}일선 아래 {rule.below_ma_days}일 연속 조건"
-            f"(봉 {need}개 필요, {len(closes)}개 있음)"
+            f"{rule.ma_long}일 평균 가격 아래 {rule.below_ma_days}{unit} 연속 조건"
+            f"({need}일치 시세가 필요한데 {len(closes)}일치만 있음)"
         )
     else:
         below = bars_below_ma(closes, rule.ma_long) or 0
@@ -579,9 +687,9 @@ def evaluate(
             cut.append(
                 RuleTrigger(
                     "below_ma",
-                    f"{rule.ma_long}일선 아래 지속",
-                    f"종가가 {rule.ma_long}일 이동평균 아래 {below}일 연속 "
-                    f"(기준 {rule.below_ma_days}일)",
+                    BELOW_MA_LABEL_KO.format(ma=rule.ma_long),
+                    f"최근 {below}{unit} 종가가 {rule.ma_long}일 평균 가격보다 낮게 "
+                    f"머물렀어요(기준 {rule.below_ma_days}{unit})",
                     "cut",
                 )
             )
@@ -590,18 +698,21 @@ def evaluate(
     if not cut:
         if add_price is not None and next_step is not None and price <= add_price * (1 + EPS):
             if not rule.add_requires_above_ma_short:
-                add.append(_add_step_trigger(next_step, rule, price, cost, None))
+                add.append(_add_step_trigger(next_step, rule, price, cost, None, cur))
             elif ma_short is None:
-                skipped.append(f"{rule.ma_short}일선 위 조건(분할매수 {next_step}회차 가격은 도달)")
+                skipped.append(
+                    f"{rule.ma_short}일 평균 가격 위 조건"
+                    f"(추가 매수 {next_step}번째 가격에는 왔어요)"
+                )
             elif price > ma_short:
-                add.append(_add_step_trigger(next_step, rule, price, cost, ma_short))
+                add.append(_add_step_trigger(next_step, rule, price, cost, ma_short, cur))
             else:
                 info.append(
                     RuleTrigger(
                         "add_below_ma_short",
-                        f"추매가 도달, {rule.ma_short}일선 아래라 보류",
-                        f"분할매수 {next_step}회차 가격 {_fmt(add_price)} 이하이지만 "
-                        f"현재가가 {rule.ma_short}일 이동평균 {_fmt(ma_short)} 아래",
+                        f"추가 매수 가격에 왔지만 {rule.ma_short}일 평균 가격 아래라 기다림",
+                        f"추가 매수 {next_step}번째 가격 {money_ko(add_price, cur)} 이하이지만 "
+                        f"현재가가 {rule.ma_short}일 평균 가격 {money_ko(ma_short, cur)} 아래예요",
                         "info",
                     )
                 )
@@ -612,7 +723,7 @@ def evaluate(
                     "below_target",
                     "목표 비중 미달",
                     f"비중 {position.weight_pct:.1f}% ≤ 목표 {target:g}% "
-                    f"− {rule.target_weight_gap_pt:g}%p",
+                    f"− {rule.target_weight_gap_pt:g}%포인트",
                     "add",
                 )
             )
@@ -622,22 +733,24 @@ def evaluate(
             info.append(
                 RuleTrigger(
                     "add_below_cut",
-                    "다음 추매가가 손절가 아래",
-                    f"분할매수 {next_step}회차 가격 {_fmt(add_price)}이 손절가 "
-                    f"{_fmt(cut_price)} 아래라 지금 규칙으로는 손절 검토가 먼저 옴",
+                    "다음 추가 매수 가격이 손절선 아래",
+                    f"추가 매수 {next_step}번째 가격 {money_ko(add_price, cur)}이 손절선 "
+                    f"{money_ko(cut_price, cur)} 아래라 지금 규칙으로는 손절선에 먼저 닿아요",
                     "info",
                 )
             )
     if ma_long is None:
         skipped.insert(
-            0, f"{rule.ma_long}일 이동평균(봉 {rule.ma_long}개 필요, {len(closes)}개 있음)"
+            0,
+            f"{rule.ma_long}일 평균 가격({rule.ma_long}일치 시세가 필요한데 "
+            f"{len(closes)}일치만 있음)",
         )
     if skipped:
         info.append(
             RuleTrigger(
                 "insufficient_history",
                 "이력 부족",
-                "확정 봉이 부족해 건너뜀: " + "; ".join(skipped),
+                "마감된 일별 시세가 부족해 건너뜀: " + "; ".join(skipped),
                 "info",
             )
         )
@@ -650,9 +763,9 @@ def evaluate(
             info.append(
                 RuleTrigger(
                     "risk_over_limit",
-                    "손절 시 손실이 한도 초과",
-                    f"손절 시 손실이 총자산의 {risk_pct:.1f}%로 한도 "
-                    f"{settings.max_risk_pct:g}%를 넘습니다",
+                    "손절선 손실이 한도 넘음",
+                    f"손절선에 닿으면 잃는 돈이 전체의 {risk_pct:.1f}%로 한도 "
+                    f"{settings.max_risk_pct:g}%를 넘어요",
                     "info",
                 )
             )
@@ -664,17 +777,18 @@ def evaluate(
 
     if cut:
         status: Status = "cut"
-        chip = "매도 검토"
-        if any(t.code == "cut_loss" for t in cut):
-            label = "손절 검토"
-        elif price > cost:
-            label = "이익 보전 검토"
+        chip = SELL_CHIP_KO
+        fired = {t.code for t in cut}
+        if below_stop:
+            label = CUT_LOSS_LABEL_KO
+        elif "trailing_stop" in fired:
+            label = TRAILING_LABEL_KO
         else:
-            label = "추세 이탈 · 매도 검토"
+            label = BELOW_MA_LABEL_KO.format(ma=rule.ma_long)
     elif add and not blocked:
-        status, label, chip = "add", "추매 검토", "추매 검토"
+        status, label, chip = "add", ADD_LABEL_KO, ADD_LABEL_KO
     else:
-        status, label, chip = "hold", "관망", "관망"
+        status, label, chip = "hold", HOLD_LABEL_KO, HOLD_LABEL_KO
 
     return RuleCheck(
         symbol=position.symbol,
@@ -702,16 +816,24 @@ def evaluate(
         risk_pct_equity=risk_pct,
         weight_room_pt=weight_room_pt(position, limits),
         notes=tuple(notes),
+        over_cap_pt=over_cap_pt(position, limits),
+        below_stop=below_stop,
+        stop_basis=stop_basis,
     )
 
 
 def _add_step_trigger(
-    step: int, rule: ResolvedRule, price: float, cost: float, ma_short: float | None
+    step: int,
+    rule: ResolvedRule,
+    price: float,
+    cost: float,
+    ma_short: float | None,
+    currency: str | None = None,
 ) -> RuleTrigger:
     detail = f"평균단가 대비 {_pct(price, cost):+.1f}% (기준 −{rule.add_step_pct * step:g}%)"
     if ma_short is not None:
-        detail += f", {rule.ma_short}일 이동평균 {_fmt(ma_short)} 위"
-    return RuleTrigger("add_step", f"분할매수 {step}회차 가격 도달", detail, "add")
+        detail += f", {rule.ma_short}일 평균 가격 {money_ko(ma_short, currency)} 위"
+    return RuleTrigger("add_step", f"추가 매수 {step}번째 가격에 왔어요", detail, "add")
 
 
 # --- forecast range as a reference ---------------------------------------------------
@@ -727,8 +849,8 @@ def prob_below(level: float, base_price: float, p10: float, p50: float, p90: flo
     approximation of a distribution known at three points only. The forecaster's range is
     calibrated but its direction has no verified edge (D-018, D-026), so the number is a
     reference for the UI, never a signal, and it is about the close at the end of the
-    horizon: the level is touched on the way about twice as often (PROB_CAVEAT_KO). Use
-    `prob_below_label` for display; it does not show extrapolated values as numbers. None
+    horizon: the level is touched on the way more often (PROB_CAVEAT_KO). Use
+    `prob_below_label` for display; it shows intervals in words, never a number. None
     if an input is not a positive finite number or the quantiles are out of order.
     """
     values = (level, base_price, p10, p50, p90)
@@ -752,19 +874,42 @@ def _clip_prob(p: float) -> float:
     return min(max(p, PROB_FLOOR), PROB_CEIL)
 
 
-def prob_below_label(
+def prob_bucket_ko(
     level: float, base_price: float, p10: float, p50: float, p90: float
 ) -> str | None:
-    """`prob_below` as display text. Inside the forecast range (p10 ≤ level ≤ p90) the
-    probability is rounded to 5%: "약 N%". Outside it the extrapolated value is not shown as
-    a number but as a bucket: "10% 미만" / "90% 초과", or "5% 미만" / "95% 초과" when the
-    extrapolation ran into the clip. Show PROB_CAVEAT_KO next to it. None when `prob_below`
-    is None."""
+    """`prob_below` as an interval in everyday words, never a bare number (CLAUDE.md: the
+    stop probability is shown as a range with `PROB_CAVEAT_KO`). Inside the forecast range
+    (p10 ≤ level ≤ p90): "낮은 편(10번 중 1~3번)" below 0.3, "중간(10번 중 3~6번)" below
+    0.6, "높은 편(10번 중 6~9번)" from 0.6. Outside it, where the value is an extrapolation:
+    "아주 낮은 편(10번 중 1번 미만)" / "아주 높은 편(10번 중 9번 넘게)". None when
+    `prob_below` is None."""
     p = prob_below(level, base_price, p10, p50, p90)
     if p is None:
         return None
     if level < p10:
-        return "5% 미만" if p <= PROB_FLOOR else "10% 미만"
+        return PROB_BELOW_RANGE_KO
     if level > p90:
-        return "95% 초과" if p >= PROB_CEIL else "90% 초과"
-    return f"약 {5 * round(p * 20)}%"
+        return PROB_ABOVE_RANGE_KO
+    for upper, words in PROB_BUCKETS_KO[:-1]:
+        if p < upper:
+            return words
+    return PROB_BUCKETS_KO[-1][1]
+
+
+def prob_below_label(
+    level: float,
+    base_price: float,
+    p10: float,
+    p50: float,
+    p90: float,
+    *,
+    horizon_ko: str = "1개월 뒤",
+    level_ko: str = "손절선",
+) -> str | None:
+    """The visible sentence for `prob_below`: "1개월 뒤 손절선 아래로 끝날 가능성: 높은
+    편(10번 중 6~9번)" (`prob_bucket_ko`). Show PROB_CAVEAT_KO next to it. The default
+    horizon is the service's reference horizon (1m). None when `prob_below` is None."""
+    bucket = prob_bucket_ko(level, base_price, p10, p50, p90)
+    if bucket is None:
+        return None
+    return PROB_SENTENCE_KO.format(horizon=horizon_ko, level=level_ko, bucket=bucket)

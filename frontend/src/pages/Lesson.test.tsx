@@ -116,12 +116,15 @@ describe('Lesson page', () => {
     expect(screen.getByText('4분')).toBeInTheDocument()
     expect(screen.getByText('급등 뒤 매수')).toBeInTheDocument()
     expect(screen.getByText(lesson.summary_ko)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '← 공부 목록' })).toHaveAttribute('href', '/learn')
+    // The way back to the list is drawn once, by the app shell (App.test.tsx), not by the page.
+    expect(screen.queryByRole('link', { name: /공부 목록/ })).not.toBeInTheDocument()
     // No evidence: the note and the AAA/BBB example.
     expect(screen.getByText('내 기록에서 걸린 거래가 없어 일반 예시를 보여 드려요.')).toBeInTheDocument()
     expect(screen.getByText(lesson.general_example_ko)).toBeInTheDocument()
     expect(screen.getByText('급등 뒤에는 한 박자 쉬고 내 규칙을 먼저 본다.')).toBeInTheDocument()
-    expect(screen.getByText('투자 조언이 아닙니다. 공부 자료는 일반 원칙이며, 내 상황에 맞는지는 스스로 판단합니다.')).toBeInTheDocument()
+    expect(screen.getByText('공부 자료는 일반 원칙이며, 내 상황에 맞는지는 스스로 판단합니다.')).toBeInTheDocument()
+    // The frame's footer carries "투자 조언이 아닙니다" once; the lesson does not repeat it.
+    expect(screen.queryByText(/투자 조언/)).not.toBeInTheDocument()
     expect(screen.getByText('공부는 판단의 질을 높이지만 수익을 보장하지 않습니다.')).toBeInTheDocument()
   })
 
@@ -182,7 +185,7 @@ describe('Lesson page', () => {
 
   it('on the read-only demo still explains each answer, but saves nothing', () => {
     render(
-      <SessionProvider value={{ auth_required: false, authenticated: false, demo_mode: true }}>
+      <SessionProvider value={{ auth_required: false, authenticated: false, demo_mode: true, guest_room: false }}>
         <MemoryRouter initialEntries={['/learn/chasing-buys']}>
           <Routes>
             <Route path="/learn/:lessonId" element={<Lesson />} />

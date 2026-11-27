@@ -24,6 +24,7 @@ from app.data.provider import MarketDataError
 from app.db.models import AssetType, Currency, ForecastLog, Transaction
 from app.forecast import aggregate, store, universe
 from app.forecast.data import Inputs, bars_frame, load_inputs
+from app.forecast.models import PRED_COLUMNS
 from app.forecast.panel import HORIZONS, AssetClass, build_panel, latest_ranks
 from app.forecast.report import ASSET_CLASSES, live_edge_at
 from app.forecast.walkforward import apply_offsets
@@ -66,6 +67,11 @@ def _run(artifacts_dir: Path) -> store.Run:
     return run
 
 
+def _no_predictions() -> pd.DataFrame:
+    """The frame `_compute` returns, with no rows: every symbol lookup on it comes back empty."""
+    return pd.DataFrame(columns=["symbol", *PRED_COLUMNS, "scale", "horizon", "model", "as_of"])
+
+
 def target_date(symbol: str, as_of: date, horizon: str) -> date:
     cls: AssetClass = "crypto" if trades_every_day(symbol) else "stock"
     return next_trading_dates(symbol, as_of, HORIZONS[horizon][cls])[-1]
@@ -90,12 +96,16 @@ class ForecastService:
         portfolio: PortfolioService,
         artifacts_dir: Path,
         clock: Callable[[], float] = time.monotonic,
+        today: Callable[[], date] = date.today,
     ) -> None:
+        """`clock` times the inference cache; `today` is the day the history windows are
+        counted back from (tests pin it to the day their fake prices end)."""
         self.db = db
         self.market = market
         self.portfolio = portfolio
         self.artifacts_dir = artifacts_dir
         self.clock = clock
+        self.today = today
 
     # --- inference -----------------------------------------------------------------
 
@@ -130,11 +140,19 @@ class ForecastService:
     def _compute(
         self, run: store.Run, held: list[tuple[str, AssetClass]]
     ) -> tuple[pd.DataFrame, Inputs]:
-        start = date.today() - timedelta(days=CORRELATION_DAYS + 400)
+        if not held:
+            # An empty ledger: nothing to predict, so no price history is loaded for it.
+            return _no_predictions(), Inputs({}, [], {})
+        start = self.today() - timedelta(days=CORRELATION_DAYS + 400)
         inputs = load_inputs(self.market, held, start=start, cached_reference=True)
         panel = build_panel(inputs.assets, inputs.context, inputs.benchmarks)
         symbols = [s for s, _ in held]
         rows = panel[panel["symbol"].isin(symbols)].groupby("symbol").tail(1)
+        if rows.empty:
+            # Something is held, but no held symbol has a panel row (histories too short).
+            # The models refuse an empty batch (ISSUE-067); callers already treat a symbol
+            # without predictions as "not forecast yet".
+            return _no_predictions(), inputs
         rows = latest_ranks(panel, rows).set_index("symbol")
         frames = []
         for h, models in run.models.items():
@@ -365,7 +383,7 @@ class ForecastService:
         usdkrw = inputs.context_close("usdkrw")
         if usdkrw is None:
             usdkrw = bars_frame(
-                self.market.get_history(FX_USDKRW, date.today() - timedelta(days=400))
+                self.market.get_history(FX_USDKRW, self.today() - timedelta(days=400))
             )["close"]
 
         returns = pd.DataFrame(
@@ -430,7 +448,7 @@ class ForecastService:
             return {}
         fx = pd.Series(fx.to_numpy(), index=pd.to_datetime(fx.index))
         out = {}
-        start = date.today() - timedelta(days=CORRELATION_DAYS)
+        start = self.today() - timedelta(days=CORRELATION_DAYS)
         for symbol in symbols:
             if symbol not in inputs.assets:
                 continue

@@ -1,0 +1,184 @@
+# Friend trial rooms: one writable, login-protected instance per person (DECISIONS.md D-038).
+#
+# A room is NOT the read-only demo and NOT the owner's app: it starts with an empty ledger
+# of its own, the guest enters their own holdings, and nothing in it comes from the owner's
+# database. This is a separate Compose project from docker-compose.yml, so the demo and
+# scripts/share-demo.ps1 are unaffected.
+#
+# Easiest: from the repository root
+#   .\scripts\share-room.ps1 -Room 1 -SetPassword     set the room's password (you type it)
+#   .\scripts\share-room.ps1 -Room 1                  start the room and get its link
+#
+# By hand, from this folder (deploy/), so that deploy/.env fills the ${...} placeholders:
+#   docker compose -f docker-compose.rooms.yml --profile room1 up -d room1
+#       room 1 on http://127.0.0.1:8011 only (nothing public)
+#   docker compose -f docker-compose.rooms.yml --profile room1 --profile room1-link up -d room1 room1-tunnel
+#       + a random https://....trycloudflare.com link to that room (this publishes it)
+#
+# A room without a password does not start: Compose stops at the missing ROOMn_PASSWORD_HASH
+# and the app itself refuses AM_GUEST_ROOM without a login. Both rooms' values are read when
+# this file is loaded, so a hand-run command needs both rooms' lines in deploy/.env (the
+# script fills in a non-working placeholder for the room you are not starting).
+#
+# What a room container can see: the image (code only) and its own named volume. Nothing
+# from the host is mounted: no backend/.env, no backend/asset_manager.db, no
+# backend/artifacts. Do not add env_file, bind mounts or host paths here. The one host
+# service a room talks to is the local screenshot reader (Ollama), by URL.
+
+name: asset-manager-rooms
+
+x-locked-down: &locked-down
+  read_only: true
+  cap_drop: [ALL]
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+  logging:
+    driver: json-file
+    options:
+      max-size: 10m
+      max-file: "3"
+
+x-room: &room
+  <<: *locked-down
+  build:
+    context: ..
+    dockerfile: Dockerfile
+  image: asset-manager-demo:local
+  # Docker Desktop resolves this name by itself; the entry makes it work on a plain Linux
+  # engine too. It is only used for the screenshot reader below.
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=128m,mode=1777
+  mem_limit: 1g
+  memswap_limit: 1g
+  cpus: 1.5
+  # Threads count as pids: request threads + background fetch pools stay far below this.
+  pids_limit: 512
+  stop_grace_period: 20s
+
+# Every setting is written out here. deploy/.env only fills the ${...} placeholders; it is
+# not handed to the containers, and backend/.env is never read.
+x-room-environment: &room-environment
+  AM_ENV: production
+  AM_DEMO_MODE: "false"
+  # Writable instance lent to a guest: the app refuses to start it without the login below,
+  # as a demo, or with real orders.
+  AM_GUEST_ROOM: "true"
+  AM_LIVE_TRADING: "false"
+  # Real prices. A room is never switched to synthetic data.
+  AM_MARKET_PROVIDER: yfinance
+  AM_STATIC_DIR: /app/static
+  AM_DATABASE_URL: sqlite:////data/room.db
+  # Empty on purpose: trained models carry the owner's holdings, so a room answers
+  # "no model". The folder sits on the volume only so nothing tries to write under /app.
+  AM_ARTIFACTS_DIR: /data/artifacts
+  # JSON arrays. 127.0.0.1 is the container health check, localhost the loopback port; the
+  # third entry is the quick tunnel's public name.
+  AM_ALLOWED_HOSTS: '["localhost","127.0.0.1","*.trycloudflare.com"]'
+  # The frontend is served from the same origin, so no other origin may call the API.
+  AM_CORS_ORIGINS: "[]"
+  AM_RATE_LIMIT_PER_MINUTE: "${ROOM_RATE_LIMIT_PER_MINUTE:-240}"
+  # A trial is short: a guest's login lasts a day, not the week the owner's own app keeps.
+  AM_SESSION_TTL_HOURS: "${ROOM_SESSION_TTL_HOURS:-24}"
+  # Set by Cloudflare's edge for every request that comes through the tunnel.
+  AM_CLIENT_IP_HEADER: CF-Connecting-IP
+  # The owner's contact address is not put into a guest's room: 13F investors are skipped.
+  AM_SEC_USER_AGENT: ""
+  # Screenshot reader: the local model on this PC (free, nothing leaves the PC). No paid
+  # API key is wired into a room, on purpose. "fake" serves a fixed sample statement.
+  AM_IMPORT_EXTRACTOR: "${ROOM_IMPORT_EXTRACTOR:-ollama}"
+  AM_OLLAMA_URL: "${ROOM_OLLAMA_URL:-http://host.docker.internal:11434}"
+  AM_OLLAMA_MODEL: "${ROOM_OLLAMA_MODEL:-qwen2.5vl:7b}"
+  # numpy/scikit-learn size their thread pools by the host's cores, not by the CPU limit:
+  # keep them in line with it.
+  OMP_NUM_THREADS: "2"
+  OPENBLAS_NUM_THREADS: "2"
+
+x-cloudflared: &cloudflared
+  <<: *locked-down
+  image: cloudflare/cloudflared:2026.10.7
+  mem_limit: 256m
+  memswap_limit: 256m
+  cpus: 0.5
+  pids_limit: 128
+
+services:
+  room1:
+    <<: *room
+    profiles: [room1]
+    environment:
+      <<: *room-environment
+      # Login of this room. The hash keeps its $ signs because deploy/.env holds it in single
+      # quotes and Compose substitutes a value only once.
+      AM_AUTH_PASSWORD_HASH: "${ROOM1_PASSWORD_HASH:?room 1 has no password yet - run scripts/share-room.ps1 -Room 1 -SetPassword}"
+      AM_SESSION_SECRET: "${ROOM1_SESSION_SECRET:?room 1 has no session secret yet - run scripts/share-room.ps1 -Room 1 -SetPassword}"
+      # uvicorn believes X-Forwarded-For/-Proto only from this room's tunnel container.
+      FORWARDED_ALLOW_IPS: "${ROOM_SUBNET_PREFIX:-172.30.38}.3"
+    volumes:
+      - room1-data:/data
+    # Loopback of this PC only. Never 0.0.0.0.
+    ports:
+      - "127.0.0.1:${ROOM1_LOCAL_PORT:-8011}:8000"
+    networks:
+      rooms:
+        ipv4_address: ${ROOM_SUBNET_PREFIX:-172.30.38}.2
+
+  # Quick tunnel to room 1. Starting this service publishes the room: the address is random,
+  # changes on every start and is printed in this container's log. It has a profile of its
+  # own so that `--profile room1 up -d` alone never opens a link.
+  room1-tunnel:
+    <<: *cloudflared
+    profiles: [room1-link]
+    command: tunnel --no-autoupdate --url http://room1:8000
+    depends_on:
+      room1:
+        condition: service_healthy
+    networks:
+      rooms:
+        ipv4_address: ${ROOM_SUBNET_PREFIX:-172.30.38}.3
+
+  room2:
+    <<: *room
+    profiles: [room2]
+    environment:
+      <<: *room-environment
+      AM_AUTH_PASSWORD_HASH: "${ROOM2_PASSWORD_HASH:?room 2 has no password yet - run scripts/share-room.ps1 -Room 2 -SetPassword}"
+      AM_SESSION_SECRET: "${ROOM2_SESSION_SECRET:?room 2 has no session secret yet - run scripts/share-room.ps1 -Room 2 -SetPassword}"
+      FORWARDED_ALLOW_IPS: "${ROOM_SUBNET_PREFIX:-172.30.38}.5"
+    volumes:
+      - room2-data:/data
+    ports:
+      - "127.0.0.1:${ROOM2_LOCAL_PORT:-8012}:8000"
+    networks:
+      rooms:
+        ipv4_address: ${ROOM_SUBNET_PREFIX:-172.30.38}.4
+
+  room2-tunnel:
+    <<: *cloudflared
+    profiles: [room2-link]
+    command: tunnel --no-autoupdate --url http://room2:8000
+    depends_on:
+      room2:
+        condition: service_healthy
+    networks:
+      rooms:
+        ipv4_address: ${ROOM_SUBNET_PREFIX:-172.30.38}.5
+
+volumes:
+  # One ledger per room: what that guest entered, plus its price cache. Fixed names so a
+  # single room can be reset (docker volume rm) without touching the other.
+  room1-data:
+    name: asset-manager-room1-data
+  room2-data:
+    name: asset-manager-room2-data
+
+networks:
+  # Fixed addresses so each app can tell its own tunnel from anything else on the bridge.
+  # If the range collides with another network on this PC, change ROOM_SUBNET_PREFIX.
+  rooms:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${ROOM_SUBNET_PREFIX:-172.30.38}.0/28

@@ -12,6 +12,7 @@ answers 422 naming the problem.
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -135,6 +136,41 @@ class ExcludedOut(BaseModel):
     bars: int
 
 
+class RiskContributionOut(BaseModel):
+    """One holding's part in the swing of the mix over a past window (D-039)."""
+
+    symbol: str
+    # The weight the calculation used, in percent of the diagnosis base (equity with cash
+    # when cash is recorded).
+    weight_pct: float
+    # The same weight among the included holdings only (sums to 100), so it can be read
+    # beside `contribution_pct`, which is a share of the swing and also sums to 100.
+    invested_weight_pct: float
+    # The symbol's own annualised volatility over the window's common rows.
+    standalone_vol_pct: float
+    # Share of the portfolio variance. The shares add up to 100; one can be negative (a
+    # holding that moved against the rest).
+    contribution_pct: float
+    # The same split in volatility points, adding up to the window's `annual_vol_pct`.
+    vol_contribution_pct: float
+
+
+class RiskContributionsOut(BaseModel):
+    """Which holdings made the swing of one window. Same rows, weights and covariance as the
+    window itself, so `annual_vol_pct` equals the window's. `items` are sorted by
+    `contribution_pct`, largest first; an excluded symbol has no item."""
+
+    usable: bool
+    reason: str | None
+    rows: int
+    start: date | None
+    end: date | None
+    annual_vol_pct: float
+    coverage_pct: float
+    items: list[RiskContributionOut]
+    excluded: list[ExcludedOut]
+
+
 class RiskWindowOut(BaseModel):
     """Volatility and fixed-weight drawdown of today's mix over one past window. Not a
     forecast: the window and `usable` say what the number rests on."""
@@ -160,6 +196,8 @@ class RiskWindowOut(BaseModel):
     # True when the window's first bar was the peak the drawdown fell from (then
     # `drawdown_peak` is None and the UI says "from the start of the window").
     peak_at_window_start: bool
+    # Each holding's share of this window's swing (D-039).
+    contributions: RiskContributionsOut
 
 
 class ActualRiskOut(BaseModel):
@@ -339,6 +377,9 @@ class LagFlagOut(BaseModel):
     # True when every loaded bar was already at or below the stop: `since` is then the first
     # bar loaded, not the day the price crossed, and `days` is a lower bound (N-COACH-6).
     since_window_start: bool = False
+    # The unit `days` counts in: "거래일" for a stock, "일" for a coin (it trades every day),
+    # by asset class (`strategy/coach.day_unit_ko`, ISSUE-075).
+    day_unit_ko: str = "거래일"
 
 
 class PatternsOut(BaseModel):
@@ -347,6 +388,9 @@ class PatternsOut(BaseModel):
     window_end: date
     trades_considered: int
     trades_without_bars: int
+    # Of the trades in the window, how many carry a roughly picked date ("매수일 추정");
+    # those are left out of date-based checks and are part of `trades_without_bars`.
+    trades_date_estimated: int
     patterns: list[PatternOut]
     monthly: list[MonthCountOut]
     rule_lag: list[LagFlagOut]
@@ -403,3 +447,258 @@ class ReviewOut(BaseModel):
     violations_now: int
     months_available: list[str]
     caveats: list[str]
+
+
+# --- before a buy ("사기 전 확인", D-039) -------------------------------------------------
+
+# ok = inside the policy, warn = inside but close to the limit, over = outside the policy,
+# unknown = an input is missing so nothing was compared (never folded into ok).
+CheckStatus = Literal["ok", "warn", "over", "unknown"]
+CheckEffect = Literal["worse", "same", "better", "unknown"]
+
+
+class PretradeItemOut(BaseModel):
+    """One line of the check. `value` and `limit` share a unit: percent for the caps, class
+    weights and the stop-line risk; won for `cash` (value = the buy, limit = the cash)."""
+
+    code: str  # position_cap | crypto_cap | class_drift | total_risk | below_stop | cash
+    # `below_stop` appears only when the held symbol is already under its stop line before the
+    # buy: value and limit are null and `detail_ko` is the whole sentence (with won prices).
+    # The symbol of `position_cap` and `below_stop`, the asset class of `class_drift`; rows
+    # are keyed by code + subject because `class_drift` appears once per class.
+    subject: str | None
+    status: CheckStatus
+    status_label_ko: str
+    label_ko: str
+    detail_ko: str
+    value: float | None
+    limit: float | None
+    # `status` is the state after the buy. These say what the buy itself did: the state of
+    # the same check before it, and whether the buy moved the figure away from its limit or
+    # target ("worse"), towards it ("better") or not at all.
+    status_before: CheckStatus
+    effect: CheckEffect
+    effect_label_ko: str
+    # Outside the policy before the buy and still after it, without the buy making it
+    # worse: one of the lines `PretradeOut.already_outside` counts.
+    already_outside: bool
+
+
+class ClassAfterOut(BaseModel):
+    """One asset class before and after the buy against its target. The cash row is all
+    None while no cash is recorded."""
+
+    asset_class: str
+    label_ko: str
+    before_pct: float | None
+    after_pct: float | None
+    target_pct: float | None
+    drift_pt: float | None
+    within_band: bool | None
+
+
+class PretradeCountsOut(BaseModel):
+    over: int
+    warn: int
+    unknown: int
+    ok: int
+
+
+class PresetOut(BaseModel):
+    """One "내 기준" choice: its name, a plain blurb, its two main numbers in won (and the
+    coin line), the numbers themselves, and what to know before choosing it."""
+
+    name: Literal["careful", "normal", "bold"]
+    label_ko: str
+    blurb_ko: str
+    summary_ko: str
+    crypto_summary_ko: str
+    max_position_weight_pct: float
+    cut_loss_pct: float
+    max_crypto_weight_pct: float
+    crypto_cut_loss_pct: float
+    drawdown_tolerance_pct: float
+    notes_ko: list[str]
+
+
+class PresetsOut(BaseModel):
+    # The preset the stored policy and rules match; None when a number was changed by hand.
+    current: Literal["careful", "normal", "bold"] | None
+    default: Literal["careful", "normal", "bold"]
+    policy_set: bool
+    # A policy or rule settings row exists: the user chose a standard. False: the numbers are
+    # the app's defaults ("기본 기준(보통)"), never "내가 정한 기준".
+    saved: bool
+    presets: list[PresetOut]
+    # What "견딜 수 있는 하락" means, one plain sentence (`DRAWDOWN_TOLERANCE_EXPLAIN_KO`), so
+    # the "내 기준" screen and the policy form say the same thing.
+    drawdown_tolerance_explain_ko: str
+
+
+class PresetIn(BaseModel):
+    name: Literal["careful", "normal", "bold"]
+
+
+class PriceFactsOut(BaseModel):
+    """The before-buy "이 종목의 지난 가격": facts about the symbol's past closes in won
+    for this amount (the recent change, how far below its 1-year high, the deepest fall
+    in the year and what this amount would have become at it). The sentences are the
+    engine's and are shown as given. `usable=false` with `reason_ko` when there are too
+    few closes or none could be loaded."""
+
+    usable: bool
+    reason_ko: str | None
+    as_of: date | None
+    # How many daily closes back the recent change looks (the same count as the habit check).
+    change_rows: int
+    # The recent change is past the run-up line ("급등 뒤 매수" in the habit check).
+    chasing: bool
+    sentences_ko: list[str]
+    caveats_ko: list[str]
+
+
+class PretradeOut(BaseModel):
+    """What changes against the user's own policy if this amount goes into this symbol at
+    today's price. Arithmetic on the policy and today's values: not a forecast, not advice,
+    nothing is placed or stored."""
+
+    as_of: date
+    symbol: str
+    asset_class: str
+    currency: str
+    buy_krw: float
+    # Today's price in the trade currency (USD, or Upbit won for coins bought in won) and
+    # in won; `approx_qty` = buy ÷ won price, fees left out.
+    price: float
+    price_krw: float
+    approx_qty: float
+    usd_krw: float
+    is_new_symbol: bool
+    holdings_after: int
+    policy_set: bool
+    cash_known: bool
+    cash_as_of: date | None
+    cash_stale: bool
+    equity_before_krw: float
+    equity_after_krw: float
+    invested_before_krw: float
+    invested_after_krw: float
+    # The part of the buy not paid from recorded cash (all of it when cash is unknown).
+    new_money_krw: float
+    buy_pct_equity: float
+    weight_before_pct: float
+    weight_after_pct: float
+    cap_pct: float
+    # Largest buy that still ends at or below the cap, from today's state, and what is left
+    # of it after this buy. A negative `room_after_krw` is how much this buy exceeds that
+    # largest buy; it is NOT the won above the cap after the buy (new money grows the
+    # equity too). The `position_cap` line's `detail_ko` says it in words. None: the cap is
+    # 100% and never binds.
+    room_krw: float | None
+    room_after_krw: float | None
+    crypto_before_pct: float
+    crypto_after_pct: float
+    crypto_cap_pct: float
+    crypto_room_krw: float | None
+    crypto_room_after_krw: float | None
+    usd_before_pct: float
+    usd_after_pct: float
+    classes: list[ClassAfterOut]
+    band_pt: float
+    # The symbol's resolved stop distance from the rule settings, and what this buy adds to
+    # the loss if every stop line were reached. None when it cannot be shown as a number: a
+    # held symbol without its stop line from the rule check, or one already under its stop.
+    cut_loss_pct: float
+    buy_risk_krw: float | None
+    # How `buy_risk_krw` was found: "new_lot" (a symbol not held: buy × cut%, an upper
+    # bound), "rule_check" (a held symbol: its stop line moved with the post-buy average
+    # cost), "no_stop_basis" (held, but the rule check gave no stop line for it).
+    buy_risk_basis: Literal["new_lot", "rule_check", "no_stop_basis"]
+    # A held symbol whose price is already at or under its stop line before the buy.
+    below_stop_before: bool
+    # The held symbol's stop line before and after the buy, in its trade currency.
+    stop_price_before: float | None
+    stop_price_after: float | None
+    # Loss if every stop-loss fired, as a share of the holdings' value (the rule check's
+    # base); None when the current figure could not be computed.
+    total_risk_before_pct: float | None
+    total_risk_after_pct: float | None
+    total_risk_cap_pct: float
+    cash_before_krw: float | None
+    cash_after_krw: float | None
+    cash_shortfall_krw: float | None
+    checks: list[PretradeItemOut]
+    # The worst of `checks` (over > warn > unknown > ok) and how many lines have each. A
+    # line the buy does not touch but that is already outside makes this "over" for any
+    # amount, so the screen leads with the next two instead.
+    status: CheckStatus
+    status_label_ko: str
+    counts: PretradeCountsOut
+    # The worst status among the lines this buy makes worse ("ok" when it worsens nothing
+    # that ends near or outside the policy), and how many lines were outside before the buy
+    # and still are without the buy making them worse.
+    status_from_buy: CheckStatus
+    status_from_buy_label_ko: str
+    already_outside: int
+    headline_ko: str
+    caveats: list[str]
+    # The caveats that belong to one line, keyed by that line's `code` ("cash": the cash
+    # record is old; "total_risk": the rule check skipped symbols). Each is also in
+    # `caveats`; the screen prints it beside its line and not again in the small print.
+    line_notes_ko: dict[str, list[str]]
+    price_facts: PriceFactsOut
+    disclaimer_ko: str
+    checked_at: datetime
+
+
+# --- what-if weights ("비중을 바꿔 보면", D-039) ------------------------------------------
+
+
+class WhatIfSideOut(BaseModel):
+    """One mix through one past window: how much it moved, never what it earned."""
+
+    annual_vol_pct: float
+    swing_1sigma_krw: float
+    max_drawdown_pct: float
+    drawdown_peak: date | None
+    drawdown_trough: date | None
+    peak_at_window_start: bool
+    rows: int
+    start: date | None
+    end: date | None
+    coverage_pct: float
+    excluded: list[ExcludedOut]
+    usable: bool
+    reason: str | None
+
+
+class WhatIfWindowOut(BaseModel):
+    name: str
+    current: WhatIfSideOut
+    what_if: WhatIfSideOut
+
+
+class WhatIfWeightOut(BaseModel):
+    symbol: str
+    current_pct: float
+    what_if_pct: float
+
+
+class WhatIfOut(BaseModel):
+    """Today's weights and the weights the user typed in, side by side over the diagnosis
+    windows. Only volatility and the fixed-weight drawdown: no return figure anywhere
+    (D-039 §4). Held symbols only; whatever the weights leave under 100 is cash."""
+
+    as_of: date
+    # The base of both sides: equity with cash when cash is recorded, else the invested
+    # amount (the same base as the diagnosis).
+    equity_krw: float
+    cash_known: bool
+    weights: list[WhatIfWeightOut]
+    invested_pct: float
+    cash_pct: float
+    current_invested_pct: float
+    current_cash_pct: float
+    windows: list[WhatIfWindowOut]
+    caveats: list[str]
+    disclaimer_ko: str

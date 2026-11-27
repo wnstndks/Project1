@@ -105,3 +105,10 @@ export function daysAgo(days: number, from = new Date()): string {
 
 /** Display ticker: BTC-USD -> BTC. */
 export const displaySymbol = (symbol: string) => symbol.replace(/-USD$/, '')
+
+/**
+ * The day unit for a count of price days: coins trade every day, so "일"; stocks "거래일". The
+ * same rule as the backend's `day_unit_ko` (`strategy/coach.py`), for the places where the
+ * screen words a count itself.
+ */
+export const dayUnitKo = (assetType: string | null | undefined) => (assetType === 'crypto' ? '일' : '거래일')

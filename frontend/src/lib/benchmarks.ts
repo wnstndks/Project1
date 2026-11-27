@@ -51,7 +51,41 @@ export function toggleBenchmark(selected: string[], symbol: string, order = BENC
   return [...next].sort((a, b) => rank(a) - rank(b))
 }
 
-export type BenchmarkRow = { date: string; mine?: number } & Record<string, number | string | undefined>
+/** A value in both currencies, as the server sent it. */
+export type Both = { usd: number; krw: number }
+
+/**
+ * "같은 돈을 S&P500에 넣었다면 지금 ○원": the server's replay of my cash flows into `symbol`
+ * (`/api/portfolio/benchmark`), read at its last date beside my own value on that date. Nothing
+ * is recomputed; this only picks the two last points.
+ * - `ok`: both values, and the date they are for.
+ * - `no_dates`: every trade is on a single day (an import left at "모름(오늘)"), so there is no
+ *   past to compare with yet; the screen asks for a rough buy date instead.
+ * - undefined: no answer yet, or the series is missing or empty.
+ */
+export type SameMoney = { kind: 'ok'; date: string; mine: Both; other: Both } | { kind: 'no_dates' }
+
+export function sameMoneyIn(
+  b: { mine: HistoryPoint[]; benchmarks: BenchmarkSeries[] } | undefined,
+  symbol = 'SPY',
+): SameMoney | undefined {
+  if (!b) return undefined
+  const dates = new Set(b.mine.map((p) => p.date))
+  if (b.mine.length > 0 && dates.size < 2) return { kind: 'no_dates' }
+  const series = b.benchmarks.find((s) => s.symbol === symbol)
+  const last = series?.points.at(-1)
+  if (!last) return undefined
+  const mine = [...b.mine].reverse().find((p) => p.date <= last.date)
+  if (!mine) return undefined
+  return {
+    kind: 'ok',
+    date: last.date,
+    mine: { usd: mine.market_value, krw: mine.market_value_krw },
+    other: { usd: last.value, krw: last.value_krw },
+  }
+}
+
+export type BenchmarkRow ={ date: string; mine?: number } & Record<string, number | string | undefined>
 
 /**
  * One row per date (union of every series, oldest first). `mine` is my portfolio value and each

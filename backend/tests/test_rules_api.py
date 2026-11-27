@@ -21,6 +21,13 @@ from app.services.forecasts import ForecastService
 from app.services.market_data import MarketDataService
 from app.services.portfolio import PortfolioService
 from app.services.rules import RuleService
+from app.strategy.rules import (
+    NO_CASH_NOTE_KO,
+    PROB_CAVEAT_KO,
+    SELL_CHIP_KO,
+    STATUS_LABELS,
+    weight_room_ko,
+)
 from tests.conftest import TODAY
 
 from .test_portfolio_api import buy, krw_trade
@@ -132,8 +139,12 @@ def test_check_without_holdings_is_empty_but_well_formed(client):
     assert body["total_risk_pct_equity"] is None
     assert body["live_trading"] is False
     assert body["kill_switch"]["tripped"] is False
-    assert body["labels"]["status"]["cut"] == "손절 검토"
-    assert "두 배" in body["labels"]["prob_caveat"]
+    # The engine's own words: a sell review is "a time to look again", never "sell".
+    assert body["labels"]["status"] == dict(STATUS_LABELS)
+    assert body["labels"]["status"]["cut"] == SELL_CHIP_KO
+    # The caveat is words only: no multiplier that could read as more than 100%.
+    assert body["labels"]["prob_caveat"] == PROB_CAVEAT_KO
+    assert "두 배" not in body["labels"]["prob_caveat"]
 
 
 def test_check_reports_each_holding_in_its_own_currency(client):
@@ -156,8 +167,12 @@ def test_check_reports_each_holding_in_its_own_currency(client):
         assert c["status"] in ("cut", "add", "hold")
         assert c["label_ko"] and c["chip_ko"]
         assert c["weight_room_pt"] is not None and c["weight_room_pt"] >= 0
+        assert c["over_cap_pt"] >= 0
+        # One sentence for the room under the cap, the engine's, matching the two numbers.
+        assert c["weight_room_ko"] == weight_room_ko(c["weight_room_pt"], c["over_cap_pt"])
+        assert c["weight_room_ko"] and "0.0%포인트" not in c["weight_room_ko"]
         assert c["risk_pct_equity"] is not None
-        assert c["notes"] == ["현금 기록이 없어 추매 가능 금액을 확인하지 못했습니다"]
+        assert c["notes"] == [NO_CASH_NOTE_KO]
         assert c["bars"] > 0 and c["history_error"] is None
         # No trained model: the reference probability is absent and says why.
         assert c["cut_prob_1m"] is None and c["cut_prob_1m_label"] is None

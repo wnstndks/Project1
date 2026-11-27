@@ -26,6 +26,9 @@ dev = [
     "httpx2>=2.14.0",
     "pytest>=8.2",
     "ruff>=0.6",
+    # Moves the test process's clock for `python -m tests.shifted_clock` (date-independence
+    # check, ISSUE-062). Never imported by app/.
+    "time-machine>=2.14",
 ]
 ml = [
     "lightgbm>=4.7",

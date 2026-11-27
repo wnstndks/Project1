@@ -30,8 +30,11 @@ export function pollDelay(syncing: boolean | undefined, error: unknown, usualMs:
 export function createQueryClient(): QueryClient {
   const onError = (error: unknown) => {
     if (!isAuthRequired(error)) return
+    // What kind of server this is does not change when a session ends: the login page still
+    // has to say it is a guest room (or the demo) before anything is asked again.
     client.setQueryData<AuthSession>(sessionKey, (session) => ({
       demo_mode: session?.demo_mode ?? false,
+      guest_room: session?.guest_room ?? false,
       auth_required: true,
       authenticated: false,
     }))

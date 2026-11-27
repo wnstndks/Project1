@@ -3,11 +3,10 @@ import { useState } from 'react'
 import type { Transaction } from '../api/client'
 import { useDeleteAllTransactions } from '../api/hooks'
 import { AUTH_TEXT } from '../lib/auth'
+import { IMPORT_NOTES } from '../lib/importDates'
 import { useDemoMode } from '../lib/session'
 import { ErrorBox } from './ui'
 
-/** Matches the note the backend puts on screenshot imports. */
-const IMPORT_NOTE = '스크린샷 가져오기'
 
 type Scope = 'all' | 'imports'
 
@@ -16,7 +15,8 @@ export function BulkDelete({ transactions }: { transactions: Transaction[] }) {
   const [pending, setPending] = useState<Scope | null>(null)
   const remove = useDeleteAllTransactions()
   const demo = useDemoMode()
-  const imported = transactions.filter((t) => t.note === IMPORT_NOTE).length
+  // The notes the backend puts on screenshot imports, the "매수일 추정" one included.
+  const imported = transactions.filter((t) => t.note !== null && IMPORT_NOTES.includes(t.note)).length
   const count = pending === 'imports' ? imported : transactions.length
 
   const button = 'rounded-lg border border-line px-3 py-1.5 text-xs font-medium hover:bg-hover disabled:opacity-50'
@@ -29,7 +29,8 @@ export function BulkDelete({ transactions }: { transactions: Transaction[] }) {
           </span>
           <button
             type="button"
-            className={`${button} text-loss`}
+            // Ink, not the loss blue: a delete is not a loss (ISSUE-078).
+            className={`${button} font-semibold text-ink`}
             disabled={remove.isPending}
             onClick={() => remove.mutate(pending, { onSuccess: () => setPending(null) })}
           >

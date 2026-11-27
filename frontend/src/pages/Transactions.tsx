@@ -12,7 +12,7 @@ import {
 import { BulkDelete } from '../components/BulkDelete'
 import { CorporateActions } from '../components/CorporateActions'
 import { TransactionForm } from '../components/TransactionForm'
-import { Card, ErrorBox, Muted, SegmentedControl } from '../components/ui'
+import { Card, CARD_BLEED, CARD_PX, ErrorBox, Muted, SegmentedControl } from '../components/ui'
 import { AUTH_TEXT } from '../lib/auth'
 import { useMoney } from '../lib/currency'
 import { displaySymbol, formatDate, formatQty } from '../lib/format'
@@ -107,7 +107,8 @@ export function Transactions() {
                     </div>
                   </div>
                   <div className="flex items-center gap-3">
-                    <span className="num text-[15px] font-semibold text-danger" title={PRICE_CHECK_REASON}>
+                    {/* Amber: the price to check, not a gain. A red number here read as one. */}
+                    <span className="num text-[15px] font-semibold text-warn" title={PRICE_CHECK_REASON}>
                       {money(t, t.price)}
                     </span>
                     <button
@@ -156,24 +157,24 @@ export function Transactions() {
         ) : (
           <>
           <BulkDelete transactions={transactions.data} />
-          <div className="-mx-5 overflow-x-auto">
+          <div className={`${CARD_BLEED} overflow-x-auto`}>
             <table className="w-full min-w-[760px] text-sm">
               <thead>
                 <tr className="border-b border-line text-left text-xs text-muted">
-                  <th className="px-5 py-2 font-medium">거래일</th>
+                  <th className={`${CARD_PX} py-2 font-medium`}>거래일</th>
                   <th className="px-3 py-2 font-medium">종목</th>
                   <th className="px-3 py-2 font-medium">구분</th>
                   <th className="px-3 py-2 text-right font-medium">수량</th>
                   <th className="px-3 py-2 text-right font-medium">단가</th>
                   <th className="px-3 py-2 text-right font-medium">금액</th>
                   <th className="px-3 py-2 text-right font-medium">수수료</th>
-                  <th className="px-5 py-2 text-right font-medium" aria-label="작업" />
+                  <th className={`${CARD_PX} py-2 text-right font-medium`} aria-label="작업" />
                 </tr>
               </thead>
               <tbody className="num">
                 {rows.map((t) => (
                   <tr key={t.id} className="border-b border-line last:border-0 hover:bg-hover">
-                    <td className="px-5 py-2.5 whitespace-nowrap text-ink-2" title={t.trade_date}>
+                    <td className={`${CARD_PX} py-2.5 whitespace-nowrap text-ink-2`} title={t.trade_date}>
                       {formatDate(t.trade_date, 'short')}
                     </td>
                     <td className="px-3 py-2.5">
@@ -182,7 +183,8 @@ export function Transactions() {
                       </Link>
                       {t.note && <span className="ml-2 text-xs text-muted">{t.note}</span>}
                     </td>
-                    <td className={`px-3 py-2.5 ${t.side === 'buy' ? 'text-gain' : 'text-loss'}`}>
+                    {/* Neutral ink: red and blue are for gains and losses only, and a buy is neither (ISSUE-078). */}
+                    <td className="px-3 py-2.5 font-medium text-ink">
                       {t.side === 'buy' ? '매수' : '매도'}
                     </td>
                     <td className="px-3 py-2.5 text-right">{formatQty(t.quantity)}</td>
@@ -190,7 +192,8 @@ export function Transactions() {
                       {money(t, t.price)}
                       {flagged.has(t.id) && (
                         <span
-                          className="ml-1.5 rounded-md bg-danger/10 px-1.5 py-0.5 text-[11px] font-semibold text-danger"
+                          // Amber, as on the home list and the asset page: the same check in the same colour.
+                          className="ml-1.5 rounded-md bg-warn-soft px-1.5 py-0.5 text-[13px] font-semibold text-warn"
                           title={PRICE_CHECK_REASON}
                         >
                           단가 확인
@@ -199,11 +202,11 @@ export function Transactions() {
                     </td>
                     <td className="px-3 py-2.5 text-right font-medium">{money(t, t.quantity * t.price)}</td>
                     <td className="px-3 py-2.5 text-right text-ink-2">{money(t, t.fee)}</td>
-                    <td className="px-5 py-2.5 text-right whitespace-nowrap">
+                    <td className={`${CARD_PX} py-2.5 text-right whitespace-nowrap`}>
                       {confirmId === t.id ? (
                         <>
                           <button
-                            className="mr-2 text-danger hover:underline"
+                            className="mr-2 font-semibold text-ink hover:underline"
                             onClick={() => remove.mutate(t.id, { onSettled: () => setConfirmId(null) })}
                           >
                             삭제 확인

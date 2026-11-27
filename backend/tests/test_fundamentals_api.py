@@ -604,9 +604,10 @@ def test_held_keeps_an_etf_as_unsupported_and_a_failure_as_an_item(client, provi
 
 
 def test_the_server_text_never_judges_a_figure(client, provider):
-    assert "투자 조언이 아닙니다" in DISCLAIMER_KO
-    assert "이 숫자만으로 매수·매도를 판단할 수 없습니다" in DISCLAIMER_KO
-    assert "업종마다 기준이 다릅니다" in DISCLAIMER_KO
+    # The app frame's footer says "투자 조언이 아닙니다" once per screen; no second copy here.
+    assert "투자 조언" not in DISCLAIMER_KO
+    assert "이 숫자만으로 매수·매도를 판단할 수 없어요" in DISCLAIMER_KO
+    assert "업종마다 기준이 달라요" in DISCLAIMER_KO
     for text in (DISCLAIMER_KO, SOURCE_KO, SOURCE_FAKE_KO):
         assert not JUDGING.search(text), text
     assert buy(client, "AAPL", 1, 100).status_code == 201

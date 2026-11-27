@@ -22,26 +22,58 @@ CalendarKind = Literal["xnys", "daily", "weekdays"]
 NEW_YORK = ZoneInfo("America/New_York")
 REGULAR_CLOSE = time(16, 0)
 SETTLE_DELAY = timedelta(minutes=30)
+# The calendar starts here instead of exchange_calendars' default (20 years back), so the
+# long index histories (`assets.INTERNAL_INDEXES`, ^GSPC from 1927-12-30) are checked against
+# real NYSE sessions: the 1933 bank holiday, the 2001-09-11 closure, old holidays such as
+# Lincoln's Birthday (see `_sessions`). Weekdays stood in for sessions before 2006, which
+# made every old holiday look missing. Saturday sessions (the NYSE traded Saturday mornings
+# until 1952) are not modelled, and Yahoo's ^GSPC has no Saturday bars either (checked
+# 2026-11: 0 weekend bars in 1927-12-30..2026-11-25), so the two agree.
+CALENDAR_START = "1927-01-01"
 
 
 @lru_cache
 def _nyse():
-    # Imported lazily: building the calendar takes about a second.
+    # Imported lazily: building the calendar takes well under a second.
     import exchange_calendars as xc
 
-    return xc.get_calendar("XNYS")
+    return xc.get_calendar("XNYS", start=CALENDAR_START)
+
+
+@lru_cache
+def _sessions() -> frozenset[date]:
+    """NYSE sessions in the calendar's window, as dates.
+
+    exchange_calendars 4.13 leaves its regular holidays out of the session list only from
+    1970-01-01 on. Before that, New Year's Day, Christmas, Lincoln's Birthday, Election Day
+    and the rest are listed as sessions (426 dates in 1927-1969), while its ad hoc closures
+    (the 1933 bank holiday, 1945 V-J days) are applied. Its holiday rules give the right
+    dates, so they are removed here; from 1970 on this removes nothing. Checked 2026-11
+    against Yahoo ^GSPC 1927-12-30..2026-11-25: every session has a bar and no bar falls on a
+    non-session.
+    """
+    cal = _nyse()
+    sessions = pd.DatetimeIndex(cal.sessions).tz_localize(None)
+    holidays = pd.DatetimeIndex(
+        cal.regular_holidays.holidays(cal.first_session, cal.last_session)
+    ).normalize()
+    return frozenset(sessions[~sessions.isin(holidays)].date)
 
 
 def is_24_7(symbol: str) -> bool:
     return trades_every_day(symbol) or symbol == FX_USDKRW
 
 
-def _is_session(d: date) -> bool:
+def _in_window(ts: pd.Timestamp) -> bool:
     cal = _nyse()
-    ts = pd.Timestamp(d)
-    if cal.first_session <= ts <= cal.last_session:
-        return cal.is_session(ts)
-    # Outside the calendar's ~20-year window (old news, far-off dates): weekdays only.
+    return bool(cal.first_session <= ts <= cal.last_session)
+
+
+def _is_session(d: date) -> bool:
+    if _in_window(pd.Timestamp(d)):
+        return d in _sessions()
+    # Outside the calendar's window (before CALENDAR_START, or more than a year ahead):
+    # weekdays only.
     return d.weekday() < 5
 
 
@@ -49,11 +81,10 @@ def nyse_close_utc(d: date) -> datetime | None:
     """Session close for a NYSE trading day (early closes included); None on holidays."""
     if not _is_session(d):
         return None
-    cal = _nyse()
     ts = pd.Timestamp(d)
-    if not cal.first_session <= ts <= cal.last_session:
+    if not _in_window(ts):
         return datetime.combine(d, REGULAR_CLOSE, tzinfo=NEW_YORK).astimezone(UTC)
-    return cal.session_close(ts).to_pydatetime()
+    return _nyse().session_close(ts).to_pydatetime()
 
 
 def us_close_utc(d: date) -> datetime:
@@ -116,10 +147,10 @@ def expected_dates(symbol: str, start: date, end: date) -> list[date]:
     if kind == "weekdays":
         return [d.date() for d in days if d.dayofweek < 5]
     cal = _nyse()
-    lo, hi = max(days[0], cal.first_session), min(days[-1], cal.last_session)
-    sessions = set(cal.sessions_in_range(lo, hi).tz_localize(None)) if lo <= hi else set()
+    lo, hi = cal.first_session, cal.last_session
+    sessions = _sessions()
     # Outside the calendar's window: weekdays, as in _is_session.
-    return [d.date() for d in days if d in sessions or (not lo <= d <= hi and d.dayofweek < 5)]
+    return [d.date() for d in days if (d.date() in sessions if lo <= d <= hi else d.dayofweek < 5)]
 
 
 def last_final_date(symbol: str, on_or_before: date, now_utc: datetime) -> date | None:

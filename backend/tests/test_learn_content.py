@@ -145,10 +145,53 @@ def make_lesson(body: int = 900, **over) -> Lesson:
 # --- catalog ------------------------------------------------------------------------------------
 
 
-def test_planned_ids_are_fourteen_unique_kebab_ids():
-    assert len(PLANNED_LESSON_IDS) == 14
-    assert len(set(PLANNED_LESSON_IDS)) == 14
+BEGINNER_LESSON_IDS = ("etf-and-index", "sp500-first", "reading-company-numbers")
+# Valuation verdicts the company-numbers lesson and the glossary must not use (D-036 card rule).
+JUDGEMENT_RE = re.compile(r"저평가|고평가|싸다|비싸다|싸게|비싸게|싼 |비싼|헐값|거품")
+
+
+def test_planned_ids_are_eighteen_unique_kebab_ids():
+    """The D-034 table of 14, the three beginner lessons of plan L-2 and the past-crashes
+    lesson of plan M-B."""
+    assert len(PLANNED_LESSON_IDS) == 18
+    assert len(set(PLANNED_LESSON_IDS)) == 18
     assert all(ID_RE.match(i) for i in PLANNED_LESSON_IDS)
+    assert set(BEGINNER_LESSON_IDS) <= set(PLANNED_LESSON_IDS)
+
+
+def test_catalog_reads_beginner_lessons_first():
+    """A first-time investor meets ETF, index and S&P500 before sizing and stop rules, and
+    every basic lesson comes before every intermediate one."""
+    assert PLANNED_LESSON_IDS[:3] == ("etf-and-index", "sp500-first", "diversification-basics")
+    levels = [LESSONS[i].level for i in PLANNED_LESSON_IDS if i in LESSONS]
+    assert levels == sorted(levels, key=LESSON_LEVELS.index)
+
+
+def test_default_first_topics_are_the_beginner_basics():
+    assert DEFAULT_FIRST_TOPICS == ("etf-and-index", "sp500-first", "diversification-basics")
+    assert all(LESSONS[i].level == "basic" for i in DEFAULT_FIRST_TOPICS)
+
+
+def test_beginner_lessons_are_basic_and_unlinked_to_skills():
+    """The three beginner lessons explain concepts; no habit evidence points at them."""
+    for lesson_id in BEGINNER_LESSON_IDS:
+        lesson = LESSONS[lesson_id]
+        assert lesson.level == "basic"
+        assert lesson.skill_codes == () and lesson.watch_kinds == ()
+
+
+def test_sp500_lesson_does_not_call_anything_the_market_average():
+    """CLAUDE.md: the forecast baseline is a statistical baseline, never "시장 평균"."""
+    lesson = LESSONS["sp500-first"]
+    for text in iter_strings(lesson):
+        assert "시장 평균" not in text, text
+    assert any("통계 기준선" in t for t in lesson.prose())
+
+
+def test_company_numbers_lesson_has_no_valuation_verdicts():
+    lesson = LESSONS["reading-company-numbers"]
+    for text in iter_strings(lesson):
+        assert not JUDGEMENT_RE.search(text), text
 
 
 def test_catalog_follows_planned_order_and_keys_match_ids():
@@ -356,6 +399,63 @@ def test_no_banned_or_grading_words_anywhere(lesson: Lesson):
 
 
 @each_lesson
+def test_trading_day_windows_are_written_as_trading_days(lesson: Lesson):
+    """The app writes price windows as "N거래일" (plan L principle 6), never the chart word 봉."""
+    for text in iter_strings(lesson):
+        assert "봉" not in text, text
+
+
+@each_lesson
+def test_plain_words_for_classes_and_points(lesson: Lesson):
+    """Beginner wording (plan L-7): "주식·코인·현금" or "목표 비중" instead of 자산군, and
+    "%포인트" instead of "%p"."""
+    for text in iter_strings(lesson):
+        assert "자산군" not in text, text
+        assert "%p" not in text, text
+
+
+# Names the glossary and the app screens replaced (plan L: one name per idea). A lesson that
+# still says one of these teaches a word the reader will not find on any screen.
+OLD_NAMES = {
+    "종목 상한": "한 종목 최대 비중",
+    "비중 상한": "한 종목 최대 비중",
+    "코인 상한": "코인 전체 최대 비중",
+    "합산 상한": "코인 전체 최대 비중",
+    "손절가": "손절선",
+    "손절 기준": "손절선",
+    "낙폭": "고점 대비 하락",
+}
+
+
+@each_lesson
+def test_lessons_use_the_glossary_names(lesson: Lesson):
+    for text in iter_strings(lesson):
+        for old, new in OLD_NAMES.items():
+            assert old not in text, f"{old!r} -> {new!r}: {text}"
+        # 변동성 only as the gloss of 흔들림 on first mention: "흔들림(변동성)".
+        assert text.count("변동성") == text.count("흔들림(변동성)"), text
+
+
+# "사고 난 뒤" (after buying) also reads as "after an accident" (사고). Write "산 뒤" instead.
+AMBIGUOUS_PHRASES = ("사고 나", "사고 난")
+
+
+@each_lesson
+def test_lessons_avoid_phrases_that_read_two_ways(lesson: Lesson):
+    for text in iter_strings(lesson):
+        for phrase in AMBIGUOUS_PHRASES:
+            assert phrase not in text, f"{phrase!r}: {text}"
+
+
+def test_rebalancing_lesson_quotes_the_current_habit_label():
+    from app.strategy.skills import SKILL_LABELS_KO
+
+    lesson = LESSONS["rebalancing-bands"]
+    label = SKILL_LABELS_KO["class_drift"]
+    assert any(f"'{label}'" in t for t in lesson.prose()), label
+
+
+@each_lesson
 def test_general_example_uses_only_synthetic_tickers(lesson: Lesson):
     tokens = set(TICKER_TOKEN_PATTERN.findall(lesson.general_example_ko))
     assert tokens <= {"AAA", "BBB"}, tokens
@@ -518,3 +618,94 @@ def test_lesson_structure_limits():
     assert make_lesson(references=(replace(REFS[1], note_ko="자료입니다."), REFS[1]))
     with pytest.raises(ValueError):  # http reference
         make_lesson(references=(replace(REFS[0], url="http://example.org"), REFS[1]))
+
+
+# Rule-check labels the app no longer shows (ISSUE-074). The rule chips now read
+# "팔지 다시 볼 때" / "더 살지 볼 때" / "그대로 두기", and the conditions "손절선 아래",
+# "고점에서 내려옴", "60일 평균 아래"; a lesson naming an old label sends the reader looking
+# for a word no screen has.
+OLD_RULE_LABELS_RE = re.compile(r"손절 검토|추세 이탈|이익 보전|추매 검토|매도 검토|관망")
+
+
+@each_lesson
+def test_lessons_do_not_use_old_rule_labels(lesson: Lesson):
+    for text in iter_strings(lesson):
+        assert not OLD_RULE_LABELS_RE.search(text), text
+
+
+def test_old_rule_labels_pattern_catches_each_old_label():
+    for old in ("손절 검토", "추세 이탈", "이익 보전 검토", "추매 검토", "매도 검토", "관망"):
+        assert OLD_RULE_LABELS_RE.search(f"규칙 점검은 '{old}'를 보여 줍니다."), old
+    for current in ("팔지 다시 볼 때", "더 살지 볼 때", "그대로 두기", "손절선 아래"):
+        assert not OLD_RULE_LABELS_RE.search(current), current
+
+
+# --- past crashes (plan M-B) ----------------------------------------------------------------------
+
+
+def _date_ko(d) -> str:
+    return f"{d.year}년 {d.month}월 {d.day}일"
+
+
+def test_past_crashes_lesson_is_a_basic_lesson_before_sizing():
+    lesson = LESSONS["past-booms-and-busts"]
+    assert lesson.level == "basic"
+    assert lesson.skill_codes == () and lesson.watch_kinds == ()
+    order = list(PLANNED_LESSON_IDS)
+    assert order.index("past-booms-and-busts") < order.index("position-sizing")
+    assert "past-booms-and-busts" not in DEFAULT_FIRST_TOPICS
+
+
+def test_past_crashes_lesson_uses_the_stress_card_windows():
+    """The lesson and the card "과거 폭락이 지금 내 돈에 오면" show the same peak and trough
+    dates (`strategy/stress.py` SCENARIOS) and the same recovery wording (from the peak)."""
+    from app.strategy.stress import SCENARIOS
+
+    text = " ".join(LESSONS["past-booms-and-busts"].prose())
+    by_id = {s.id: s for s in SCENARIOS}
+    for scenario_id in ("dotcom", "gfc", "crypto2018"):
+        s = by_id[scenario_id]
+        assert _date_ko(s.start) in text, scenario_id
+        assert _date_ko(s.end) in text, scenario_id
+    # Calendar days from the peak, as `durationKo` writes them on the card.
+    for words in ("약 7년 2개월", "약 5년 6개월", "약 2년 11개월"):
+        assert words in text, words
+    for scenario in SCENARIOS:
+        assert scenario.name_ko in text, scenario.name_ko
+
+
+def test_past_crashes_app_section_points_at_the_card():
+    from app.strategy.stress import TITLE_KO
+
+    lesson = LESSONS["past-booms-and-busts"]
+    app_sections = [s for s in lesson.sections if s.kind == "app"]
+    assert [s.route for s in app_sections] == ["/my-standard"]
+    assert any(f"'{TITLE_KO}'" in t for t in app_sections[0].texts())
+    assert any(TITLE_KO in q.prompt_ko for q in lesson.quiz)
+
+
+def test_past_crashes_lesson_claims_no_timing_result():
+    """Timing rules are being tested (plan M-A); the lesson says so and claims nothing."""
+    lesson = LESSONS["past-booms-and-busts"]
+    principle = " ".join(t for s in lesson.sections if s.kind == "principle" for t in s.texts())
+    assert "시험하고" in principle and "아직 결과가 나오지 않았" in principle
+    assert "통했다고 말하지 않습니다" in principle
+
+
+def test_past_crashes_quiz_asks_the_limit_and_the_answer_is_no():
+    lesson = LESSONS["past-booms-and-busts"]
+    limit = next(q for q in lesson.quiz if "다음 폭락 시점을 맞힐 수 있다" in q.prompt_ko)
+    assert limit.choices[limit.answer].startswith("아니다")
+    assert all(c.startswith("그렇다") for i, c in enumerate(limit.choices) if i != limit.answer)
+
+
+def test_past_crashes_figures_are_cited_to_dated_sources():
+    """Each figure sentence cites a reference, and every reference states when it was checked
+    or what year it is from."""
+    lesson = LESSONS["past-booms-and-busts"]
+    for text in lesson.prose():
+        for sentence in sentences(text):
+            if PERCENT_PATTERN.search(sentence) and "AAA" not in sentence:
+                assert FOOTNOTE_PATTERN.search(sentence), sentence
+    for r in lesson.references:
+        assert YEAR_PATTERN.search(r.note_ko) or r.title == "Mutual Funds, Past Performance", r

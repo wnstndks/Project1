@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 
-import { useAssetInfo, useConvertCurrency, useForecast, useHistory, useHoldings, useUsdKrw } from '../api/hooks'
+import { useAssetInfo, useAssetKinds, useConvertCurrency, useForecast, useHistory, useHoldings, useUsdKrw } from '../api/hooks'
+import { KindBadge, KindCaution } from '../components/AssetKindBadge'
 import { CandleChart, type CandleMa } from '../components/CandleChart'
 import { CongressMention } from '../components/CongressTrades'
 import { ForecastPanel } from '../components/ForecastPanel'
@@ -15,6 +16,7 @@ import { AUTH_TEXT, isDemoSymbolRefusal } from '../lib/auth'
 import { useMoney } from '../lib/currency'
 import { daysAgo, displaySymbol, formatQty, formatUsd } from '../lib/format'
 import { isSuspiciousCost } from '../lib/holdings'
+import { BAND_FOLDED_KO, forecastLeads, horizonPhrase } from '../lib/forecast'
 import { DEFAULT_MA_PERIODS, dayChange, fiftyTwoWeek, MA_PERIODS, sma } from '../lib/indicators'
 import { MA_STYLE, type MaLine } from '../lib/priceChart'
 import { changeLabel, quoteTimeLabel } from '../lib/quoteTime'
@@ -45,6 +47,8 @@ export function AssetDetail() {
   const convert = useConvertCurrency()
   const demo = useDemoMode()
   const [confirmConvert, setConfirmConvert] = useState(false)
+  // The fan the user asked to see from inside "이 예측, 믿을 만한가요?" while the numbers are folded.
+  const [bandAsked, setBandAsked] = useState(false)
 
   // Coins in the won view show the Upbit KRW market, the price KRW holdings are valued at.
   const base = info.data?.symbol ?? symbol
@@ -58,6 +62,12 @@ export function AssetDetail() {
   const position = holdings.data?.find((h) => h.symbol === resolved)
   // Only held symbols are forecast; the same query feeds the ForecastPanel below.
   const forecast = useForecast(resolved, position !== undefined)
+  // The fan is drawn on the chart only where a verdict passed, or when the user opened it on purpose.
+  const forecastHorizons = forecast.data?.horizons
+  const leads = forecastLeads(forecastHorizons)
+  const showBand = forecastHorizons !== undefined && (leads || bandAsked)
+  // Stock / ETF / coin and one plain line, the same words the home row shows.
+  const kind = useAssetKinds(resolved ? [resolved] : []).data?.find((k) => k.symbol === resolved)
 
   // Upbit bars are already in KRW; other market prices are USD and use today's rate.
   const krw = currency === 'KRW' && fx !== undefined
@@ -101,7 +111,13 @@ export function AssetDetail() {
   const bars = chart.visible
   const last = chart.all.at(-1)
   const livePrice = position ? pick(position.price, position.price_krw) : last?.close
-  const liveUsd = position ? position.price : last?.close
+  // The dollar price shown beside a won headline. For a symbol that is not held it is the last
+  // bar before conversion: `last.close` is already in the display currency, and printing it with
+  // a "$" showed the won number as dollars. An Upbit bar is won from the start, so it has none.
+  const liveUsd = position ? position.price : upbit ? undefined : allBars?.at(-1)?.close
+  // Not held, won selected, but the rate has not arrived: the bars are still dollars, so the
+  // headline says dollars rather than a dollar number with "원".
+  const headlineInDollars = !position && currency === 'KRW' && !upbit && !krw
   const today = position ? { pct: position.day_change_pct } : dayChange(chart.all)
   // When the price is from: the holding's quote time, or for an unheld symbol its last bar's date.
   const asOf = position?.price_as_of ?? last?.date
@@ -123,14 +139,26 @@ export function AssetDetail() {
   return (
     <div className="space-y-6">
       <div>
-        <Link to="/" className="text-xs text-muted hover:underline">← 홈</Link>
-        <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
           <h1 className="text-2xl font-bold">{ticker}</h1>
-          <span className="text-sm text-muted">{coin ? `${info.data.name} · 코인` : `${info.data.name} · 미국 주식`}</span>
+          {kind ? (
+            <span className="flex flex-wrap items-center gap-x-2 text-sm text-muted">
+              {info.data.name !== ticker && <span>{info.data.name}</span>}
+              <KindBadge kind={kind} />
+            </span>
+          ) : (
+            <span className="text-sm text-muted">{coin ? `${info.data.name} · 코인` : `${info.data.name} · 미국 주식`}</span>
+          )}
         </div>
+        {kind?.one_line_ko && (
+          <p className="mt-1 text-[14px] text-ink-2" data-testid="kind-line">
+            {kind.one_line_ko}
+          </p>
+        )}
+        <KindCaution kind={kind} className="mt-1" />
         {livePrice !== undefined && (
           <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <span className="num text-3xl font-bold">{format(livePrice)}</span>
+            <span className="num text-3xl font-bold">{headlineInDollars ? formatUsd(livePrice) : format(livePrice)}</span>
             {krw && !upbit && liveUsd !== undefined && <span className="num text-sm text-ink-2">{formatUsd(liveUsd)}</span>}
             {quoteTime && <span className="text-sm text-muted">{quoteTime}</span>}
             {today && (
@@ -155,7 +183,8 @@ export function AssetDetail() {
               <Link
                 to="/transactions?check=1"
                 title={`${PRICE_CHECK_REASON}. 스크린샷에서 평균단가를 잘못 읽었을 수 있어요. 거래 페이지에서 수정하세요.`}
-                className="rounded-md bg-danger/10 px-1.5 py-0.5 text-[11px] font-semibold text-danger hover:underline"
+                // Amber, as on the home list: a thing to check. Red is for gains and for errors.
+                className="rounded-md bg-warn-soft px-1.5 py-0.5 text-[13px] font-semibold text-warn hover:underline"
               >
                 단가 확인
               </Link>
@@ -168,7 +197,7 @@ export function AssetDetail() {
       </div>
 
       <Card
-        title="가격과 예측"
+        title={showBand ? '가격과 예측' : '가격'}
         actions={<SegmentedControl label="기간" options={CHART_RANGES} value={range} onChange={setRange} />}
       >
         <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
@@ -210,7 +239,7 @@ export function AssetDetail() {
                 bars={bars}
                 prevClose={chart.prevClose}
                 ma={chart.ma}
-                horizons={forecast.data?.horizons}
+                horizons={showBand ? forecastHorizons : undefined}
                 avgCost={avgCost}
                 extremes={chart.extremes}
                 format={format}
@@ -221,15 +250,19 @@ export function AssetDetail() {
             )}
           </div>
         )}
-        {/* The band itself is explained by the chart's legend and footnote; this only says when it is absent. */}
-        <p className="mt-3 text-xs text-muted">
+        {/* The band itself is explained by the chart's legend and footnote; this only says when it is absent.
+            The "not advice" line is the app frame's footer, once per screen. */}
+        <p className="mt-3 text-[13px] text-muted">
           {view === 'line' && !position
             ? '예측 띠는 보유 종목에만 그려집니다. '
             : view === 'candle'
-              ? '캔들 보기에는 예측 띠가 없습니다. 선 보기로 바꾸면 보입니다. '
-              : ''}
-          {upbit ? '업비트 원화 시세. ' : krw ? '달러 시세를 오늘 환율로 환산했습니다. ' : '달러 시세. '}
-          참고용이며 투자 조언이 아닙니다.
+              ? showBand
+                ? '캔들 보기에는 예측 띠가 없습니다. 선 보기로 바꾸면 보입니다. '
+                : ''
+              : forecastHorizons !== undefined && !showBand
+                ? `${BAND_FOLDED_KO} `
+                : ''}
+          {upbit ? '업비트 원화 시세.' : krw ? '달러 시세를 오늘 환율로 환산했습니다.' : '달러 시세.'}
         </p>
       </Card>
 
@@ -237,10 +270,16 @@ export function AssetDetail() {
         {!holdings.data ? (
           <Muted>불러오는 중…</Muted>
         ) : position ? (
-          <ForecastPanel symbol={resolved} fx={fx} />
+          <ForecastPanel
+            symbol={resolved}
+            fx={fx}
+            bandShown={showBand}
+            onToggleBand={leads ? undefined : () => setBandAsked((v) => !v)}
+          />
         ) : (
           <p className="text-sm text-ink-2">
-            예측은 보유 종목만 계산합니다. 이 종목을 보유하면 다음 거래일·1주·1개월 뒤 가격 범위를 보여 줍니다.
+            {/* A coin trades every day: its first horizon is "내일", not the next session (ISSUE-075). */}
+            예측은 보유 종목만 계산합니다. 이 종목을 보유하면 {horizonPhrase('1d', coin)}·1주·1개월 뒤 가격 범위를 보여 줍니다.
           </p>
         )}
       </Card>
@@ -339,9 +378,8 @@ export function AssetDetail() {
       {/* Published company figures (D-036): facts about the company, after "my position" and before its news. */}
       <FundamentalsCard symbol={resolved} />
 
-      <Card title="최근 해외 뉴스">
-        <NewsCard symbol={resolved} />
-      </Card>
+      {/* The card draws itself, or nothing when there is no news to show (not a developer message). */}
+      <NewsCard symbol={resolved} />
     </div>
   )
 }

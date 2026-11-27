@@ -740,7 +740,6 @@ QUARTERLY_EPS = with_eps([2.2, 2.0, 1.9, 1.9, 1.76])
         {"trailingEps": ..., "trailingPE": ...},
         {"trailingEps": NAN, "trailingPE": "Infinity"},
         # Yahoo says "loss" while the four quarters add up to a profit.
-        {"trailingEps": -1.0, "trailingPE": ...},
         {"trailingPE": 50.0},
         {"mostRecentQuarter": NEWER_QUARTER},
     ],
@@ -784,9 +783,104 @@ def test_yahoo_eps_within_a_percent_is_not_logged(caplog, yahoo_eps):
     ],
 )
 def test_statement_eps_at_or_below_zero_has_no_per_whatever_yahoo_gives(eps, expected):
-    f = parse(quarterly=with_eps(eps), trailingEps=0.5, trailingPE=15.0)
+    f = parse(quarterly=with_eps(eps), trailingEps=..., trailingPE=15.0)
     assert f.eps_trailing == expected  # the loss itself is reported
     assert f.per_trailing is None
+
+
+# --- statement EPS that cannot be Yahoo's figure drifted a little -----------------------------
+# Quarters not restated after a split, an EPS line in another unit, a renamed fiscal year:
+# beyond a factor of 1.5, or with the other sign, neither figure is trusted.
+
+
+@pytest.mark.parametrize(
+    ("yahoo_eps", "kept"),
+    [
+        (8.0 / 1.5, True),  # exactly 1.5: still the same quantity
+        (8.0 * 1.5, True),
+        (5.34, True),
+        (5.33, False),  # 8 / 5.33 = 1.501
+        (12.01, False),
+        (11.99, True),
+        (8.0 * 1.043, True),  # the 4.3% seen on a real ticker
+        (8.0 * 1.02, True),  # the 2.0% seen on a real ticker
+        (8.0 * 0.996, True),  # the 0.4% rounding seen elsewhere
+        (80.0, False),
+        (0.8, False),
+    ],
+)
+def test_statement_eps_is_dropped_beyond_a_factor_of_one_and_a_half(caplog, yahoo_eps, kept):
+    with caplog.at_level(logging.WARNING, logger=yfp.__name__):
+        f = parse(quarterly=QUARTERLY_EPS, trailingEps=yahoo_eps, trailingPE=200.0 / yahoo_eps)
+    if kept:
+        assert (f.eps_trailing, f.per_trailing) == (8.0, 25.0)
+        assert "left out" not in caplog.text
+    else:
+        assert (f.eps_trailing, f.per_trailing) == (None, None)
+        assert "AAA" in caplog.text and "left out" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("eps", "yahoo_eps"),
+    [
+        ([2.2, 2.0, 1.9, 1.9, 1.76], -1.0),  # Yahoo says loss, the quarters a profit
+        ([-0.5, -0.6, 0.1, -0.2, 0.3], 1.2),  # and the other way round
+        ([0.5, -0.5, 0.25, -0.25, 1.0], 0.5),  # statement exactly nothing, Yahoo a profit
+        ([2.2, 2.0, 1.9, 1.9, 1.76], 0.0),  # Yahoo exactly nothing
+        # A loss against Yahoo's zero passes the sign test (neither is > 0) and would reach
+        # the ratio: it must not divide by zero.
+        ([-0.5, -0.6, 0.1, -0.2, 0.3], 0.0),
+        ([-0.5, -0.6, 0.1, -0.2, 0.3], -0.0),
+    ],
+)
+def test_statement_eps_with_the_other_sign_than_yahoos_is_dropped(eps, yahoo_eps):
+    f = parse(quarterly=with_eps(eps), trailingEps=yahoo_eps, trailingPE=15.0)
+    assert (f.eps_trailing, f.per_trailing) == (None, None)
+
+
+def test_loss_on_both_sides_within_the_factor_is_kept():
+    f = parse(quarterly=with_eps([-0.5, -0.6, 0.1, -0.2, 0.3]), trailingEps=-1.0)
+    assert (f.eps_trailing, f.per_trailing) == (-1.2, None)
+
+
+def test_without_yahoos_eps_the_statement_eps_is_used_however_large():
+    f = parse(quarterly=with_eps([0.5, 0.5, 5.0, 5.0, 5.0]), trailingEps=..., trailingPE=...)
+    assert (f.eps_trailing, f.per_trailing) == (11.0, round(200 / 11.0, 4))
+
+
+def test_quarters_not_restated_after_a_split_are_dropped():
+    """A 10-for-1 split two quarters ago: the two older quarters still read 5.00 a share,
+    the newer 0.50. Summed, 11.0 against Yahoo's restated 2.0."""
+    unadjusted = with_eps([0.5, 0.5, 5.0, 5.0, 4.4])
+    f = parse(quarterly=unadjusted, currentPrice=20.0, trailingEps=2.0, trailingPE=10.0)
+    assert (f.eps_trailing, f.per_trailing) == (None, None)
+
+
+ANNUAL_ROWS = ("Total Revenue", "Operating Income", "Net Income", "Diluted EPS")
+LAST_Q_EMPTY = with_eps([NAN, 2.02, 2.01, 2.84, 1.85])
+YAHOO_DRIFTED = {"currentPrice": 355.63, "trailingEps": 9.16, "trailingPE": 38.8242}
+
+
+@pytest.mark.parametrize(
+    ("previous_year_end", "uses_annual"),
+    [
+        ("2025-09-30", True),  # twelve months
+        ("2025-10-15", True),  # 350 days: a 52/53-week year
+        ("2025-12-31", False),  # nine months: the fiscal year end moved
+        ("2025-06-30", False),  # fifteen months
+        (None, False),  # no column before it: the length cannot be told
+    ],
+)
+def test_annual_eps_only_from_a_twelve_month_year(previous_year_end, uses_annual):
+    columns = {Q_ENDS[0]: (37.0e9, 10.5e9, 7.2e9, 8.98)}
+    if previous_year_end is not None:
+        columns[previous_year_end] = (33.0e9, 9.0e9, 6.1e9, 7.46)
+    annual = stmt(columns, rows=ANNUAL_ROWS)
+    f = parse(annual=annual, quarterly=LAST_Q_EMPTY, **YAHOO_DRIFTED)
+    if uses_annual:
+        assert (f.eps_trailing, f.per_trailing) == (8.98, 39.6024)
+    else:  # Yahoo's pair stands in
+        assert (f.eps_trailing, f.per_trailing) == (9.16, 38.8242)
 
 
 def test_fiscal_year_that_ends_with_the_newest_quarter_gives_the_eps():

@@ -24,22 +24,29 @@ import { useMoney } from '../lib/currency'
 import {
   COVERAGE_PHRASE,
   edgeLabels,
+  forecastLeads,
+  HIDE_BAND_KO,
   HORIZON_LABEL,
   horizonPhrase,
   isPastTarget,
   midPhrase,
+  NO_EDGE_LINE_KO,
+  NO_EDGE_TERM_KO,
   pctRange,
   pendingPhrase,
   rangePhrase,
   reasonLabel,
+  SHOW_BAND_KO,
+  UP_PROB_KO,
   worstHorizonVerdict,
   type EdgeTone,
   type Horizon,
 } from '../lib/forecast'
 import { formatDate, formatPct, isoDate } from '../lib/format'
 import { DAY_MS, tickLabel } from '../lib/priceChart'
-import { useDemoMode } from '../lib/session'
-import { Disclosure, ErrorBox, Muted, SegmentedControl } from './ui'
+import { useDemoMode, useGuestRoom } from '../lib/session'
+import { Term } from './Term'
+import { CARD_BLEED, CARD_PX, Disclosure, ErrorBox, Muted, SegmentedControl } from './ui'
 
 const HORIZON_OPTIONS = Object.entries(HORIZON_LABEL).map(([value, label]) => ({ value, label }))
 
@@ -48,11 +55,21 @@ const FORECAST = { label: `당시 예측 범위 (${COVERAGE_PHRASE})`, color: 'v
 
 const day = (d: string) => new Date(`${d}T00:00:00`).getTime()
 
-/** Training controls for the one global model, shared by every page that shows forecasts. */
+/**
+ * Training controls for the one global model, shared by every page that shows forecasts.
+ *
+ * In a guest room (D-038) the server refuses training (`POST /api/forecasts/train` answers 403
+ * `guest_room_not_allowed`), so the button is not drawn at all rather than drawn to fail. Where
+ * there is no model yet, the text around it ("학습하면 … 보여 줍니다") would read as "press the
+ * button", so one quiet line says who can start it; where a model exists ("다시 학습", folded
+ * under the validation record) nothing takes its place.
+ */
 export function TrainButton({ notTrained }: { notTrained: boolean }) {
   const { running, start, status } = useForecastTraining()
   const demo = useDemoMode()
+  const guest = useGuestRoom()
   const job = status.data?.job
+  if (guest) return notTrained ? <p className="text-[13px] text-muted">{AUTH_TEXT.guestNoTraining}</p> : null
   return (
     <div className="space-y-2">
       <button
@@ -77,7 +94,18 @@ export function TrainButton({ notTrained }: { notTrained: boolean }) {
  * full validation record folded under "이 예측, 믿을 만한가요?".
  * The fan chart itself lives on the main price chart (PriceForecastChart).
  */
-export function ForecastPanel({ symbol, fx }: { symbol: string; fx?: number }) {
+export function ForecastPanel({
+  symbol,
+  fx,
+  bandShown = false,
+  onToggleBand,
+}: {
+  symbol: string
+  fx?: number
+  /** Whether the price chart draws the folded fan (only asked for when the numbers do not lead). */
+  bandShown?: boolean
+  onToggleBand?: () => void
+}) {
   const forecast = useForecast(symbol)
   const notTrained = forecast.error instanceof ApiError && forecast.error.code === 'not_trained'
 
@@ -91,7 +119,9 @@ export function ForecastPanel({ symbol, fx }: { symbol: string; fx?: number }) {
   }
   if (forecast.error) return <ErrorBox error={forecast.error} />
   if (!forecast.data) return <Muted>예측을 계산하는 중… (처음에는 수십 초 걸릴 수 있습니다)</Muted>
-  return <ForecastSummary data={forecast.data} symbol={symbol} fx={fx} />
+  return (
+    <ForecastSummary data={forecast.data} symbol={symbol} fx={fx} bandShown={bandShown} onToggleBand={onToggleBand} />
+  )
 }
 
 const CHIP_CLASS: Record<EdgeTone, string> = {
@@ -100,7 +130,19 @@ const CHIP_CLASS: Record<EdgeTone, string> = {
   none: 'border border-line text-muted',
 }
 
-function ForecastSummary({ data, symbol, fx }: { data: SymbolForecast; symbol: string; fx?: number }) {
+function ForecastSummary({
+  data,
+  symbol,
+  fx,
+  bandShown,
+  onToggleBand,
+}: {
+  data: SymbolForecast
+  symbol: string
+  fx?: number
+  bandShown: boolean
+  onToggleBand?: () => void
+}) {
   const { currency, format } = useMoney()
   // Prices are USD; in KRW mode convert at today's rate (the best guess for future rates
   // too). Coins held on Upbit use their Upbit rate, which includes the kimchi premium.
@@ -112,51 +154,89 @@ function ForecastSummary({ data, symbol, fx }: { data: SymbolForecast; symbol: s
   const worst = worstHorizonVerdict(data.horizons)
   const chips = worst ? edgeLabels(worst) : []
   const asOf = data.horizons[0]?.as_of
+  // Unless a verdict passed (`forecastLeads`), the numbers are folded behind the disclosure and
+  // one plain line takes their place: an unproven median read as a prediction (persona review).
+  const leads = forecastLeads(data.horizons)
 
-  return (
-    <div className="space-y-4">
-      {chips.length > 0 && (
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-          <ul className="flex flex-wrap gap-1.5" aria-label="검증 판정">
-            {chips.map((c) => (
-              <li
-                key={c.axis}
-                className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold ${CHIP_CLASS[c.tone]}`}
-              >
-                <span className="font-medium opacity-80">{c.axis}</span>
-                {c.label}
-              </li>
-            ))}
-          </ul>
-          <span className="text-xs text-muted">1일·1주·1개월 공통 (세 기간 중 가장 보수적인 판정)</span>
-        </div>
-      )}
-      <ul className="divide-y divide-line">
+  const chipRow = chips.length > 0 && (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+      <ul className="flex flex-wrap gap-1.5" aria-label="검증 판정">
+        {chips.map((c) => (
+          <li
+            key={c.axis}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold ${CHIP_CLASS[c.tone]}`}
+          >
+            <span className="font-medium opacity-80">{c.axis}</span>
+            {c.label}
+          </li>
+        ))}
+      </ul>
+      <span className="text-xs text-muted">1일·1주·1개월 공통 (세 기간 중 가장 보수적인 판정)</span>
+    </div>
+  )
+  const numbers = (
+    <>
+      <ul className="divide-y divide-line" data-testid="forecast-numbers">
         {data.horizons.map((h) => (
           <HorizonLine key={h.horizon} h={h} coin={coin} format={money} />
         ))}
       </ul>
-      <p className="text-xs text-muted">
+      <p className="text-[13px] text-muted">
         {asOf && `데이터 기준일 ${formatDate(asOf, 'long')} `}
-        {coin ? '일봉 마감(한국 시간 다음 날 오전 9시, 달러 시세 기준)' : '미국 장 마감'}.
+        {coin ? '하루 가격 마감(한국 시간 다음 날 오전 9시, 달러 시세 기준)' : '미국 장 마감'}.
         {coin &&
           currency === 'KRW' &&
           (data.krw_rate
             ? ' 원화는 현재 업비트 가격 비율(김치 프리미엄 포함)로 환산했습니다.'
             : ' 원화는 달러 시세를 오늘 환율로 환산한 값입니다.')}{' '}
-        기준선은 시장 지수가 아니라 단순 통계(방향: 과거에 오른 날 비율, 범위: EWMA 변동성)입니다. 참고용이며 투자
-        조언이 아닙니다.
+        비교 기준은 시장 지수가 아니라 단순한 통계예요.
       </p>
+    </>
+  )
+
+  return (
+    <div className="space-y-4">
+      {leads ? (
+        <>
+          {chipRow}
+          {numbers}
+        </>
+      ) : (
+        <p className="text-[15px] text-ink" data-testid="no-edge-line">
+          <span className="font-semibold">
+            <Term id="no-edge">{NO_EDGE_TERM_KO}</Term>
+          </span>{' '}
+          · {NO_EDGE_LINE_KO}
+        </p>
+      )}
       <Disclosure summary="이 예측, 믿을 만한가요?">
         <div className="space-y-6">
+          {!leads && (
+            <div className="space-y-3">
+              {chipRow}
+              {numbers}
+              {onToggleBand && (
+                <button
+                  type="button"
+                  aria-pressed={bandShown}
+                  onClick={onToggleBand}
+                  className="rounded-lg border border-line px-3 py-1.5 text-[13px] font-medium text-ink-2 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  {bandShown ? HIDE_BAND_KO : SHOW_BAND_KO}
+                </button>
+              )}
+            </div>
+          )}
           <p className="text-sm text-ink-2">
             아래는 모델을 과거 데이터로 시험한 성적입니다. 기준선과 차이가 없으면 &lsquo;우위 없음&rsquo;입니다.
           </p>
           <Verdicts horizons={data.horizons} format={money} />
           <p className="text-xs text-muted">
-            보유 종목과 참조 종목 약 60개를 함께 학습한 LightGBM 분위수 모델이 1일·1주·1개월 뒤 가격의 범위(
-            {COVERAGE_PHRASE})와 오를 확률을 추정합니다. 기준선: 오를 확률은 학습 기간에 오른 날의 비율, 범위는 EWMA
-            변동성 + 두꺼운 꼬리(t분포). 학습 {data.trained_at.slice(0, 16).replace('T', ' ')}.
+            보유 종목과 참조 종목 약 60개의 과거 가격을 함께 배운 예측 모델이 1일·1주·1개월 뒤 가격의 범위(
+            {COVERAGE_PHRASE})와 {UP_PROB_KO}을 추정합니다. 기준선은 시장 지수가 아니라 단순 통계입니다:{' '}
+            {UP_PROB_KO}은 학습 기간에 오른 날의 비율, 범위는 최근 흔들림을 더 무겁게 보고 드물게 크게 움직이는 날까지
+            넣은 값이에요. 학습{' '}
+            {data.trained_at.slice(0, 16).replace('T', ' ')}.
           </p>
           <Validation />
           <Backtest symbol={symbol} />
@@ -205,7 +285,7 @@ function HorizonLine({ h, coin, format }: { h: HorizonForecast; coin: boolean; f
         </div>
         {h.direction_reason === 'edge' ? (
           <div className="text-[13px] text-ink-2">
-            오를 확률 {pct(h.p_up)} <span className="text-muted">(기준선 {pct(h.baseline_p_up)})</span>
+            {UP_PROB_KO} {pct(h.p_up)} <span className="text-muted">(기준선 {pct(h.baseline_p_up)})</span>
           </div>
         ) : (
           // Without a direction edge the probability is not a headline: it stays, dimmed, with the verdict.
@@ -370,14 +450,14 @@ function Validation() {
   return (
     <div>
       <h3 className="mb-2 text-sm font-semibold text-ink-2">검증 성적 (표본 외 · 전체 학습 종목)</h3>
-      <div className="-mx-5 overflow-x-auto">
+      <div className={`${CARD_BLEED} overflow-x-auto`}>
         <table className="num w-full min-w-[560px] text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs text-muted">
-              <th className="px-5 py-2 font-medium">기간</th>
+              <th className={`${CARD_PX} py-2 font-medium`}>기간</th>
               <th className="px-3 py-2 text-right font-medium">범위 적중 (목표 80%)</th>
               <th className="px-3 py-2 text-right font-medium">방향 적중률</th>
-              <th className="px-5 py-2 text-right font-medium">Brier (낮을수록 좋음)</th>
+              <th className={`${CARD_PX} py-2 text-right font-medium`}>Brier (낮을수록 좋음)</th>
             </tr>
           </thead>
           <tbody>
@@ -389,7 +469,7 @@ function Validation() {
               const vol = wf.ewma_t
               return (
                 <tr key={h} className="border-b border-line last:border-0">
-                  <td className="px-5 py-2 font-medium">{HORIZON_LABEL[h]}</td>
+                  <td className={`${CARD_PX} py-2 font-medium`}>{HORIZON_LABEL[h]}</td>
                   <td className="px-3 py-2 text-right">
                     {(m.coverage * 100).toFixed(0)}%{' '}
                     <span className="text-xs text-muted">(기준선 {(vol.coverage * 100).toFixed(0)}%)</span>
@@ -398,7 +478,7 @@ function Validation() {
                     {(m.hit_rate * 100).toFixed(1)}%{' '}
                     <span className="text-xs text-muted">(기준선 {(base.hit_rate * 100).toFixed(1)}%)</span>
                   </td>
-                  <td className="px-5 py-2 text-right">
+                  <td className={`${CARD_PX} py-2 text-right`}>
                     {n(m.brier)} <span className="text-xs text-muted">(기준선 {n(base.brier)})</span>
                   </td>
                 </tr>

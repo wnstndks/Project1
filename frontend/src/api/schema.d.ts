@@ -912,6 +912,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/coach/presets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Presets
+         * @description The three "내 기준" choices and which one is in use.
+         */
+        get: operations["get_presets_api_coach_presets_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/coach/preset": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Put Preset
+         * @description Choose one of the three: its limits go into the policy and the rule settings.
+         */
+        put: operations["put_preset_api_coach_preset_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/coach/diagnosis": {
         parameters: {
             query?: never;
@@ -963,6 +1003,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/coach/pretrade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Pretrade
+         * @description Before a buy (D-039): what this amount changes against the user's own policy. A read:
+         *     nothing is placed or stored, so it also answers in the read-only demo (for the demo's
+         *     own symbols; the `symbol` parameter goes through the demo guard).
+         */
+        get: operations["get_pretrade_api_coach_pretrade_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/coach/what-if": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get What If
+         * @description Today's weights against the ones given, over the diagnosis windows (D-039): how much
+         *     each mix moved and its deepest fall, never a return. Held symbols only.
+         */
+        get: operations["get_what_if_api_coach_what_if_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/coach/stress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Stress
+         * @description Past crashes applied to the money held today (plan M-B): fixed past windows, never a
+         *     forecast. A read: the first call may load long index histories into the price cache.
+         */
+        get: operations["get_stress_api_coach_stress_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/coach/review": {
         parameters: {
             query?: never;
@@ -972,6 +1076,48 @@ export interface paths {
         };
         /** Get Review */
         get: operations["get_review_api_coach_review_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/learn/glossary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Glossary
+         * @description Every word card (static content), in beginner reading order.
+         */
+        get: operations["list_glossary_api_learn_glossary_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/learn/glossary/{term_id}/mine": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Glossary Mine
+         * @description The "내 돈으로 보면" line of one word, from my ledger (a year of closes for `drawdown`, the
+         *     same-day-same-money curve for `sp500`), so it runs off the event loop. 404 for an
+         *     unknown id.
+         */
+        get: operations["get_glossary_mine_api_learn_glossary__term_id__mine_get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1058,6 +1204,26 @@ export interface paths {
         get?: never;
         /** Put Progress */
         put: operations["put_progress_api_learn_progress__lesson_id__put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/fundamentals/kinds": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Asset Kinds
+         * @description Stock / ETF / coin and one plain line per symbol, in the order given.
+         */
+        get: operations["asset_kinds_api_fundamentals_kinds_get"];
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -1197,6 +1363,40 @@ export interface components {
             asset_type: components["schemas"]["AssetType"];
         };
         /**
+         * AssetKindOut
+         * @description What a holding is (plan L, part B): the badge and one plain line from the static ETF
+         *     and sector catalog (`data.etf_catalog`). `one_line_ko` is None when nothing checked can be
+         *     said (an ETF outside the catalog, a stock whose sector is unknown or failed to load).
+         *     `caution_ko` is the daily-reset caution of a leveraged or inverse ETF and must be shown
+         *     next to it.
+         */
+        AssetKindOut: {
+            /** Symbol */
+            symbol: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "stock" | "etf" | "coin";
+            /** Label Ko */
+            label_ko: string;
+            /** One Line Ko */
+            one_line_ko: string | null;
+            /** Caution Ko */
+            caution_ko: string | null;
+            /** Name Ko */
+            name_ko: string | null;
+            /** Short Ko */
+            short_ko: string | null;
+            /** Sector Ko */
+            sector_ko: string | null;
+        };
+        /** AssetKindsOut */
+        AssetKindsOut: {
+            /** Items */
+            items: components["schemas"]["AssetKindOut"][];
+        };
+        /**
          * AssetType
          * @enum {string}
          */
@@ -1333,6 +1533,27 @@ export interface components {
              */
             as_of: string;
         };
+        /**
+         * ClassAfterOut
+         * @description One asset class before and after the buy against its target. The cash row is all
+         *     None while no cash is recorded.
+         */
+        ClassAfterOut: {
+            /** Asset Class */
+            asset_class: string;
+            /** Label Ko */
+            label_ko: string;
+            /** Before Pct */
+            before_pct: number | null;
+            /** After Pct */
+            after_pct: number | null;
+            /** Target Pct */
+            target_pct: number | null;
+            /** Drift Pt */
+            drift_pt: number | null;
+            /** Within Band */
+            within_band: boolean | null;
+        };
         /** ClassStatsOut */
         ClassStatsOut: {
             /** Value Krw */
@@ -1367,6 +1588,11 @@ export interface components {
             trade_date: string;
             /** Rows */
             rows: components["schemas"]["CommitRowIn"][];
+            /**
+             * Date Estimated
+             * @default false
+             */
+            date_estimated: boolean;
         };
         /** CommitOut */
         CommitOut: {
@@ -1389,6 +1615,12 @@ export interface components {
             price: number | string;
             /** Fx Rate */
             fx_rate?: number | string | null;
+            /** Cost Krw */
+            cost_krw?: number | string | null;
+            /** Trade Date */
+            trade_date?: string | null;
+            /** Date Estimated */
+            date_estimated?: boolean | null;
         };
         /** CompareOut */
         CompareOut: {
@@ -1886,6 +2118,67 @@ export interface components {
             /** Disclaimer Ko */
             disclaimer_ko: string;
         };
+        /**
+         * GlossaryLoadErrorOut
+         * @description A term that failed the content contract at import; it is left out of the list.
+         */
+        GlossaryLoadErrorOut: {
+            /** Id */
+            id: string;
+            /** Error */
+            error: string;
+        };
+        /**
+         * GlossaryMineOut
+         * @description "내 돈으로 보면" for one term, from my own ledger and past prices. Facts, not a signal or
+         *     a forecast: no colour or arrow is implied, and the past figures carry `caveat_ko`.
+         *     `available=false` comes with `reason_ko` (no example for this word, nothing held, every
+         *     trade on one day, prices not to be had).
+         */
+        GlossaryMineOut: {
+            /** Term Id */
+            term_id: string;
+            /** Example Kind */
+            example_kind: ("sp500" | "concentration" | "drawdown" | "fx" | "etf") | null;
+            /** Available */
+            available: boolean;
+            /** Lines Ko */
+            lines_ko: string[];
+            /** Caveat Ko */
+            caveat_ko: string | null;
+            /** Reason Ko */
+            reason_ko: string | null;
+        };
+        /** GlossaryOut */
+        GlossaryOut: {
+            /** Terms */
+            terms: components["schemas"]["GlossaryTermOut"][];
+            /** Load Errors */
+            load_errors: components["schemas"]["GlossaryLoadErrorOut"][];
+        };
+        /**
+         * GlossaryTermOut
+         * @description One plain card per word the app uses (`app.learn.glossary`). `example_kind` says
+         *     whether `/glossary/{id}/mine` can show a "내 돈으로 보면" line for it (None: no example).
+         */
+        GlossaryTermOut: {
+            /** Id */
+            id: string;
+            /** Name Ko */
+            name_ko: string;
+            /** Short Ko */
+            short_ko: string;
+            /** Body Ko */
+            body_ko: string;
+            /** Example Kind */
+            example_kind: ("sp500" | "concentration" | "drawdown" | "fx" | "etf") | null;
+            /** Lesson Ids */
+            lesson_ids: string[];
+            /** Aliases */
+            aliases: string[];
+            /** References */
+            references: components["schemas"]["ReferenceOut"][];
+        };
         /** GuruCompareOut */
         GuruCompareOut: {
             guru: components["schemas"]["GuruOut"];
@@ -2233,6 +2526,11 @@ export interface components {
              * @default false
              */
             since_window_start: boolean;
+            /**
+             * Day Unit Ko
+             * @default 거래일
+             */
+            day_unit_ko: string;
         };
         /** LessonOut */
         LessonOut: {
@@ -2449,6 +2747,8 @@ export interface components {
             trades_considered: number;
             /** Trades Without Bars */
             trades_without_bars: number;
+            /** Trades Date Estimated */
+            trades_date_estimated: number;
             /** Patterns */
             patterns: components["schemas"]["PatternOut"][];
             /** Monthly */
@@ -2567,6 +2867,258 @@ export interface components {
             /** Paths */
             paths: number;
         };
+        /** PresetIn */
+        PresetIn: {
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "careful" | "normal" | "bold";
+        };
+        /**
+         * PresetOut
+         * @description One "내 기준" choice: its name, a plain blurb, its two main numbers in won (and the
+         *     coin line), the numbers themselves, and what to know before choosing it.
+         */
+        PresetOut: {
+            /**
+             * Name
+             * @enum {string}
+             */
+            name: "careful" | "normal" | "bold";
+            /** Label Ko */
+            label_ko: string;
+            /** Blurb Ko */
+            blurb_ko: string;
+            /** Summary Ko */
+            summary_ko: string;
+            /** Crypto Summary Ko */
+            crypto_summary_ko: string;
+            /** Max Position Weight Pct */
+            max_position_weight_pct: number;
+            /** Cut Loss Pct */
+            cut_loss_pct: number;
+            /** Max Crypto Weight Pct */
+            max_crypto_weight_pct: number;
+            /** Crypto Cut Loss Pct */
+            crypto_cut_loss_pct: number;
+            /** Drawdown Tolerance Pct */
+            drawdown_tolerance_pct: number;
+            /** Notes Ko */
+            notes_ko: string[];
+        };
+        /** PresetsOut */
+        PresetsOut: {
+            /** Current */
+            current: ("careful" | "normal" | "bold") | null;
+            /**
+             * Default
+             * @enum {string}
+             */
+            default: "careful" | "normal" | "bold";
+            /** Policy Set */
+            policy_set: boolean;
+            /** Saved */
+            saved: boolean;
+            /** Presets */
+            presets: components["schemas"]["PresetOut"][];
+            /** Drawdown Tolerance Explain Ko */
+            drawdown_tolerance_explain_ko: string;
+        };
+        /** PretradeCountsOut */
+        PretradeCountsOut: {
+            /** Over */
+            over: number;
+            /** Warn */
+            warn: number;
+            /** Unknown */
+            unknown: number;
+            /** Ok */
+            ok: number;
+        };
+        /**
+         * PretradeItemOut
+         * @description One line of the check. `value` and `limit` share a unit: percent for the caps, class
+         *     weights and the stop-line risk; won for `cash` (value = the buy, limit = the cash).
+         */
+        PretradeItemOut: {
+            /** Code */
+            code: string;
+            /** Subject */
+            subject: string | null;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "warn" | "over" | "unknown";
+            /** Status Label Ko */
+            status_label_ko: string;
+            /** Label Ko */
+            label_ko: string;
+            /** Detail Ko */
+            detail_ko: string;
+            /** Value */
+            value: number | null;
+            /** Limit */
+            limit: number | null;
+            /**
+             * Status Before
+             * @enum {string}
+             */
+            status_before: "ok" | "warn" | "over" | "unknown";
+            /**
+             * Effect
+             * @enum {string}
+             */
+            effect: "worse" | "same" | "better" | "unknown";
+            /** Effect Label Ko */
+            effect_label_ko: string;
+            /** Already Outside */
+            already_outside: boolean;
+        };
+        /**
+         * PretradeOut
+         * @description What changes against the user's own policy if this amount goes into this symbol at
+         *     today's price. Arithmetic on the policy and today's values: not a forecast, not advice,
+         *     nothing is placed or stored.
+         */
+        PretradeOut: {
+            /**
+             * As Of
+             * Format: date
+             */
+            as_of: string;
+            /** Symbol */
+            symbol: string;
+            /** Asset Class */
+            asset_class: string;
+            /** Currency */
+            currency: string;
+            /** Buy Krw */
+            buy_krw: number;
+            /** Price */
+            price: number;
+            /** Price Krw */
+            price_krw: number;
+            /** Approx Qty */
+            approx_qty: number;
+            /** Usd Krw */
+            usd_krw: number;
+            /** Is New Symbol */
+            is_new_symbol: boolean;
+            /** Holdings After */
+            holdings_after: number;
+            /** Policy Set */
+            policy_set: boolean;
+            /** Cash Known */
+            cash_known: boolean;
+            /** Cash As Of */
+            cash_as_of: string | null;
+            /** Cash Stale */
+            cash_stale: boolean;
+            /** Equity Before Krw */
+            equity_before_krw: number;
+            /** Equity After Krw */
+            equity_after_krw: number;
+            /** Invested Before Krw */
+            invested_before_krw: number;
+            /** Invested After Krw */
+            invested_after_krw: number;
+            /** New Money Krw */
+            new_money_krw: number;
+            /** Buy Pct Equity */
+            buy_pct_equity: number;
+            /** Weight Before Pct */
+            weight_before_pct: number;
+            /** Weight After Pct */
+            weight_after_pct: number;
+            /** Cap Pct */
+            cap_pct: number;
+            /** Room Krw */
+            room_krw: number | null;
+            /** Room After Krw */
+            room_after_krw: number | null;
+            /** Crypto Before Pct */
+            crypto_before_pct: number;
+            /** Crypto After Pct */
+            crypto_after_pct: number;
+            /** Crypto Cap Pct */
+            crypto_cap_pct: number;
+            /** Crypto Room Krw */
+            crypto_room_krw: number | null;
+            /** Crypto Room After Krw */
+            crypto_room_after_krw: number | null;
+            /** Usd Before Pct */
+            usd_before_pct: number;
+            /** Usd After Pct */
+            usd_after_pct: number;
+            /** Classes */
+            classes: components["schemas"]["ClassAfterOut"][];
+            /** Band Pt */
+            band_pt: number;
+            /** Cut Loss Pct */
+            cut_loss_pct: number;
+            /** Buy Risk Krw */
+            buy_risk_krw: number | null;
+            /**
+             * Buy Risk Basis
+             * @enum {string}
+             */
+            buy_risk_basis: "new_lot" | "rule_check" | "no_stop_basis";
+            /** Below Stop Before */
+            below_stop_before: boolean;
+            /** Stop Price Before */
+            stop_price_before: number | null;
+            /** Stop Price After */
+            stop_price_after: number | null;
+            /** Total Risk Before Pct */
+            total_risk_before_pct: number | null;
+            /** Total Risk After Pct */
+            total_risk_after_pct: number | null;
+            /** Total Risk Cap Pct */
+            total_risk_cap_pct: number;
+            /** Cash Before Krw */
+            cash_before_krw: number | null;
+            /** Cash After Krw */
+            cash_after_krw: number | null;
+            /** Cash Shortfall Krw */
+            cash_shortfall_krw: number | null;
+            /** Checks */
+            checks: components["schemas"]["PretradeItemOut"][];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "ok" | "warn" | "over" | "unknown";
+            /** Status Label Ko */
+            status_label_ko: string;
+            counts: components["schemas"]["PretradeCountsOut"];
+            /**
+             * Status From Buy
+             * @enum {string}
+             */
+            status_from_buy: "ok" | "warn" | "over" | "unknown";
+            /** Status From Buy Label Ko */
+            status_from_buy_label_ko: string;
+            /** Already Outside */
+            already_outside: number;
+            /** Headline Ko */
+            headline_ko: string;
+            /** Caveats */
+            caveats: string[];
+            /** Line Notes Ko */
+            line_notes_ko: {
+                [key: string]: string[];
+            };
+            price_facts: components["schemas"]["PriceFactsOut"];
+            /** Disclaimer Ko */
+            disclaimer_ko: string;
+            /**
+             * Checked At
+             * Format: date-time
+             */
+            checked_at: string;
+        };
         /** PreviewOut */
         PreviewOut: {
             /** Broker */
@@ -2615,6 +3167,30 @@ export interface components {
              * @enum {string}
              */
             origin: "screenshot" | "manual";
+        };
+        /**
+         * PriceFactsOut
+         * @description The before-buy "이 종목의 지난 가격": facts about the symbol's past closes in won
+         *     for this amount (the recent change, how far below its 1-year high, the deepest fall
+         *     in the year and what this amount would have become at it). The sentences are the
+         *     engine's and are shown as given. `usable=false` with `reason_ko` when there are too
+         *     few closes or none could be loaded.
+         */
+        PriceFactsOut: {
+            /** Usable */
+            usable: boolean;
+            /** Reason Ko */
+            reason_ko: string | null;
+            /** As Of */
+            as_of: string | null;
+            /** Change Rows */
+            change_rows: number;
+            /** Chasing */
+            chasing: boolean;
+            /** Sentences Ko */
+            sentences_ko: string[];
+            /** Caveats Ko */
+            caveats_ko: string[];
         };
         /**
          * ProgressIn
@@ -2901,6 +3477,50 @@ export interface components {
             /** Caveats */
             caveats: string[];
         };
+        /**
+         * RiskContributionOut
+         * @description One holding's part in the swing of the mix over a past window (D-039).
+         */
+        RiskContributionOut: {
+            /** Symbol */
+            symbol: string;
+            /** Weight Pct */
+            weight_pct: number;
+            /** Invested Weight Pct */
+            invested_weight_pct: number;
+            /** Standalone Vol Pct */
+            standalone_vol_pct: number;
+            /** Contribution Pct */
+            contribution_pct: number;
+            /** Vol Contribution Pct */
+            vol_contribution_pct: number;
+        };
+        /**
+         * RiskContributionsOut
+         * @description Which holdings made the swing of one window. Same rows, weights and covariance as the
+         *     window itself, so `annual_vol_pct` equals the window's. `items` are sorted by
+         *     `contribution_pct`, largest first; an excluded symbol has no item.
+         */
+        RiskContributionsOut: {
+            /** Usable */
+            usable: boolean;
+            /** Reason */
+            reason: string | null;
+            /** Rows */
+            rows: number;
+            /** Start */
+            start: string | null;
+            /** End */
+            end: string | null;
+            /** Annual Vol Pct */
+            annual_vol_pct: number;
+            /** Coverage Pct */
+            coverage_pct: number;
+            /** Items */
+            items: components["schemas"]["RiskContributionOut"][];
+            /** Excluded */
+            excluded: components["schemas"]["ExcludedOut"][];
+        };
         /** RiskOut */
         RiskOut: {
             /** Windows */
@@ -2951,6 +3571,7 @@ export interface components {
             reason: string | null;
             /** Peak At Window Start */
             peak_at_window_start: boolean;
+            contributions: components["schemas"]["RiskContributionsOut"];
         };
         /** RuleCheckAllOut */
         RuleCheckAllOut: {
@@ -3012,6 +3633,29 @@ export interface components {
             risk_pct_equity: number | null;
             /** Weight Room Pt */
             weight_room_pt: number | null;
+            /**
+             * Over Cap Pt
+             * @default 0
+             */
+            over_cap_pt: number;
+            /** Weight Room Ko */
+            weight_room_ko?: string | null;
+            /**
+             * Below Stop
+             * @default false
+             */
+            below_stop: boolean;
+            /**
+             * Stop Basis
+             * @default avg_cost
+             * @enum {string}
+             */
+            stop_basis: "avg_cost" | "trailing";
+            /**
+             * Stop Basis Ko
+             * @default 평균단가 기준
+             */
+            stop_basis_ko: string;
             /** Notes */
             notes: string[];
             /**
@@ -3193,6 +3837,8 @@ export interface components {
             authenticated: boolean;
             /** Demo Mode */
             demo_mode: boolean;
+            /** Guest Room */
+            guest_room: boolean;
         };
         /**
          * Side
@@ -3305,6 +3951,230 @@ export interface components {
             operating_income: number | null;
             /** Net Income */
             net_income: number | null;
+        };
+        /** StressCaveatOut */
+        StressCaveatOut: {
+            /** Code */
+            code: string;
+            /** Text Ko */
+            text_ko: string;
+        };
+        /**
+         * StressHoldingOut
+         * @description One holding in one scenario. `ratio`, `value_trough_krw` and `drop_*` are null exactly
+         *     when the holding was left out (`path == "missing"`, with `missing_reason`).
+         */
+        StressHoldingOut: {
+            /** Symbol */
+            symbol: string;
+            /** Name Ko */
+            name_ko: string | null;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "stock" | "index_etf" | "leveraged_etf" | "coin";
+            /** Value Now Krw */
+            value_now_krw: number;
+            /**
+             * Path
+             * @enum {string}
+             */
+            path: "own" | "proxy" | "leveraged" | "missing";
+            /** Path Label Ko */
+            path_label_ko: string;
+            /** Source */
+            source: string | null;
+            /** Source Name Ko */
+            source_name_ko: string | null;
+            /** Multiple */
+            multiple: number | null;
+            /** Missing Reason */
+            missing_reason: ("not_existed" | "no_data" | "no_fx" | "no_proxy") | null;
+            /** Missing Label Ko */
+            missing_label_ko: string | null;
+            /** Fx Applied */
+            fx_applied: boolean;
+            /** Ratio */
+            ratio: number | null;
+            /** Value Trough Krw */
+            value_trough_krw: number | null;
+            /** Drop Krw */
+            drop_krw: number | null;
+            /** Drop Pct */
+            drop_pct: number | null;
+        };
+        /**
+         * StressLabelsOut
+         * @description Every label and caveat text by code, for legends and small print.
+         */
+        StressLabelsOut: {
+            /** Path Ko */
+            path_ko: {
+                [key: string]: string;
+            };
+            /** Missing Ko */
+            missing_ko: {
+                [key: string]: string;
+            };
+            /** Recovery Ko */
+            recovery_ko: {
+                [key: string]: string;
+            };
+            /** Series Ko */
+            series_ko: {
+                [key: string]: string;
+            };
+            /** Caveats Ko */
+            caveats_ko: {
+                [key: string]: string;
+            };
+        };
+        /** StressOut */
+        StressOut: {
+            /**
+             * As Of
+             * Format: date
+             */
+            as_of: string;
+            /** Title Ko */
+            title_ko: string;
+            /** Intro Ko */
+            intro_ko: string;
+            /** Past Ko */
+            past_ko: string;
+            /** Not Forecast Ko */
+            not_forecast_ko: string;
+            /** Cash Excluded Ko */
+            cash_excluded_ko: string;
+            labels: components["schemas"]["StressLabelsOut"];
+            /** Tolerance Pct */
+            tolerance_pct: number;
+            /** Policy Set */
+            policy_set: boolean;
+            /** Saved */
+            saved: boolean;
+            /**
+             * Fx First
+             * Format: date
+             */
+            fx_first: string;
+            /** Empty */
+            empty: boolean;
+            /** Empty Ko */
+            empty_ko: string | null;
+            /** Total Value Krw */
+            total_value_krw: number;
+            /** Stale */
+            stale: boolean;
+            /** Missing Series */
+            missing_series: components["schemas"]["StressSeriesOut"][];
+            /** Error Ko */
+            error_ko: string | null;
+            /** Unmapped */
+            unmapped: components["schemas"]["StressUnmappedOut"][];
+            /** Scenarios */
+            scenarios: components["schemas"]["StressScenarioOut"][];
+        };
+        /**
+         * StressRecoveryOut
+         * @description How long the scenario's reference series took to close at its prior peak again.
+         */
+        StressRecoveryOut: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "recovered" | "not_yet" | "unknown";
+            /** Label Ko */
+            label_ko: string;
+            /** Reference */
+            reference: string;
+            /** Peak Close */
+            peak_close: number | null;
+            /** Trough Close */
+            trough_close: number | null;
+            /** Recovery Date */
+            recovery_date: string | null;
+            /** Days From Peak */
+            days_from_peak: number | null;
+            /** Days From Trough */
+            days_from_trough: number | null;
+            /** Data End */
+            data_end: string | null;
+        };
+        /** StressScenarioOut */
+        StressScenarioOut: {
+            /** Id */
+            id: string;
+            /** Name Ko */
+            name_ko: string;
+            /**
+             * Start
+             * Format: date
+             */
+            start: string;
+            /**
+             * End
+             * Format: date
+             */
+            end: string;
+            /** Reference */
+            reference: string;
+            /** Reference Name Ko */
+            reference_name_ko: string | null;
+            /**
+             * Fx Mode
+             * @enum {string}
+             */
+            fx_mode: "path" | "fixed" | "missing" | "not_needed";
+            /** Fx Ratio */
+            fx_ratio: number | null;
+            /** Value Now Krw */
+            value_now_krw: number;
+            /** Value Trough Krw */
+            value_trough_krw: number;
+            /** Drop Krw */
+            drop_krw: number;
+            /** Drop Pct */
+            drop_pct: number | null;
+            /** Excluded Value Krw */
+            excluded_value_krw: number;
+            /** Coverage Pct */
+            coverage_pct: number | null;
+            /** Biggest Drop */
+            biggest_drop: string | null;
+            /** Holdings */
+            holdings: components["schemas"]["StressHoldingOut"][];
+            /** Excluded */
+            excluded: components["schemas"]["StressHoldingOut"][];
+            recovery: components["schemas"]["StressRecoveryOut"];
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "inside" | "near" | "over" | "unknown";
+            /** Caveats */
+            caveats: components["schemas"]["StressCaveatOut"][];
+        };
+        /** StressSeriesOut */
+        StressSeriesOut: {
+            /** Key */
+            key: string;
+            /** Name Ko */
+            name_ko: string | null;
+        };
+        /**
+         * StressUnmappedOut
+         * @description An ETF whose tracked index this app does not keep: not given a stand-in.
+         */
+        StressUnmappedOut: {
+            /** Symbol */
+            symbol: string;
+            /** Name Ko */
+            name_ko: string | null;
+            /** Value Krw */
+            value_krw: number;
         };
         /**
          * SummaryOut
@@ -3707,6 +4577,87 @@ export interface components {
             target_pct: number | null;
             /** Cap Pct */
             cap_pct: number;
+        };
+        /**
+         * WhatIfOut
+         * @description Today's weights and the weights the user typed in, side by side over the diagnosis
+         *     windows. Only volatility and the fixed-weight drawdown: no return figure anywhere
+         *     (D-039 §4). Held symbols only; whatever the weights leave under 100 is cash.
+         */
+        WhatIfOut: {
+            /**
+             * As Of
+             * Format: date
+             */
+            as_of: string;
+            /** Equity Krw */
+            equity_krw: number;
+            /** Cash Known */
+            cash_known: boolean;
+            /** Weights */
+            weights: components["schemas"]["WhatIfWeightOut"][];
+            /** Invested Pct */
+            invested_pct: number;
+            /** Cash Pct */
+            cash_pct: number;
+            /** Current Invested Pct */
+            current_invested_pct: number;
+            /** Current Cash Pct */
+            current_cash_pct: number;
+            /** Windows */
+            windows: components["schemas"]["WhatIfWindowOut"][];
+            /** Caveats */
+            caveats: string[];
+            /** Disclaimer Ko */
+            disclaimer_ko: string;
+        };
+        /**
+         * WhatIfSideOut
+         * @description One mix through one past window: how much it moved, never what it earned.
+         */
+        WhatIfSideOut: {
+            /** Annual Vol Pct */
+            annual_vol_pct: number;
+            /** Swing 1Sigma Krw */
+            swing_1sigma_krw: number;
+            /** Max Drawdown Pct */
+            max_drawdown_pct: number;
+            /** Drawdown Peak */
+            drawdown_peak: string | null;
+            /** Drawdown Trough */
+            drawdown_trough: string | null;
+            /** Peak At Window Start */
+            peak_at_window_start: boolean;
+            /** Rows */
+            rows: number;
+            /** Start */
+            start: string | null;
+            /** End */
+            end: string | null;
+            /** Coverage Pct */
+            coverage_pct: number;
+            /** Excluded */
+            excluded: components["schemas"]["ExcludedOut"][];
+            /** Usable */
+            usable: boolean;
+            /** Reason */
+            reason: string | null;
+        };
+        /** WhatIfWeightOut */
+        WhatIfWeightOut: {
+            /** Symbol */
+            symbol: string;
+            /** Current Pct */
+            current_pct: number;
+            /** What If Pct */
+            what_if_pct: number;
+        };
+        /** WhatIfWindowOut */
+        WhatIfWindowOut: {
+            /** Name */
+            name: string;
+            current: components["schemas"]["WhatIfSideOut"];
+            what_if: components["schemas"]["WhatIfSideOut"];
         };
         /** WithholdingIn */
         WithholdingIn: {
@@ -5360,6 +6311,59 @@ export interface operations {
             };
         };
     };
+    get_presets_api_coach_presets_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetsOut"];
+                };
+            };
+        };
+    };
+    put_preset_api_coach_preset_put: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PresetIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PresetsOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_diagnosis_api_coach_diagnosis_get: {
         parameters: {
             query?: never;
@@ -5420,6 +6424,94 @@ export interface operations {
             };
         };
     };
+    get_pretrade_api_coach_pretrade_get: {
+        parameters: {
+            query: {
+                /** @description A US ticker or one of the coins */
+                symbol: string;
+                /** @description The buy, in won */
+                amount_krw: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PretradeOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_what_if_api_coach_what_if_get: {
+        parameters: {
+            query: {
+                /** @description Comma-separated holdings */
+                symbols: string;
+                /** @description Comma-separated weights in percent, in the order of `symbols` */
+                weights_pct: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WhatIfOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_stress_api_coach_stress_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StressOut"];
+                };
+            };
+        };
+    };
     get_review_api_coach_review_get: {
         parameters: {
             query?: {
@@ -5439,6 +6531,57 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_glossary_api_learn_glossary_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryOut"];
+                };
+            };
+        };
+    };
+    get_glossary_mine_api_learn_glossary__term_id__mine_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                term_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlossaryMineOut"];
                 };
             };
             /** @description Validation Error */
@@ -5565,6 +6708,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProgressOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    asset_kinds_api_fundamentals_kinds_get: {
+        parameters: {
+            query?: {
+                /** @description Comma-separated tickers, e.g. my holdings */
+                symbols?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AssetKindsOut"];
                 };
             };
             /** @description Validation Error */

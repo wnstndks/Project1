@@ -2,7 +2,7 @@
 
 import re
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Literal
 
@@ -12,13 +12,19 @@ from app.data.assets import (
     UnsupportedSymbolError,
     normalize_symbol,
 )
+from app.data.calendar import expected_dates
 from app.db.models import AssetType, Currency, Side, Transaction
 from app.schemas.transactions import TransactionIn
 from app.services.errors import DomainError
 from app.services.market_data import MarketDataService, SymbolNotFoundError
 from app.services.portfolio import PortfolioService
 from app.services.screenshot_extractor import ExtractedHolding, HoldingsExtractor, Image
-from app.services.transactions import IMPORT_NOTE, TransactionService
+from app.services.transactions import (
+    IMPORT_NOTE,
+    IMPORT_NOTE_ESTIMATED,
+    TransactionService,
+    current_ticker,
+)
 
 MAX_IMAGES = 5
 MAX_IMAGE_BYTES = 10 * 1024 * 1024
@@ -113,6 +119,23 @@ class CommitRow:
     price: Decimal
     currency: Currency = Currency.USD
     fx_rate: Decimal | None = None
+    # The won purchase amount the screen showed for the whole row, when the dollar price was
+    # derived from it (see `StatementImportService.commit`).
+    cost_krw: Decimal | None = None
+    # This row's own purchase date and whether it is a rough pick, when rows of one commit
+    # were bought at different times (stocks "6개월쯤", coins "이번 달"). None = the commit's.
+    trade_date: date | None = None
+    date_estimated: bool | None = None
+
+
+def _session_on_or_before(row: CommitRow, day: date) -> date:
+    """An estimated buy date that has a close: the last NYSE session on or before `day` for
+    a stock (a weekend or holiday moves back), `day` itself for a coin. The calendar's two
+    weeks always hold a session; if they somehow did not, the date is kept as picked."""
+    if row.asset_type != AssetType.STOCK:
+        return day
+    sessions = expected_dates(row.symbol.strip().upper(), day - timedelta(days=14), day)
+    return sessions[-1] if sessions else day
 
 
 def sniff_image_type(data: bytes) -> str | None:
@@ -338,26 +361,63 @@ class StatementImportService:
         fx_today = Decimal(str(self.market.usd_krw().price))
         return Preview(broker=None, rows=[self._manual_row(r, held, fx_today) for r in rows])
 
-    def commit(self, rows: list[CommitRow], trade_date: date) -> list[Transaction]:
+    def commit(
+        self, rows: list[CommitRow], trade_date: date, date_estimated: bool = False
+    ) -> list[Transaction]:
+        """Record the reviewed rows as buys, all or nothing: every row goes through one
+        `TransactionService.create_many`, so a row that fails leaves nothing written, even
+        when the rows carry different dates.
+
+        `trade_date` and `date_estimated` are the defaults; a row's own `trade_date` /
+        `date_estimated` (one answer per group, e.g. stocks and coins bought at different
+        times) override them for that row.
+
+        `date_estimated`: the user only picked roughly when they bought ("대략 언제 샀어요?").
+        The note then says the date is an estimate, and a stock row moves back to the last
+        US session on or before that date, so its won cost and the "same money in SPY"
+        comparison start from a day that has a close. Coins trade every day and keep it.
+
+        A dollar row that carries `cost_krw` and no rate (a Toss-style screen: only the won
+        purchase amount is shown, and the preview turned it into dollars at TODAY's rate) is
+        re-derived at the trade date's rate: the won amount on screen is the fact to keep,
+        so price = cost_krw ÷ quantity ÷ rate and the rate is recorded with the trade. Left
+        as previewed, a past date would value the same dollars at that day's rate and change
+        the won cost (ISSUE-069)."""
         if not rows:
             raise DomainError("Nothing to import")
-        return self.transactions.create_many(
-            [
+        estimated = [date_estimated if r.date_estimated is None else r.date_estimated for r in rows]
+        dates = []
+        for r, rough in zip(rows, estimated, strict=True):
+            day = r.trade_date or trade_date
+            dates.append(_session_on_or_before(r, day) if rough else day)
+        rederive = [
+            r.currency == Currency.USD and r.fx_rate is None and r.cost_krw is not None
+            for r in rows
+        ]
+        fx_on = self.market.usd_krw_lookup(min(dates)) if any(rederive) else None
+        out: list[TransactionIn] = []
+        for r, day, again, rough in zip(rows, dates, rederive, estimated, strict=True):
+            price, fx_rate = r.price, r.fx_rate if r.currency == Currency.USD else None
+            if again and fx_on is not None and r.cost_krw is not None:
+                rate = fx_on(day)
+                if rate > 0:
+                    price = (r.cost_krw / r.quantity / rate).quantize(Decimal("0.00000001"))
+                    fx_rate = rate.quantize(Decimal("0.000001"))
+            out.append(
                 TransactionIn(
                     asset_type=r.asset_type,
                     symbol=r.symbol,
                     side=Side.BUY,
-                    trade_date=trade_date,
+                    trade_date=day,
                     currency=r.currency,
                     quantity=r.quantity,
-                    price=r.price,
+                    price=price,
                     # A KRW trade's won cost is exact; a separate FX rate would be meaningless.
-                    fx_rate=r.fx_rate if r.currency == Currency.USD else None,
-                    note=IMPORT_NOTE,
+                    fx_rate=fx_rate,
+                    note=IMPORT_NOTE_ESTIMATED if rough else IMPORT_NOTE,
                 )
-                for r in rows
-            ]
-        )
+            )
+        return self.transactions.create_many(out)
 
     def _held(self) -> dict[str, tuple[Decimal, Decimal, Currency]]:
         """Per held symbol: quantity, cost in the trade currency, and that currency."""
@@ -382,7 +442,7 @@ class StatementImportService:
         ticker = r.symbol.strip().upper()
         krw = r.currency == Currency.KRW
         try:
-            symbol = normalize_symbol(r.asset_type, ticker)
+            symbol = current_ticker(r.asset_type, normalize_symbol(r.asset_type, ticker))
         except UnsupportedSymbolError:
             symbol = None  # `_resolve` reports unsupported coins and malformed tickers
 
@@ -564,7 +624,8 @@ class StatementImportService:
         try:
             # Trust the asset type read from the screenshot: "DOGE" listed as a coin must not
             # fall through to a same-named stock ticker.
-            symbol = normalize_symbol(asset_type, h.ticker)
+            # A renamed ETF's former ticker (SPLG → SPYM) resolves to the one with prices.
+            symbol = current_ticker(asset_type, normalize_symbol(asset_type, h.ticker))
         except UnsupportedSymbolError:
             if asset_type == AssetType.CRYPTO:
                 return None, "unsupported", "지원하는 코인은 BTC, ETH, XRP, SOL입니다", None

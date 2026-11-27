@@ -11,34 +11,25 @@ import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from fastapi import Depends
-from sqlalchemy.orm import Session
 
-from app.config import get_settings
 from app.data.calendar import Closure
 from app.data.fake_provider import FakeProvider
-from app.data.provider import MarketDataProvider, UpcomingEvent
+from app.data.provider import UpcomingEvent
 from app.db.models import LessonProgress
-from app.db.session import get_db
-from app.deps import get_artifacts_dir, get_learn_service, get_market_service, get_provider
+from app.deps import get_provider
 from app.learn.catalog import DEFAULT_FIRST_TOPICS, LESSON_LOAD_ERRORS, LESSONS
 from app.learn.model import BANNED_PATTERN, GRADE_PATTERN, SKILL_CODES, WATCH_KINDS
-from app.services.benchmarks import BenchmarkService
-from app.services.coach import CoachService
-from app.services.events import EventService
 from app.services.learn import (
     NO_TRADES_KO,
     SEVERITY_ORDER,
-    LearnService,
     WatchItem,
     build_watch,
     lessons_for_kinds,
 )
-from app.services.market_data import MarketDataService
-from app.services.portfolio import PortfolioService
-from app.services.rules import RuleService
-from app.strategy.skills import LEARN_DISCLAIMER_KO
+from app.strategy.rules import CUT_LOSS_LABEL_KO, STATUS_LABELS, TRAILING_LABEL_KO
+from app.strategy.skills import LEARN_DISCLAIMER_KO, NO_TARGET_CHOSEN_KO
 
+from .clocks import pin_service_clocks
 from .conftest import TODAY
 from .test_coach_api import close_on, put_policy, seed_mixed
 from .test_portfolio_api import buy
@@ -57,23 +48,9 @@ TRADE_CODES = (
 
 @pytest.fixture(autouse=True)
 def _fixed_clock(client, tmp_path):
-    client.app.dependency_overrides[get_artifacts_dir] = lambda: tmp_path
-
-    def learn(
-        db: Session = Depends(get_db),
-        market: MarketDataService = Depends(get_market_service),
-        provider: MarketDataProvider = Depends(get_provider),
-    ) -> LearnService:
-        settings = get_settings()
-        clock = lambda: TODAY  # noqa: E731
-        portfolio = PortfolioService(db, market, today=clock)
-        rules = RuleService(db, market, portfolio, settings, forecasts=None, today=clock)
-        benchmarks = BenchmarkService(db, market, portfolio, today=clock)
-        coach = CoachService(db, market, portfolio, rules, benchmarks, settings, today=clock)
-        events = EventService(db, provider, today=clock, source="fake")
-        return LearnService(db, coach, rules, events=events, settings=settings, today=clock)
-
-    client.app.dependency_overrides[get_learn_service] = learn
+    """No forecast model; learn, coach, rules, events and every other clocked service on the
+    provider's `today` (events from the fake calendar), from the one shared helper."""
+    pin_service_clocks(client.app, TODAY, tmp_path)
 
 
 def assert_honest(body: object) -> None:
@@ -280,7 +257,7 @@ def test_skills_after_three_trades_counts_them_and_names_the_window(client):
     assert conc["sample_n"] == 3 and conc["window_start"] is None
     assert conc["level"] in ("strong", "some", "none")
     assert any(line["text_ko"].startswith("가장 큰 종목 ") for line in conc["lines"])
-    assert any(line["text_ko"].startswith("코인 비중 ") for line in conc["lines"])
+    assert any(line["text_ko"].startswith("코인 전체 비중 ") for line in conc["lines"])
     for line in conc["lines"]:
         assert line["n"] == 3
 
@@ -312,7 +289,8 @@ def test_skills_class_drift_sample_is_the_holdings_count_even_without_a_policy(c
     seed_mixed(client)
     body = client.get("/api/learn/skills").json()
     drift = by_code(body)["class_drift"]
-    assert drift["level"] == "insufficient" and drift["caveat_ko"] == "정책을 아직 적지 않았어요."
+    # Without a saved policy there is no target to drift from (the engine's own words).
+    assert drift["level"] == "insufficient" and NO_TARGET_CHOSEN_KO in drift["caveat_ko"]
     assert drift["sample_n"] == 3 and drift["window_start"] is None
     assert len(drift["lines"]) == 1 and drift["lines"][0]["n"] == 3
     assert drift["lines"][0]["text_ko"].startswith("지금 주식 ")
@@ -385,7 +363,10 @@ def test_week_without_trades_lists_the_setup_items_only(client):
     assert body["start"] == TODAY.isoformat()
     assert body["end"] == (TODAY + timedelta(days=7)).isoformat()
     got = kinds(body)
-    assert "policy_unset" in got and "cash_missing" in got
+    # No "save a policy / enter cash" reminders (plan L): with nothing held there is nothing
+    # to check this week but the market calendar.
+    assert not {"policy_unset", "cash_missing", "cash_stale"} & set(got)
+    assert set(got) <= {"market_closure"}
     # Nothing held: no rule items, no calendar items, no stale symbols.
     assert not {"rule_triggered", "rule_near_cut", "rule_near_add", "near_cap"} & set(got)
     assert not {"earnings", "ex_dividend", "events_stale"} & set(got)
@@ -395,8 +376,6 @@ def test_week_without_trades_lists_the_setup_items_only(client):
         assert item["severity"] in SEVERITY_ORDER
         assert item["title_ko"]
         assert item["date"] is None or item["date"] >= TODAY.isoformat()
-        if item["kind"] in ("policy_unset", "cash_missing"):
-            assert item["route"] == "/coach" and item["severity"] == "setup"
     assert body["disclaimer_ko"] == LEARN_DISCLAIMER_KO
     assert body["caveats"]
     assert_honest(body)
@@ -449,7 +428,9 @@ def check(symbol: str, status: str = "hold", **over) -> dict:
     row = {
         "symbol": symbol,
         "status": status,
-        "label_ko": {"cut": "손절 검토", "add": "추매 검토", "hold": "관망"}[status],
+        "label_ko": {"cut": TRAILING_LABEL_KO, "add": STATUS_LABELS["add"], "hold": "그대로 두기"}[
+            status
+        ],
         "cut_distance_pct": -20.0,
         "add_distance_pct": None,
         "weight_room_pt": 10.0,
@@ -478,7 +459,6 @@ def test_build_watch_orders_by_severity_date_symbol_and_applies_the_boundaries()
         pending_actions=2,
         suspicious_count=0,
         kill_tripped=True,
-        policy_set=True,
         cash_missing=False,
         cash_stale=False,
         stale_symbols=[],
@@ -497,13 +477,48 @@ def test_build_watch_orders_by_severity_date_symbol_and_applies_the_boundaries()
     near_cut = items[2]
     assert near_cut.symbol == "AAA" and near_cut.title_ko == "AAA 손절선까지 5.0%"
     assert near_cut.severity == "soon" and near_cut.route == "/rules"
-    assert items[3].title_ko == "BBB 추매선까지 2.0%"
+    assert items[3].title_ko == "BBB 추가 매수 가격까지 2.0%"
     earnings = items[4]
     assert earnings.date == d + timedelta(days=2) and earnings.estimated is True
     assert earnings.lesson_id == "earnings-week" and earnings.symbol == "AAA"
-    assert items[5].title_ko == "AAA 비중 상한까지 1.5%p" and items[5].severity == "setup"
+    assert items[5].title_ko == "AAA 한 종목 최대 비중까지 1.5%포인트"
+    assert items[5].severity == "setup"
     assert items[6].date == d + timedelta(days=5) and items[6].route is None
     assert items[1].title_ko == "확인이 필요한 배당·액면분할 2건"
+
+
+def test_build_watch_names_stop_by_below_stop_and_coins_by_their_short_name():
+    """`below_stop` alone makes "손절선 아래" (the field home and the chips count), and a coin is
+    written `BBB`, not `BBB-USD`, in the words; the item's `symbol` keeps the full ticker."""
+    items = build_watch(
+        today=TODAY,
+        days=7,
+        events=[],
+        checks=[
+            # In a loss under the recent-high stop: below_stop, whatever the label says.
+            check("AAA", "cut", below_stop=True, label_ko=CUT_LOSS_LABEL_KO),
+            # The recent-high stop hit while in a profit: not below the stop.
+            check("CCC", "cut", below_stop=False),
+            check("BBB-USD", cut_distance_pct=-2.0, weight_room_pt=0.0, over_cap_pt=3.0),
+        ],
+        closures=[],
+        pending_actions=0,
+        suspicious_count=0,
+        kill_tripped=False,
+        cash_missing=False,
+        cash_stale=False,
+        stale_symbols=["DDD-USD", "KRW-EEE"],
+    )
+    titles = {(i.kind, i.symbol): i.title_ko for i in items}
+    assert titles[("rule_triggered", "AAA")] == f"AAA {CUT_LOSS_LABEL_KO}"
+    assert titles[("rule_triggered", "CCC")] == f"CCC {TRAILING_LABEL_KO}"
+    assert titles[("rule_near_cut", "BBB-USD")] == "BBB 손절선까지 2.0%"
+    assert titles[("rule_triggered", "BBB-USD")] == "BBB 한 종목 최대 비중 넘음"
+    stale = next(i for i in items if i.kind == "events_stale")
+    # The won quote form ("KRW-EEE") reads the same short name as the dollar one.
+    assert stale.detail_ko.startswith("DDD, EEE ·")
+    for i in items:
+        assert "-USD" not in i.title_ko + i.detail_ko and "KRW-" not in i.title_ko + i.detail_ko
 
 
 def test_build_watch_reuses_the_rule_label_and_skips_near_items_for_a_fired_rule():
@@ -519,30 +534,72 @@ def test_build_watch_reuses_the_rule_label_and_skips_near_items_for_a_fired_rule
         pending_actions=0,
         suspicious_count=3,
         kill_tripped=False,
-        policy_set=False,
         cash_missing=True,
         cash_stale=True,
         stale_symbols=["BBB", "AAA", "BBB"],
     )
     got = [(i.kind, i.symbol) for i in items]
-    # Within a severity, undated items sort as today and an empty symbol first; ties keep
-    # the building order (policy before cash).
+    # Within a severity, undated items sort as today and an empty symbol first. No reminder
+    # to save a policy or enter cash (plan L).
     assert got == [
         ("suspicious_trade", None),
         ("rule_triggered", "AAA"),
         ("rule_triggered", "BBB"),
         ("events_stale", None),
-        ("policy_unset", None),
-        ("cash_missing", None),
     ]
-    assert items[1].title_ko == "AAA 손절 검토" and items[2].title_ko == "BBB 추매 검토"
+    assert items[1].title_ko == f"AAA {TRAILING_LABEL_KO}"
+    assert items[2].title_ko == f"BBB {STATUS_LABELS['add']}"
     assert items[0].title_ko == "단가 확인이 필요한 거래 3건"
     assert items[0].route == "/transactions?check=1"
     stale = items[3]
     assert stale.title_ko == "2종목 일정을 최신으로 못 받았어요"
     assert stale.detail_ko.startswith("AAA, BBB")
-    # `cash_stale` is not reported on top of `cash_missing`.
+    # `cash_stale` needs a cash record the user entered: none here.
     assert "cash_stale" not in {i.kind for i in items}
+    stale_cash = empty_watch(cash_stale=True)
+    assert [i.kind for i in stale_cash] == ["cash_stale"]
+    assert stale_cash[0].severity == "setup" and stale_cash[0].route == "/coach"
+    assert "자산군" not in stale_cash[0].title_ko + stale_cash[0].detail_ko
+
+
+def test_build_watch_never_calls_a_weight_over_its_cap_near():
+    """Over the cap is a fact ("넘음"), not "근접": a `rule_triggered` item with the excess,
+    linked to the lesson that explains `near_cap`. At the cap (room 0, nothing over) stays
+    `near_cap` and says "닿았어요" instead of "0.0%포인트"."""
+    items = build_watch(
+        today=TODAY,
+        days=7,
+        events=[],
+        checks=[
+            check("AAA", weight_room_pt=0.0, over_cap_pt=3.04),
+            check("BBB", weight_room_pt=0.0, over_cap_pt=0.0),
+            check("CCC", weight_room_pt=0.0),  # an older row without `over_cap_pt`
+            check("DDD", weight_room_pt=1.2, over_cap_pt=0.0),
+        ],
+        closures=[],
+        pending_actions=0,
+        suspicious_count=0,
+        kill_tripped=False,
+        cash_missing=False,
+        cash_stale=False,
+        stale_symbols=[],
+        lesson_for={"near_cap": "position-sizing", "rule_triggered": "stop-loss"},
+    )
+    by_symbol = {i.symbol: i for i in items}
+    over = by_symbol["AAA"]
+    assert over.kind == "rule_triggered" and over.severity == "soon"
+    assert over.title_ko == "AAA 한 종목 최대 비중 넘음"
+    assert over.detail_ko.startswith("최대 비중보다 3.0%포인트 많아요")
+    assert over.route == "/rules" and over.lesson_id == "position-sizing"
+    assert "근접" not in over.title_ko + over.detail_ko and "까지" not in over.title_ko
+    for sym in ("BBB", "CCC"):
+        at = by_symbol[sym]
+        assert at.kind == "near_cap" and at.title_ko == f"{sym} 한 종목 최대 비중에 닿았어요"
+        assert "0.0" not in at.title_ko
+    assert by_symbol["DDD"].title_ko == "DDD 한 종목 최대 비중까지 1.2%포인트"
+    assert len(items) == 4
+    with pytest.raises(ValueError):
+        empty_watch(checks=[check("AAA", over_cap_pt="3")])
 
 
 def empty_watch(**over) -> list[WatchItem]:
@@ -555,7 +612,6 @@ def empty_watch(**over) -> list[WatchItem]:
         pending_actions=0,
         suspicious_count=0,
         kill_tripped=False,
-        policy_set=True,
         cash_missing=False,
         cash_stale=False,
         stale_symbols=[],
@@ -589,12 +645,11 @@ def test_build_watch_rejects_bad_input_and_every_item_is_honest():
         pending_actions=1,
         suspicious_count=1,
         kill_tripped=True,
-        policy_set=False,
         cash_missing=False,
         cash_stale=True,
         stale_symbols=["AAA"],
     )
-    assert {i.kind for i in items} == set(WATCH_KINDS) - {"cash_missing"}
+    assert {i.kind for i in items} == set(WATCH_KINDS)
     early = next(i for i in items if i.title_ko.startswith("미국 조기 폐장"))
     assert early.title_ko == "미국 조기 폐장 (한국 시각 03:00)"
     text = json.dumps([i.__dict__ for i in items], ensure_ascii=False, default=str)
@@ -603,7 +658,9 @@ def test_build_watch_rejects_bad_input_and_every_item_is_honest():
     # Every item of a kind a lesson explains links to that lesson (catalog order, first wins).
     for i in items:
         assert i.lesson_id is None  # no `lesson_for` given
-    linked = empty_watch(policy_set=False, cash_missing=True, lesson_for=lessons_for_kinds())
-    assert [i.kind for i in linked] == ["policy_unset", "cash_missing"]
+    linked = empty_watch(
+        kill_tripped=True, cash_stale=True, suspicious_count=1, lesson_for=lessons_for_kinds()
+    )
+    assert [i.kind for i in linked] == ["kill_switch", "suspicious_trade", "cash_stale"]
     for i in linked:
         assert i.lesson_id == lessons_for_kinds().get(i.kind)

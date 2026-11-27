@@ -11,6 +11,7 @@ os.environ.update(
     {
         "AM_ENV": "development",
         "AM_DEMO_MODE": "false",
+        "AM_GUEST_ROOM": "false",
         "AM_AUTH_PASSWORD_HASH": "",
         "AM_SESSION_SECRET": "",
         "AM_RATE_LIMIT_PER_MINUTE": "0",
@@ -23,6 +24,14 @@ os.environ.update(
         "AM_ALLOWED_HOSTS": '["localhost", "127.0.0.1", "[::1]"]',
     }
 )
+
+# Opt-in date-independence check (tests/shifted_clock.py, ISSUE-062): with
+# AM_TEST_DAYS_AHEAD=N the whole run believes it is N days later. Started here, before any
+# `app` import, so that nothing in the app or in a test module reads the real date first.
+# Unset (the normal run), this does nothing.
+from tests import shifted_clock  # noqa: E402
+
+shifted_clock.start_from_env()
 
 from collections.abc import Iterator  # noqa: E402
 from datetime import date  # noqa: E402
@@ -40,6 +49,11 @@ from app.main import create_app  # noqa: E402
 from app.services.market_data import QuoteCache  # noqa: E402
 
 TODAY = date(2026, 10, 16)  # a Friday
+
+
+def pytest_report_header() -> str | None:
+    """Says in the log when the clock was moved for this run (tests/shifted_clock.py)."""
+    return shifted_clock.header()
 
 
 @pytest.fixture

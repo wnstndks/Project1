@@ -23,7 +23,7 @@ import {
   type MetricRow,
   type StatementPeriod,
 } from '../lib/fundamentals'
-import { Card, Disclosure, ErrorBox, InfoRow, SegmentedControl, Skeleton } from './ui'
+import { Card, Disclosure, InfoRow, SegmentedControl, Skeleton } from './ui'
 
 /**
  * "기업 재무" on the asset page (D-036): published figures of the company with their source and
@@ -35,7 +35,16 @@ export function FundamentalsCard({ symbol }: { symbol: string }) {
   const query = useFundamentals(symbol)
   return (
     <Card title={FUNDAMENTALS_TITLE_KO}>
-      {query.error ? <ErrorBox error={query.error} /> : !query.data ? <Loading /> : <Body d={query.data} />}
+      {/* A failure is one plain line: the provider's own error text is for developers, not the reader. */}
+      {query.error ? (
+        <p role="alert" className="text-sm text-ink-2">
+          {NO_FIGURES_KO}
+        </p>
+      ) : !query.data ? (
+        <Loading />
+      ) : (
+        <Body d={query.data} />
+      )}
     </Card>
   )
 }
@@ -55,14 +64,7 @@ function Loading() {
 
 function Body({ d }: { d: Fundamentals }) {
   if (!d.supported) return <p className="text-sm text-ink-2">{UNSUPPORTED_KO}</p>
-  if (d.as_of === null) {
-    return (
-      <p className="text-sm text-ink-2">
-        {NO_FIGURES_KO}
-        {d.error && <span className="ml-1 text-xs text-muted">({d.error})</span>}
-      </p>
-    )
-  }
+  if (d.as_of === null) return <p className="text-sm text-ink-2">{NO_FIGURES_KO}</p>
   const profile = profileLine(d)
   return (
     <div className="space-y-5">
@@ -73,7 +75,6 @@ function Body({ d }: { d: Fundamentals }) {
       {d.stale && (
         <p role="status" className="rounded-xl bg-fill px-3 py-2 text-xs text-ink-2">
           {STALE_NOTE_KO}
-          {d.error && <span className="ml-1 text-muted">({d.error})</span>}
         </p>
       )}
       {d.notes.includes('currency_mismatch') && (

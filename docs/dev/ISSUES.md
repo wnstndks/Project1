@@ -568,7 +568,7 @@
 - 원인: Yahoo가 필드마다 정의·단위·기간을 달리 주고 yfinance가 그대로 전달한다. `operatingMargins`가 종목마다 다른 이유는 확인 전이다(가설: 실적 발표 직후에는 최신 분기 값으로 채워졌다가 나중에 12개월 값으로 바뀐다. 8종목과 모순은 없지만 확정할 근거가 부족하고, 한 종목은 어느 쪽으로도 설명되지 않는다).
 - 근거: data-engineer가 흔한 예시 종목을 한 번씩 조회해 원본을 저장하고, 주가·EPS·손익계산서·대차대조표로 다시 계산해 대조했다(첫 표본 7종목, 추가 2종목). 리드가 실제 앱의 응답에서 카드 비율과 분기 표의 불일치를 관찰했다(1~6%p).
 - 해결(data-engineer, D-036 7): 단위는 공급자 계층에서 퍼센트로 통일한다. 영업이익률은 돌려주는 분기 행에서만 계산하고 Yahoo `operatingMargins`는 쓰지 않는다(계산 불가면 None). 순이익률·매출 성장률은 행에서 계산하고 계산할 수 없을 때만 Yahoo 값으로 대체한다. EPS·PER·PSR도 손익계산서 우선이다(최근 4개 분기 Diluted EPS 합 또는 같은 12개월의 연간 열, 주가 ÷ 그 EPS, 시가총액 ÷ 4개 분기 매출 합. 처음에는 Yahoo 값끼리만 대조해 ⑦을 통과시켰다 — verifier N-FUND-1). 예상 PER·PBR·ROE·부채비율·배당수익률은 같은 응답으로 다시 계산한 값과 어긋나면 None, 통화가 다르면 6개 필드 None(이 경우 PER은 Yahoo 값 그대로 남는 한계), ETF는 `supported=False`, 모르는 티커는 오류로 처리한다.
-- 검증: `tests/test_fundamentals.py` 271 passed, 저장본 14건을 최종 파서에 넣으면 비율·EPS·PER·PSR이 손익계산서 행과 일치(AAPL 11-12: EPS 8.98, PER 39.60). 리드가 실제 앱에서 다시 받아 영업이익률이 분기 표와 일치하고 PER × EPS가 주가와 일치함을 확인. verifier의 독립 대조와 재확인은 VERIFICATION.md "기업 재무 지표 검증"(해소 확인). 남은 한계: 손익계산서로 계산한 EPS가 Yahoo 값과 아무리 달라도 경고 로그만 남기고 계산값을 쓴다(verifier N-FUND-4 — 분기 EPS가 분할 뒤 소급 조정되지 않은 표, 표의 EPS와 거래 단위가 다른 종목, 결산월을 바꿔 "연간" 열이 12개월이 아닌 회사에서 틀릴 수 있다. 합성 표로만 재현했고 후속 작업으로 남김). 통화가 다른 종목의 PER은 Yahoo 값 그대로다(N-FUND-8).
+- 검증: `tests/test_fundamentals.py` 271 passed, 저장본 14건을 최종 파서에 넣으면 비율·EPS·PER·PSR이 손익계산서 행과 일치(AAPL 11-12: EPS 8.98, PER 39.60). 리드가 실제 앱에서 다시 받아 영업이익률이 분기 표와 일치하고 PER × EPS가 주가와 일치함을 확인. verifier의 독립 대조와 재확인은 VERIFICATION.md "기업 재무 지표 검증"(해소 확인). 후속 수정(2026-11-13, verifier N-FUND-4): 손익계산서로 계산한 EPS가 Yahoo `trailingEps`와 1.5배 넘게 다르거나 부호가 다르면(0 대 0이 아닌 값 포함) EPS·PER을 둘 다 None으로 두고 경고 로그를 남긴다(분할 뒤 소급 조정되지 않은 분기 표, 표의 EPS와 거래 단위가 다른 종목). Yahoo 값이 없으면 대조 없이 계산값을 쓴다. 연간 열 EPS는 직전 연간 열과 350~380일 간격일 때만 쓴다(결산월을 바꾼 회사의 9·15개월 "연간" 열 제외). 남은 한계: 1.5배 안의 오차(예: 분기 하나만 소급되지 않은 2:1 분할)는 그대로 나가고, 어긋나서 비운 EPS·PER에는 화면에 이유가 없다(N-FUND-13). 통화가 다른 종목의 PER은 Yahoo 값 그대로다(N-FUND-8).
 
 ### [ISSUE-059] 예전 검증 기록 두 줄에 데모 DB의 잔여 행으로 적힌 티커 목록이 실제 보유 종목과 겹침
 - 현상: 2026-11-12 재무 지표 단계의 verifier가 "파서 주석에 저장소에 처음 나오는 종목 이름이 있다. 실제 보유 종목이 섞였는지 리드가 대조하라"(N-FUND-7)고 요청했다. 대조해 보니 새 코드는 문제가 없었지만(주석의 이름은 흔한 예시였고 실제 보유와 겹치는 하나는 데모 seed에 이미 있는 종목), `docs/dev/VERIFICATION.md`의 포트폴리오 코치 검증 절(커밋 `b482db8`, 2026-10-27) 두 줄이 "단가 확인이 필요한 거래 5건"과 "손절선 아래 보유 5종목"의 티커를 나열하고 있었고, 그 다섯 개가 사용자의 실제 보유 주식과 같았다.
@@ -576,3 +576,136 @@
 - 근거: `git grep`으로 그 티커들이 저장소에서 이 두 줄에만 나옴을 확인(다른 언급은 ARK 보유 CSV 예시 등 보유와 무관한 문맥). 수량·금액·계좌 정보는 없고, 문서 어디에도 그것이 실제 보유라는 말은 없다.
 - 해결(리드, 2026-11-12): 작업 트리에서 두 줄의 티커 목록을 "티커 가림"으로 바꿨다. 새 파서 주석의 종목 이름 하나도 일반 표현으로 바꿨다. 이미 푸시된 커밋 이력에는 남아 있다 — 이력을 다시 쓰는 것(강제 푸시)은 사용자 결정 사항이라 하지 않았고 TODO_FOR_ME에 적었다.
 - 검증: 수정 뒤 `git grep`에서 해당 티커 0건(작업 트리). 교훈: 검증·데모용 입력에는 합성 티커(`AAA`·`BBB`)나 데모 seed 종목만 쓴다. verifier가 API 응답을 기록에 옮길 때 종목 이름이 들어 있으면 데모 seed 목록과 대조한다.
+
+### [ISSUE-060] 보유하지 않은 종목의 상세 화면에서 원화 숫자에 달러 기호가 붙음
+- 현상: 2026-11-17 가시성 개편 확인 중, 원화 표시로 보유하지 않은 흔한 예시 종목을 열자 머리글에 "471,977원 $471,977.31"처럼 같은 숫자가 두 번 나왔다(실제 달러 가격은 약 352달러).
+- 원인: `pages/AssetDetail.tsx`의 `liveUsd`가 보유 종목이 아니면 `last?.close`를 썼는데, 그 봉은 이미 표시 통화(원)로 환산된 값이었다.
+- 근거: 리드의 390px 스크린샷, 해당 코드. 보유 종목은 `position.price`(달러)를 써서 드러나지 않았다. 이번 개편 이전부터 있던 오류다.
+- 해결: 환산 전 마지막 봉에서 달러 값을 얻고, 업비트 원화 차트에는 달러 값을 표시하지 않는다. 환율이 아직 오지 않은 동안 달러 숫자에 "원"이 붙던 반대 경우도 함께 고쳤다(app-engineer).
+- 검증: 합성 종목 AAA 테스트 추가(예전 식으로 되돌리면 실패). 리드가 같은 화면에서 "471,589원 $352.78"을 확인. 차트 축은 환율이 오기 전 잠깐 환산 전 값에 "원" 표기를 쓰는 문제가 남아 있다(후속).
+
+### [ISSUE-061] Git Bash에서 프론트 테스트가 전부 "0 test"로 실패
+- 현상: 2026-11-17 세션 재시작 뒤 Git Bash에서 `npx vitest run`·`npm test`를 돌리자 56개 파일이 모두 `Cannot read properties of undefined (reading 'config')` 또는 `Vitest failed to find the runner`로 실패했다. 같은 시각 PowerShell에서는 56 files / 501 tests 통과.
+- 원인: 가설 — Git Bash 셸의 작업 폴더가 소문자 드라이브(`c:\`)로 잡혀 Node가 같은 모듈을 `c:`와 `C:` 두 경로로 두 번 불러오고, vitest의 러너 상태가 둘로 갈린다. 확인한 것은 "같은 코드가 PowerShell(`C:\`)에서는 통과한다"까지다.
+- 근거: 두 셸에서의 실행 결과. 코드 변경 없이 셸만 바꿔 결과가 달라졌다.
+- 해결: 프론트 테스트·린트·타입 검사는 PowerShell에서 돌린다(CLAUDE.md 명령어 절과 실수 기록에 적음). 코드는 바꾸지 않았다.
+- 검증: PowerShell에서 반복 실행해 통과. verifier도 같은 방식으로 재현.
+
+### [ISSUE-062] `tests/test_news.py::test_news_endpoint`가 2026-11-16부터 날짜만으로 실패함
+- 현상: 2026-11-17 가시성 개편 1차 검증 중 전체 pytest가 `1 failed, 1839 passed`(16:17 재실행은 `1 failed, 1849 passed`). 실패는 `assert {...} <= set(body["articles"][0])`의 `IndexError: list index out of range`. 이번 변경(프론트엔드)과 무관하다.
+- 원인: 픽스처 기사 날짜가 2026-10-15·16으로 고정인데 `NewsService.summary(days=30)`가 실제 오늘에서 30일 창을 잡는다. 이 테스트는 `client`를 써서 서비스의 기본 시계(실제 시각)를 그대로 쓴다. ISSUE-051·054와 같은 종류다. 그때 verifier의 시계 이동 플러그인은 `date.today`·`datetime.now`·모듈 `_now`만 바꿨고, `NewsService.__init__`의 기본 시계는 람다라서 옮겨지지 않아 놓쳤다.
+- 근거: verifier 스크래치 플러그인(`plug/news_clock.py`, `NewsService`의 기본 시계만 N일 이동)으로 같은 테스트를 돌리면 −2일(2026-11-15)은 `1 passed`, −1일·0일은 `1 failed`. `backend/app/services/news.py` 369~371행, `backend/tests/test_news.py` 26~46·145~152행.
+- 해결: 미실시(verifier는 코드를 고치지 않는다). 제안: `test_news_endpoint`에서 `get_news_service`를 `now=lambda: NOW`로 고정하거나 픽스처 기사 날짜를 오늘 기준으로 만든다. 단언은 줄이지 않는다.
+- 검증: 수정 전. 다음 커밋의 CI backend 잡이 실패한다(커밋을 막는 항목). VERIFICATION.md "가시성 개편 1차 검증" B-1.
+
+### [ISSUE-063] 카드 여백을 폰에서 20px로 줄인 뒤, 예전 화면의 `-mx-6` 표가 카드 밖으로 4px씩 나옴
+- 현상: 390px에서 규칙 화면의 "지금 점검 결과" 표와 종목별 규칙 표, 코치 화면의 리밸런싱 표·상관 히트맵의 가로줄과 글자가 흰 카드의 왼쪽·오른쪽 밖으로 4px씩 나온다. 640px부터는 정상이다.
+- 원인: 가시성 개편에서 `components/ui.tsx`의 `Card`가 `p-6` → `p-5 sm:p-6`으로 바뀌었는데, 손대지 않은 화면은 카드 여백 24px을 전제로 `-mx-6`을 쓴다.
+- 근거: verifier 프로브(390px) — 가로 스크롤 상자 `-mx-6 overflow-x-auto`의 너비가 366px, 카드는 358px. 스크린샷에서 줄이 카드 밖으로 나온 것을 확인. 위치: `pages/Rules.tsx` 204·331행, `pages/Coach.tsx` 403·560행, `components/CorrelationHeatmap.tsx` 28행. `-mx-5`를 쓰는 거래 화면은 맞는다.
+- 해결: 미실시. 제안: 다섯 곳을 `-mx-5 sm:-mx-6`(안쪽 여백도 같이)으로 맞춘다.
+- 검증: 수정 전.
+
+### [ISSUE-064] 같은 말 "손절 검토"가 홈과 코치 화면에서 서로 다른 종목 수를 가리킴
+- 현상: 실제 장부에서 홈의 "지금 확인할 것"과 규칙 화면 칩은 "손절 검토 3종목 · 추세 이탈 6종목"인데, 코치 화면 체크리스트 "손실 중일 때"는 "손절 검토 9종목"이라고 적는다.
+- 원인: 가시성 개편에서 칩과 홈 줄의 "손절 검토"를 손절선(`cut_loss`)에 닿은 종목으로 좁혔다(`lib/rules.ts`). 코치 체크리스트(`lib/coach.ts` 389~393행 `inLossChecklist`)는 예전대로 `status === 'cut'` 전부를 "손절 검토 N종목"이라고 센다.
+- 근거: 같은 시각의 홈·규칙·코치 스크린샷(390px), 해당 코드. 공부 화면의 "이번 주 볼 것"은 백엔드 `label_ko`를 그대로 써서 어긋나지 않는다.
+- 해결: 미실시. 제안: 코치 문장을 `countReviews`로 세어 "손절 검토 N종목 · 추세 이탈 M종목"으로 적거나, 전부를 가리킬 때는 "매도를 검토할 종목 N개"처럼 다른 말을 쓴다.
+- 검증: 수정 전.
+
+### [ISSUE-065] 가격 차트의 "52주 최고" 라벨 위치 수정이 실제 화면에서는 겹침을 없애지 못함
+- 현상: 보유하지 않은 흔한 예시 종목의 상세 화면(390px, 3개월)에서 "52주 최고"와 "오늘" 글자가 서로 겹친다.
+- 원인: `PriceForecastChart.tsx`의 새 규칙 `highLabelPosition`은 최고점이 오늘 선 가까이 있으면 라벨을 점의 왼쪽에 둔다. 주석은 "오늘 라벨은 오늘 선의 오른쪽"이라고 전제하지만, 오늘 라벨은 `position: 'insideTopRight'`이고 세로선은 폭이 0이라 글자가 선의 왼쪽에 그려진다. 그래서 두 라벨이 같은 쪽에 놓인다. 테스트는 순수 함수의 반환값만 확인한다.
+- 근거: verifier 스크린샷과 확대본(보유 종목·코인 화면에서도 "오늘"은 선의 왼쪽에 있음), 해당 코드 55~69·189~218행.
+- 해결: 미실시. 제안: 최고 라벨을 점 아래나 오른쪽으로 보내거나 오늘 라벨의 위치를 실제로 선 오른쪽(`insideTopLeft` + 오른쪽 여백)으로 옮긴 뒤 실제 화면에서 확인한다.
+- 검증: 수정 전.
+
+### [ISSUE-066] 홈이 요청을 한꺼번에 보낼 때 업비트 한도 502가 가끔 나오고, 그동안 홈의 줄·칩이 말없이 빠짐
+- 현상: 실제 앱(8001)에 홈이 보내는 요청 10개를 동시에 보내면 가끔 `502 {"detail":"Upbit rate limit reached; try again shortly"}`가 온다. 1분 간격 8회 × 10요청에서 1건(`coach/diagnosis`), 그 전 수동 2회 × 10요청에서 2건(`coach/diagnosis`, `learn/skills`). 770px 홈 캡처 한 장에서는 규칙 줄과 목록의 규칙 칩이 통째로 없었다(같은 화면을 다시 열면 있었다).
+- 원인: 가설 — 시세 캐시(60초)가 끝난 직후 여러 엔드포인트가 동시에 업비트 원화 시세를 다시 받는다. 화면은 줄마다 "로딩·오류면 그리지 않음"이라 실패한 줄이 빠졌다가 재시도(5xx는 최대 3회) 뒤에 나타난다. 이번 개편 이전에도 같은 요청 구성이었으므로 새로 생긴 문제인지는 확인하지 못했다.
+- 근거: verifier 스크래치 `conc_log.txt`·`conc/r1_coach_diagnosis.body`, `backend/app/data/upbit_provider.py` 90행, `frontend/src/api/queryClient.ts`의 retry 규칙.
+- 해결: 미실시. 제안: 업비트 시세를 요청 간에 한 번만 받도록 묶거나(재무 지표의 종목 락과 같은 방식), 한도 응답에 짧은 대기 뒤 한 번 재시도. 화면은 규칙 줄이 오류로 빠질 때 자리를 비워 두지 않도록 줄 높이를 유지하거나 "점검 결과를 받지 못했어요"를 적는다.
+- 검증: 수정 전.
+
+### [ISSUE-067] 보유 종목이 없고 학습된 모델이 있으면 `GET /api/forecasts/held`가 500
+- 현상: verifier의 정적 서빙 점검 스크립트(앱 팩토리 + 빈 메모리 SQLite + FakeProvider, 저장소의 학습 산출물은 그대로)에서 `GET /api/forecasts/held`가 `ValueError: Input data must be 2 dimensional and non empty.`로 끝났다.
+- 원인: `services/forecasts.py`의 `held_forecasts` → `_latest` → `_compute`가 보유 종목이 0개일 때 빈 행으로 `model.predict`를 부른다.
+- 근거: 스크래치 `static_check.py` 출력의 traceback(`services/forecasts.py` 295·112·142행, `forecast/models.py` 198행).
+- 해결: 미실시. 홈은 보유 종목이 있을 때만 이 요청을 보내므로(`Dashboard.tsx`의 `ForecastRecord`, 테스트 있음) 화면에서는 드러나지 않는다. 제안: 보유가 없으면 빈 목록을 바로 돌려주고 그 경우의 API 테스트를 추가한다.
+- 검증: 수정 전. 배포 이미지는 학습 산출물이 없어 이 경로에 닿지 않는다.
+
+### [ISSUE-068] 예전 티커 SPLG는 Yahoo에서 시세가 없다(2025-10-31부터 SPYM)
+- 현상: ETF 목록을 만들며 Yahoo에서 확인하니 `SPLG`는 `quoteType=ETF`이지만 이름이 없고 최근 5일 봉이 0개("possibly delisted"), 같은 펀드의 `SPYM`은 이름과 봉이 정상이다.
+- 원인: 운용사(State Street)가 2025-10-31 개장 전에 티커를 SPLG → SPYM으로 바꿨다(운용사의 AP 공지 PDF, 현재 펀드 페이지는 SPYM만 표시). 예전 스크린샷이나 사용자의 기억으로 SPLG를 넣으면 티커 확인·시세 조회가 실패한다.
+- 근거: 스크래치 `etf_yahoo.py` 출력, https://www.ssga.com/library-content/products/fund-docs/etfs/us/information-schedules/ap-notice/notice-to-aps-ticker-fund-name-and-benchmark-index-name-changes-10-31-25.pdf
+- 해결: `app/data/etf_catalog.py`의 SPYM 항목에 `former_symbols=("SPLG",)`를 두어 `describe`·`asset_kind`가 SPLG도 같은 펀드로 본다. 스크린샷 추출 프롬프트(`services/screenshot_extractor.py`)에 "SPLG는 SPYM으로 쓴다"를 넣었다. 직접 입력(`/api/imports/manual`)과 거래 입력의 티커 확인(`statement_import`·`transactions`)에서 SPLG → SPYM으로 바꾸는 것은 담당 영역 밖이라 제안만 한다(`etf_catalog.etf_info(s).symbol`로 바꾸면 된다).
+- 검증: `tests/test_etf_catalog.py`(SPLG와 SPYM이 같은 항목). verifier 확인 전.
+
+### [ISSUE-069] 가져오기에 과거 매수일을 넣으면, 평균단가가 없는 화면(토스)의 달러 행은 원화 원금이 화면과 달라진다
+- 현상: 코드 읽기로 확인(아직 날짜 칩은 없음). 평균단가가 없는 달러 행은 미리보기에서 `단가 = 원화 매입금액 / 수량 / 오늘 환율`로 채우고 `implied_fx`를 비운다(`statement_import._row`, 486·506행). 확정(`commit`)은 그 행에 `fx_rate`를 넣지 않으므로 장부는 매수일 환율(`ledger.trade_fx` → `usd_krw_lookup`)로 원화 원금을 다시 만든다. 매수일이 오늘이면 같지만, 180일 전(오늘 1,342.87원, 그날 1,495.29원)이면 화면의 매입금액보다 약 11% 크게 기록된다.
+- 원인: 원화 매입금액이 화면의 사실인데, 단가 역산(오늘 환율)과 장부 환산(매수일 환율)이 서로 다른 날의 환율을 쓴다.
+- 근거: `services/statement_import.py` 341~360·445~510행, `services/ledger.py` 153행, 스크래치 `date_probe.py`(메모리 SQLite, 실제 시세)로 본 날짜별 환율.
+- 해결: 미실시(담당 영역 밖, 제안). 날짜를 고른 확정에서 `price_estimated` 달러 행은 매수일 환율 r로 `단가 = 원화 매입금액 / 수량 / r`, `fx_rate = r`로 다시 계산해 원화 원금을 화면 값 그대로 지킨다(행에 `cost_krw`를 실어 보내야 한다). 또 `IMPORT_NOTE`를 정확히 같은지로 비교하는 곳이 두 군데라(`transactions.delete_all(only_imported)`, `coach._origin`) 노트에 "매수일 추정"을 덧붙이면 가져온 거래 지우기와 학습 코치의 출처 판정이 깨진다. 별도 상수로 두고 두 곳이 둘 다 알아보게 해야 한다.
+- 검증: 수정 전.
+
+### [ISSUE-070] 사기 전 확인 API 테스트가 날짜를 400일 옮기면 실패한다(고정 날짜 테스트의 네 번째 같은 종류)
+- 현상: `python -m tests.shifted_clock`의 +400일 실행에서 `tests/test_coach_api.py::test_pretrade_for_a_held_stock_without_a_cash_record`가 실패했다(`stop_price_before` 259.19 vs 기대 236.29). +1·+45일은 통과.
+- 원인: 테스트의 `_fixed_clock`이 코치 서비스만 `TODAY`로 고정하고 `get_rule_service`는 고정하지 않아, 비교 대상인 `GET /api/rules/check`가 실제 오늘 기준의 다른 고점 구간을 봤다. 제품 코드는 맞다(verifier가 두 시계를 모두 고정한 탐침으로 +400일 통과 확인).
+- 근거: verifier 탐침 `scratchpad/verify-L/test_probe_L2.py`, 재현 `py -3.11 -m uv run python -m tests.shifted_clock 400 -- tests/test_coach_api.py -k pretrade`. 같은 종류: ISSUE-051·054·062.
+- 해결: `tests/clocks.py`의 `pin_service_clocks(app, today, artifacts_dir)`가 `app/deps.py`에서 `today`를 받는 서비스 빌더를 모두 고정하고, `tests/test_clocks.py`가 빠진 빌더가 생기면 실패한다. `test_coach_api`·`test_learn_api`·`test_glossary_api`·`test_imports`·`test_imports_manual`이 이 도우미를 쓴다(가져오기 테스트의 2099년 우회 날짜도 고정 날짜 + 1일로 바꿈). CLAUDE.md 실수 기록의 ISSUE-062 줄에 재발로 적었다.
+- 검증: 리드가 `python -m tests.shifted_clock` 전체 실행으로 +1·+45·+400일 모두 2950 passed, "date-independent: yes"(2026-11-26). verifier 재확인 전.
+
+### [ISSUE-071] 종목 화면은 "이미 손절선 아래"인데 칩·홈은 손절선 아래로 세지 않는다
+- 현상: 리드가 실제 데이터 화면(390px)을 열어 보니, 손실 중인 보유 종목의 규칙 카드가 손절선(고점 기준)을 하나로 보여 주며 "이미 손절선 아래예요"라고 하는데, 칩은 회색 "고점에서 내려옴"이고 홈 "지금 확인할 것"의 "손절선 아래 N종목"에도, 배우기의 "손절선 아래 종목"에도 빠져 있었다. 같은 카드의 "발동한 조건"은 세 번째 이름 "고점 대비 하락"을 썼다.
+- 원인: 화면이 보여 주는 손절선은 `StopBasis`(평균단가 기준과 고점 기준 중 높은 쪽)인데, "손절선 아래" 판정(주의색 칩·홈 집계)은 평균단가 기준 조건(`cut_loss`)만 본다(D-037의 이익 보전/손절 구분이 StopBasis 도입 뒤 맞지 않게 됨).
+- 근거: 실제 화면 캡처(스크래치, 저장소 밖), `strategy/rules.py`의 라벨 규칙, `lib/rules.ts`의 `ruleChip`.
+- 해결: 결정(리드): 현재가가 화면의 손절선(StopBasis) 아래이고 평가손실 중이면 어느 기준이든 "손절선 아래"(주의색, 홈·배우기 집계 포함), 이익 중 고점 기준만 걸리면 "고점에서 내려옴"(회색). risk-engineer가 `RuleCheck.below_stop`(가격 ≤ `cut_price`이고 가격 < 평균단가)과 `stop_basis`(`avg_cost`|`trailing`)·`stop_basis_ko`를 추가했고, app-engineer 둘이 칩(`lib/rules.ts`의 `ruleChipKind`)·카드·홈 "지금 확인할 것"·배우기 묶음(`reviewGroups`)이 모두 이 필드만 읽게 했다. 조건 이름은 "고점에서 내려옴" 하나만 쓴다.
+- 검증: 리드가 실제 데이터 화면(390px)을 다시 찍어 칩이 주의색 "손절선 아래"로 바뀌고 홈 집계에 그 종목이 들어간 것을 확인했다. 백엔드·프론트 테스트는 담당자가 통과를 확인했다. verifier 2차 검증(2026-11-27): 실제 데이터에서는 규칙 점검·홈·배우기·규칙 표가 모두 일치. 이익 중 고점 기준 손절선만 걸린 경우의 카드·사기 전 확인 문구는 ISSUE-073으로 따로 연다.
+
+### [ISSUE-072] exchange_calendars가 1970년 전 정규 휴장일을 거래일로 남긴다
+- 현상: 사이클 가설 검증(계획 M-A)을 위해 달력 시작을 1927년으로 넓힌 뒤 실제 S&P500 지수(`^GSPC`, 1927-12-30~)를 점검하니 "봉 없는 거래일" 416개가 나왔고 `load_daily`가 "416 calendar dates without a bar"로 실패했다. 빠진 날은 모두 1928~1969년의 정규 휴장일(새해 대체·링컨 생일·워싱턴 생일·성금요일·5/30·7/4·노동절·콜럼버스 데이·선거일·재향군인의 날·추수감사절·크리스마스)이었다. 그대로 두면 `refill_gaps`가 그 날들을 매번 다시 요청한다.
+- 원인: exchange_calendars 4.13.2가 1970-01-01 이전의 정규 휴장일(`regular_holidays`, 1927~1969년 426일)을 세션 목록에서 빼지 않는다. 임시 휴장(1933 은행 휴일, 1945 V-J 등)은 제대로 빠지고, 휴일 규칙이 내는 날짜 자체는 맞다.
+- 근거: `cal.is_session("1928-01-02")`·`("1969-12-25")`는 True, `("1970-12-25")`는 False. 세션에서 규칙 날짜를 빼면 Yahoo `^GSPC`와 missing 0·extra 0.
+- 해결: `app/data/calendar.py`의 `_sessions()`가 세션에서 정규 휴장일을 뺀 집합을 만들고 `_is_session`·`expected_dates`가 이를 쓴다(1970년 이후 결과는 바뀌지 않음). 같이 확인한 데이터 사실: `^GSPC`는 1962-01-02 전까지 시가·고가·저가 없이 종가만 있고(시가 체결 금지, 종가 대 종가로만 평가), 1952년까지 있던 토요일 장은 데이터·달력 모두 없어 금→월 수익률에 섞여 있다. USD/KRW(`KRW=X`) 첫 봉은 2003-12-01(`assets.FX_USDKRW_FIRST`)이고 2008-07-31→08-26에 26일 구멍이 있다.
+- 검증: `tests/test_internal_indexes.py` 29개(1970년 전 휴장일 7건, 1950년 249세션, 1929·1987 폭락일과 1933 은행 휴일 공백 보존), 실제 `^GSPC` 24,844봉·`^IXIC`·`^NDX` 모두 missing 0·extra 0, 전체 3,107 통과(data-engineer). verifier 확인(2026-11-27): 1970년 전 휴장일 425개 제거, 1970년 이후 세션은 원래 달력과 같음(14,599), `^GSPC`·`^IXIC` missing 0 / extra 0.
+
+### [ISSUE-073] 이익 중 고점 기준 손절선만 걸린 종목을 칩은 "고점에서 내려옴", 카드·사기 전 확인은 "이미 손절선 아래"라고 한다
+- 현상: 합성 AAA(평균단가 100, 현재가 119, 60일 고점 150)에서 규칙 점검은 `below_stop=False`·"고점에서 내려옴"(회색)인데, 종목 화면 규칙 카드의 "손절 시 손실" 줄은 "이미 손절선 아래예요", `/pretrade`는 주의 줄 "이미 손절선 아래"를 낸다. 지금 실제 데이터에는 해당 종목이 없어 보이지 않는다.
+- 원인: `frontend/src/lib/rules.ts`의 `alreadyBelowStop`은 `cut_distance_pct >= 0`만, `strategy/coach.py`의 `pretrade_check`는 `stop_basis.price <= stop_before`만 보고, ISSUE-071에서 정한 "평가손실 중" 조건을 적용하지 않는다.
+- 근거: verifier 재현 스크립트(스크래치 `verify-L2/repro_stop.py`), `strategy/rules.py`의 `below_stop`(`in_loss and price <= cut_price`), `test_coach.py`의 사기 전 확인 시험이 이익 중 사례(평균단가 100, 현재가 110, 손절선 120)를 "이미 손절선 아래"로 단언.
+- 해결: (진행 중) 카드는 서버의 `below_stop`을 읽고, 사기 전 확인의 `below_stop` 줄은 평가손실 중일 때만 낸다. 이익 중이면 "고점에서 내려옴" 이름을 쓴다.
+- 검증: verifier 재현. 수정 뒤 재확인 전.
+
+### [ISSUE-074] 바꾼 규칙 이름의 옛 이름이 화면 문구에 남아 있다
+- 현상: `Rules.tsx`의 안내문이 '손절 검토'·'추세 이탈'·'이익 보전 검토'를 라벨이라고 설명하고, `lib/coach.ts`에 "손절 검토·추세 이탈에 걸린 종목이 없어요.", 용어 카드(`learn/glossary.py`)에 "'추매 검토'"가 남아 있다. 주석과 일부 시험 데이터도 옛 이름이다.
+- 원인: 이름을 바꿀 때 라벨 정의만 고치고 그 이름을 문장 안에 적은 곳을 찾지 않았다. 문구 검사 시험은 "관망" 같은 낱말만 막고 이 옛 이름들은 막지 않는다.
+- 근거: verifier가 backend/app·frontend/src 전체를 grep.
+- 해결: (진행 중) 현재 이름으로 다시 쓰고, 백엔드·프론트 문구 검사에 `손절 검토|추세 이탈|이익 보전|추매 검토|매도 검토`를 넣는다.
+- 검증: 수정 뒤 재확인 전.
+
+### [ISSUE-075] 코인에 "거래일"을 쓰는 곳이 남아 있다
+- 현상: 보유하지 않은 코인의 사기 전 확인이 "최근 60거래일 고점"이라 하고(같은 응답의 `price_facts`는 "최근 20일"), 보유 코인의 종목 화면 규칙 카드가 "최근 N거래일 중 가장 높았던 값", 코치 습관 점검의 손절선 아래 보유 줄이 "N거래일째"라고 쓴다. 보유하지 않은 코인 화면의 "다음 거래일"도 같다.
+- 원인: 단위를 문자열에 고정해 두었다(`services/coach.py`, `strategy/coach.py`, `RuleCard.tsx`, `lib/coach.ts`의 `lagPhrase`, `AssetDetail.tsx`). `LagFlagOut`에는 자산군 칸이 없다.
+- 근거: verifier가 임시 서버(8003, 합성 DB·가짜 시세)에서 ETH-USD로 재현.
+- 해결: (진행 중) 서버는 `day_unit` 규칙을 쓰고, 화면이 단위를 정해야 하는 곳에는 자산군 또는 단위를 응답에 실어 보낸다.
+- 검증: 수정 뒤 재확인 전.
+
+### [ISSUE-076] 코치 습관 점검이 뺀 가져온 보유 수를 적지 않고 옛 "업로드일" 단서를 남긴다
+- 현상: `/api/coach/patterns`는 가져온 보유를 판단에서 빼지만 뺀 건수 단서(`imported_note_ko`)가 없고, "스크린샷으로 가져온 거래는 날짜가 업로드일일 수 있어…" 단서가 남아 있다(이제 날짜는 "대략 언제 샀어요?"로 정한다).
+- 원인: 배우기 쪽에만 단서를 붙이고 코치 서비스에는 붙이지 않았다.
+- 근거: verifier 임시 DB 응답, `services/coach.py`.
+- 해결: (진행 중) 뺀 건수 단서를 붙이고 옛 단서를 지금 규칙에 맞게 고친다.
+- 검증: 수정 뒤 재확인 전.
+
+### [ISSUE-077] 화면에 두 번째 "투자 조언이 아닙니다", 설정 이름(`AM_…`), 모델 이름이 남아 있다
+- 현상: 틀의 바닥 줄과 별도로 `/coach`·`/portfolio`(예상 자산 카드)·`/compare`·`/projection`에 같은 고지가 한 번 더 나온다. 규칙 화면과 코치 칩에 `AM_LIVE_TRADING`, 코치에 `AM_RISK_*`, 비교 화면에 `AM_SEC_USER_AGENT`(설정 없을 때), 예측 접기 안에 "LightGBM 분위수 모델"이 보인다. 가져오기 화면은 서버 `status.problem` 원문을 그대로 보인다.
+- 원인: 이 화면들은 바닥 줄 규칙(D-040 2차) 전에 만든 고지·설정 이름을 그대로 두었다. 소스에서 설정·모델 이름을 막는 검사가 없다.
+- 근거: verifier의 파일·줄 목록, 390px 캡처(스크래치).
+- 해결: (진행 중) 페이지 안 고지를 지우고(자기 바닥 줄이 필요한 화면은 `OWN_NOTICE_PATHS`로), 설정·모델 이름은 쉬운 말로 바꾸고, 시험 외 프론트 소스에서 `AM_[A-Z]`와 모델 이름을 막는 소스 검사 시험을 넣는다.
+- 검증: 수정 뒤 재확인 전.
+
+### [ISSUE-078] 거래 내역의 "매수"가 빨강, "매도"가 파랑이다
+- 현상: `Transactions.tsx`가 "매수"에 `text-gain`(빨강), "매도"에 `text-loss`(파랑)를 쓴다.
+- 원인: 증권사 관례를 첫 거래 화면부터 따랐다. "빨강은 상승 손익에만"(D-040 2차)과 어긋난다.
+- 근거: verifier 파일·줄 확인. 2차 이전부터 있던 줄이다.
+- 해결: (진행 중) 중립 글자색으로 바꾸고, 손익 도우미 밖에서 `text-gain`·`text-loss`를 쓰면 실패하는 소스 검사를 넣는다.
+- 검증: 수정 뒤 재확인 전.

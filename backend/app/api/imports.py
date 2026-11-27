@@ -31,7 +31,10 @@ def status(extractor: HoldingsExtractor = Depends(get_extractor)) -> ImportStatu
         configured = settings.anthropic_api_key is not None or bool(
             os.environ.get("ANTHROPIC_API_KEY")
         )
-        problem = None if configured else "AM_ANTHROPIC_API_KEY가 설정되지 않았습니다."
+        # Plain words on screen; the setting's name is in `.env.example` for whoever sets it up.
+        problem = (
+            None if configured else "스크린샷을 읽을 Anthropic API 키가 아직 설정되지 않았어요."
+        )
         return ImportStatusOut(
             configured=configured, engine=engine, model=settings.import_model, problem=problem
         )
@@ -64,4 +67,5 @@ def preview_manual(body: ManualIn, service: StatementImportService = Depends(get
 @router.post("/commit", response_model=CommitOut)
 def commit(body: CommitIn, service: StatementImportService = Depends(get_import_service)):
     rows = [CommitRow(**r.model_dump()) for r in body.rows]
-    return CommitOut(created=len(service.commit(rows, body.trade_date)))
+    created = service.commit(rows, body.trade_date, date_estimated=body.date_estimated)
+    return CommitOut(created=len(created))

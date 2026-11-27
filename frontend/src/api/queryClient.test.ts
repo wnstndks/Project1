@@ -5,7 +5,8 @@ import type { AuthSession } from './client'
 import { ApiError } from './errors'
 import { createQueryClient, pollDelay, sessionKey } from './queryClient'
 
-const loggedIn: AuthSession = { auth_required: true, authenticated: true, demo_mode: false }
+const loggedIn: AuthSession = { auth_required: true, authenticated: true, demo_mode: false, guest_room: false }
+const loggedOut: AuthSession = { auth_required: true, authenticated: false, demo_mode: false, guest_room: false }
 const sessionEnded = () => Promise.reject(new ApiError(401, '로그인이 필요합니다', 'auth_required'))
 
 describe('createQueryClient: the session ended', () => {
@@ -22,14 +23,22 @@ describe('createQueryClient: the session ended', () => {
         },
       })
       .catch(() => {})
-    expect(client.getQueryData(sessionKey)).toEqual({ auth_required: true, authenticated: false, demo_mode: false })
+    expect(client.getQueryData(sessionKey)).toEqual(loggedOut)
     expect(calls).toBe(1)
+  })
+
+  it('keeps what kind of server it is: a guest room is still one after its session ended', async () => {
+    const client = createQueryClient()
+    client.setQueryData(sessionKey, { ...loggedIn, guest_room: true })
+    await client.fetchQuery({ queryKey: ['transactions'], queryFn: sessionEnded }).catch(() => {})
+    // The login page reads this to tell a guest whose PC the room is on, before they type anything.
+    expect(client.getQueryData(sessionKey)).toEqual({ ...loggedOut, guest_room: true })
   })
 
   it('does the same for a mutation, and works before the session was ever fetched', async () => {
     const client = createQueryClient()
     await new MutationObserver(client, { mutationFn: sessionEnded }).mutate().catch(() => {})
-    expect(client.getQueryData(sessionKey)).toEqual({ auth_required: true, authenticated: false, demo_mode: false })
+    expect(client.getQueryData(sessionKey)).toEqual(loggedOut)
   })
 
   it('leaves the session alone for every other failure', async () => {

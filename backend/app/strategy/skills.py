@@ -20,7 +20,7 @@ Thresholds live in ``SkillThresholds`` (no ``AM_LEARN_*`` settings); tests pass 
 """
 
 import statistics
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Literal
@@ -36,7 +36,12 @@ from app.strategy.coach import (
     TradeView,
     _num,
     concentration,
+    date_estimated_note_ko,
+    day_unit_ko,
+    display_symbol,
     exposure,
+    imported_note_ko,
+    is_imported,
     weights,
 )
 
@@ -64,7 +69,7 @@ SKILL_LABELS_KO: dict[str, str] = {
     "cost_blindness": "비용 무시",
     "no_journal": "메모 없는 거래",
     "short_holding": "짧은 보유·잦은 회전",
-    "class_drift": "자산군 비중 벗어남",
+    "class_drift": "목표 비중에서 벗어남",
 }
 SKILL_LESSONS: dict[str, tuple[str, ...]] = {
     "concentration": ("diversification-basics",),
@@ -82,28 +87,64 @@ SAMPLE_KO = "표본 {n}건"
 
 # Caveats attached to an evidence item.
 COST_BASIS_PROXY_KO = "매수 당시 평가액이 아니라 투자원금 기준으로 계산했습니다."
-NO_FEES_RECORDED_KO = "수수료가 기록되지 않았어요. 가져온 거래는 수수료가 비어 있습니다."
+NO_FEES_RECORDED_KO = "수수료가 적힌 거래가 절반이 안 돼 비용은 거래가 많았던 달로만 봤어요."
 NO_RULES_KO = "규칙과 정책을 아직 적지 않았어요."
 NO_POLICY_KO = "정책을 아직 적지 않았어요."
+# Class drift without a saved policy: there is no target to drift from.
+NO_TARGET_CHOSEN_KO = "아직 목표 비중을 고르지 않았어요"
+# Kept for callers that still name it; no evidence line uses it since imports are left out
+# of the memo share (an imported holding is not a trade the user could have noted).
 IMPORTED_NO_NOTE_KO = "가져온 거래 {n}건은 메모 없이 들어옵니다."
+# Every trade the habit would look at came from an import (`coach.imported_note_ko` names
+# the count when some trades are the user's own).
+IMPORTED_ONLY_KO = (
+    "가져오기로 넣은 보유는 그날 가진 것을 옮겨 적은 기록이라 거래 습관을 따질 때 쓰지 "
+    "않아요. 앞으로 직접 기록한 거래가 쌓이면 볼 수 있어요"
+)
 FX_MISSING_SKIPPED_KO = "환율이 없어 비용 계산에서 뺀 거래 {n}건"
-CASH_NOT_COMPARED_KO = "현금은 적지 않아 비교에서 뺐어요(주식·코인은 투자금 기준)"
+CASH_NOT_COMPARED_KO = "현금은 적지 않아 비교에서 뺐어요(주식·코인은 투자한 돈 기준)"
 
 # Evidence line templates. Numbers only; the UI appends "표본 N건" from `EvidenceLine.n`.
-TOP1_LINE_KO = "가장 큰 종목 {sym} 비중 {pct}% (상한 {cap}%)"
-EFFECTIVE_N_LINE_KO = "실질 종목 수 {n}개 (보유 {count}개)"
-CRYPTO_SHARE_LINE_KO = "코인 비중 {pct}% (상한 {cap}%)"
+TOP1_LINE_KO = "가장 큰 종목 {sym} 비중 {pct}% (한 종목 최대 비중 {cap}%)"
+# The effective number of holdings (1 / Σw²) in words; the line's `value` keeps the exact
+# figure. At most `EFFECTIVE_N_WHOLE_TOL` above a whole number it is that number
+# (`EFFECTIVE_N_LINE_KO`, 2.04 → "2종목"); otherwise it is "fewer than" the next whole
+# number up (`EFFECTIVE_N_UNDER_LINE_KO`, 1.85 and 1.96 → "2종목도 안 되게"), so the words
+# never read more spread out than the level judges (rounding 1.96 to "2종목" would).
+EFFECTIVE_N_WHOLE_TOL = 0.05
+EFFECTIVE_N_LINE_KO = "가진 종목 {count}개 · 비중으로 보면 사실상 {n}종목에 나눠 넣은 것과 같아요"
+EFFECTIVE_N_UNDER_LINE_KO = (
+    "가진 종목 {count}개 · 비중으로 보면 사실상 {n}종목도 안 되게 나눠 넣은 것과 같아요"
+)
+
+
+def effective_n_line_ko(effective_n: float, count: int) -> str:
+    """The concentration line for an effective number of holdings `effective_n` (≥ 0) out of
+    `count` holdings: see `EFFECTIVE_N_LINE_KO` / `EFFECTIVE_N_UNDER_LINE_KO`."""
+    x = _num("effective_n", effective_n, lo=0.0)
+    # One-sided: only a little *above* a whole number reads as that number. Just below it
+    # (1.96) is judged "below 2" by the levels, so it must read "2종목도 안 되게".
+    whole = int(x)  # floor for x ≥ 0, without importing math
+    if x - whole <= EFFECTIVE_N_WHOLE_TOL:
+        return EFFECTIVE_N_LINE_KO.format(count=count, n=max(1, whole))
+    return EFFECTIVE_N_UNDER_LINE_KO.format(count=count, n=max(1, whole + 1))
+
+
+CRYPTO_SHARE_LINE_KO = "코인 전체 비중 {pct}% (코인 전체 최대 비중 {cap}%)"
 OVERSIZED_LINE_KO = "{n}번 중 {k}번은 매수 뒤 그 종목이 투자원금의 {cap}%를 넘었어요"
 LARGEST_BUY_LINE_KO = "가장 큰 한 번 매수가 이 기간 매수 총액의 {pct}%"
-TOTAL_RISK_LINE_KO = "손절선까지 손실 합 {x}% (한도 {y}%)"
+TOTAL_RISK_LINE_KO = "모든 손절선에 닿으면 잃는 돈 {x}% (손절선 손실 한도 {y}%)"
 AVG_DOWN_LINE_KO = "추가 매수 {n}번 중 손절선 아래 물타기 {k}번"
 LAG_LINE_KO = "손절선 아래에 머문 채 들고 있는 종목 {k}개 ({detail})"
-LAG_DETAIL_KO = "{sym} {days}봉{more}"
+# `sym` is the name the reader sees (`coach.display_symbol`: "CCC-USD" → "CCC") and `unit`
+# the daily-close unit (`coach.day_unit_ko`: "거래일" for a stock, "일" for a coin).
+LAG_DETAIL_KO = "{sym} {days}{unit}{more}"
 # `rule_lag` counts bars from the start of the range it was given; when every bar was below
 # the stop, the run began earlier than that, so the count is a floor (same words as the coach).
 LAG_SINCE_START_KO = " 이상(조회 범위 처음부터)"
 SUSPICIOUS_EXCLUDED_LINE_KO = "단가 확인이 필요한 거래 {n}건은 비용 계산에서 뺐어요"
-CHASE_LINE_KO = "{n}번 매수 중 {k}번이 {lookback}봉 동안 {pct}% 넘게 오른 뒤였어요"
+# `unit`: "거래일", or "일" when every judged buy was a coin (`chasing_evidence(day_unit=)`).
+CHASE_LINE_KO = "{n}번 매수 중 {k}번이 매수 전 {lookback}{unit} 동안 {pct}% 넘게 오른 뒤였어요"
 SELL_COUNT_LINE_KO = "손실 매도 {a}건 · 이익 매도 {b}건"
 FLAT_SUFFIX_KO = " · 본전 {c}건"
 REBUY_LINE_KO = "손실 매도 {n}건 중 {k}건은 {days}일 안에 다시 샀어요"
@@ -200,11 +241,18 @@ class RoundTrip:
     realized_krw: float
     trade_ids: tuple[int, ...]
     suspicious: bool
+    # Some trade of the trip has a roughly picked date, so `opened`/`closed` are guesses.
+    date_estimated: bool = False
+    # Some buy of the trip came from an import (`TradeView.origin == "import"`): `opened` is
+    # the day the holding was brought in, not the day it was bought.
+    imported: bool = False
 
 
 @dataclass(frozen=True)
 class SellOutcome:
-    """One sell judged in its trade currency against the ledger's average cost."""
+    """One sell judged in its trade currency against the ledger's average cost.
+    `date_estimated`: the sell's own date was picked roughly; `days_held_estimated`: some
+    trade of its trip so far was, so `days_held` is a guess (the outcome is not)."""
 
     trade_id: int
     symbol: str
@@ -213,6 +261,11 @@ class SellOutcome:
     pnl_pct: float
     days_held: int
     excluded: bool
+    date_estimated: bool = False
+    days_held_estimated: bool = False
+    # Its trip so far holds an imported buy, so `days_held` counts from the import day
+    # (the outcome against the average cost is still the user's own sell).
+    held_since_import: bool = False
 
 
 @dataclass(frozen=True)
@@ -229,6 +282,8 @@ class BuySizing:
     invested_before_krw: float
     symbol_share_after_pct: float | None
     excluded: bool
+    # The buy came from an import: a snapshot of a holding, not a sizing decision.
+    imported: bool = False
 
 
 @dataclass(frozen=True)
@@ -237,6 +292,10 @@ class Replay:
     sells: tuple[SellOutcome, ...]
     buys: tuple[BuySizing, ...]
     open_since: dict[str, date]
+    # Trades replayed with a roughly picked date (`TradeView.date_estimated`), in order.
+    date_estimated_ids: tuple[int, ...] = ()
+    # Trades replayed that came from an import (`TradeView.origin == "import"`), in order.
+    imported_ids: tuple[int, ...] = ()
 
 
 # --- helpers ---------------------------------------------------------------------------------
@@ -284,6 +343,32 @@ def _level_for(sample_n: int, min_sample: int, *, strong: bool, some: bool) -> L
     if some:
         return "some"
     return "none"
+
+
+def _join(*caveats: str | None) -> str | None:
+    """The caveats that are set, as one text (None when none is)."""
+    parts = [c for c in caveats if c]
+    return " ".join(parts) if parts else None
+
+
+def _looks_like_coin(symbol: str) -> bool:
+    """The app's coin tickers ("BTC-USD", or "KRW-BTC" for a won quote); no stock ticker
+    takes either form. Only a fallback when the asset class is not given."""
+    return symbol.endswith("-USD") or symbol.startswith("KRW-")
+
+
+def _asset_class_of(symbol: str, known: Mapping[str, str]) -> str:
+    if symbol in known:
+        return known[symbol]
+    return "crypto" if _looks_like_coin(symbol) else "stock"
+
+
+def _imported_caveat(judged: int, imported: int) -> str | None:
+    """The caveat for `imported` records left out of a habit that judged `judged` items:
+    `IMPORTED_ONLY_KO` when nothing else was there to judge, else the count."""
+    if imported <= 0:
+        return None
+    return IMPORTED_ONLY_KO if judged == 0 else imported_note_ko(imported)
 
 
 def _at_least(level: Level, floor: Level) -> Level:
@@ -340,6 +425,8 @@ class _Position:
     trade_ids: list[int] = field(default_factory=list)
     suspicious: bool = False
     last_date: date | None = None
+    date_estimated: bool = False
+    imported: bool = False
 
 
 def _fx_of(t: TradeView) -> float:
@@ -362,6 +449,8 @@ def _trip(symbol: str, p: _Position, closed: date | None) -> RoundTrip:
         realized_krw=p.realized_krw,
         trade_ids=tuple(p.trade_ids),
         suspicious=p.suspicious,
+        date_estimated=p.date_estimated,
+        imported=p.imported,
     )
 
 
@@ -385,6 +474,16 @@ def replay_trades(
     their trip `suspicious`, and that trade plus every later buy and sell of the same trip
     is `excluded` from the size and outcome evidence (their cost basis is contaminated).
 
+    Trades with a roughly picked date (`date_estimated`) are replayed like any other, so
+    quantities and cost stay right; their trip is marked `date_estimated`, a sell in it
+    `days_held_estimated`, and their ids are listed in `Replay.date_estimated_ids` for the
+    holding-time and rebuy evidence to leave out.
+
+    Imported trades (`origin == "import"`, a snapshot of holdings) are replayed like any
+    other too, so later trades see the right quantity and cost; the buy is marked
+    `imported`, its trip `imported`, a later sell of that trip `held_since_import`, and the
+    ids are listed in `Replay.imported_ids`. No habit judges them.
+
     ValueError: a non-KRW trade without `fx_krw`, a sell with nothing held or without an
     average cost, a sell or an add-on buy of a symbol the series never bought, a duplicate
     id, or a trade dated after `today`.
@@ -396,6 +495,8 @@ def replay_trades(
     trips: list[RoundTrip] = []
     sells: list[SellOutcome] = []
     buys: list[BuySizing] = []
+    estimated: list[int] = []
+    imported: list[int] = []
 
     for t in ordered:
         if t.id in seen:
@@ -406,6 +507,11 @@ def replay_trades(
         fx = _fx_of(t)
         gross = t.quantity * t.price
         pos = positions.get(t.symbol)
+        if t.date_estimated:
+            estimated.append(t.id)
+        from_import = is_imported(t)
+        if from_import:
+            imported.append(t.id)
 
         if t.side == "buy":
             if t.qty_before <= EPS:
@@ -419,6 +525,10 @@ def replay_trades(
                 raise ValueError(
                     f"trade {t.id}: {t.symbol} is held before its first buy in the series"
                 )
+            if t.date_estimated:
+                pos.date_estimated = True
+            if from_import:
+                pos.imported = True
             invested_before = sum(p.cost_krw for p in positions.values())
             notional = gross * fx
             if t.id in suspicious_ids:
@@ -443,6 +553,7 @@ def replay_trades(
                     invested_before_krw=invested_before,
                     symbol_share_after_pct=share,
                     excluded=pos.suspicious,
+                    imported=from_import,
                 )
             )
             continue
@@ -454,6 +565,11 @@ def replay_trades(
             raise ValueError(f"trade {t.id}: sell of {t.symbol} before any buy in the series")
         if t.id in suspicious_ids:
             pos.suspicious = True
+        if t.date_estimated:
+            pos.date_estimated = True
+        if from_import:
+            # Imports are buys; a sell marked as one still only marks its trip.
+            pos.imported = True
         basis = t.avg_cost_before * t.quantity
         if basis <= 0:
             raise ValueError(f"trade {t.id}: avg_cost_before must be positive to judge a sell")
@@ -477,6 +593,9 @@ def replay_trades(
                 pnl_pct=(net / basis - 1.0) * 100,
                 days_held=(t.date - pos.opened).days,
                 excluded=pos.suspicious,
+                date_estimated=t.date_estimated,
+                days_held_estimated=pos.date_estimated,
+                held_since_import=pos.imported,
             )
         )
         if t.quantity >= t.qty_before - 1e-8:
@@ -488,7 +607,9 @@ def replay_trades(
     for symbol in sorted(positions):
         trips.append(_trip(symbol, positions[symbol], None))
         open_since[symbol] = positions[symbol].opened
-    return Replay(tuple(trips), tuple(sells), tuple(buys), open_since)
+    return Replay(
+        tuple(trips), tuple(sells), tuple(buys), open_since, tuple(estimated), tuple(imported)
+    )
 
 
 # --- evidence: today's state ---------------------------------------------------------------------
@@ -525,13 +646,15 @@ def concentration_evidence(
     cap = _num(f"cap_pct_of({top.symbol})", cap_pct_of(top.symbol), lo=0.0)
     lines = [
         EvidenceLine(
-            TOP1_LINE_KO.format(sym=top.symbol, pct=_pct(top.weight_pct), cap=_g(cap)),
+            TOP1_LINE_KO.format(
+                sym=display_symbol(top.symbol), pct=_pct(top.weight_pct), cap=_g(cap)
+            ),
             value=top.weight_pct,
             n=n,
             symbols=(top.symbol,),
         ),
         EvidenceLine(
-            EFFECTIVE_N_LINE_KO.format(n=_pct(conc.effective_n), count=n),
+            effective_n_line_ko(conc.effective_n, n),
             value=conc.effective_n,
             n=n,
         ),
@@ -580,8 +703,10 @@ def class_drift_evidence(
     *,
     holdings_count: int | None = None,
 ) -> SkillEvidence:
-    """Today's asset-class shares against the policy targets. Without a saved policy (or
-    without exposure) the item is `insufficient` with `NO_POLICY_KO`. When no cash record
+    """Today's asset-class shares against the policy targets. Without a saved policy the
+    item is `insufficient` with `NO_TARGET_CHOSEN_KO` (the defaults are not a target the
+    user picked); without exposure (nothing held) it is `insufficient` with no caveat but
+    that one. `policy_set` must mean a saved policy row, not the defaults. When no cash record
     exists the stock/crypto targets are renormalised to the invested amount, as the coach's
     own `class_drift` violation does, and cash is left out of the comparison. Drift beyond
     `rebalance_band_pt × drift_pt_factor` is `some`, beyond twice that `strong`.
@@ -612,7 +737,7 @@ def class_drift_evidence(
             window_start=None,
             window_end=day,
             lines=lines,
-            caveat_ko=NO_POLICY_KO,
+            caveat_ko=None if policy_set else NO_TARGET_CHOSEN_KO,
         )
     cash_known = exposure.cash_pct is not None
     if cash_known:
@@ -661,13 +786,17 @@ def oversizing_evidence(
     """Buys in the window after which the symbol's cost-basis share exceeded the policy's
     position cap. n = buys with a share (not the first money in) that are not excluded. A
     `total_risk_pct` above the policy cap always adds a line and, once the sample reaches
-    `min_sample`, makes the item at least `some` (a thin record stays `insufficient`)."""
+    `min_sample`, makes the item at least `some` (a thin record stays `insufficient`).
+    Imported buys (`BuySizing.imported`) are in neither n nor the largest-buy line — a
+    snapshot is not a sizing decision — and the caveat counts them; later buys still see
+    the imported cost in the amount invested before them."""
     day = _check_today(today)
     start = _check_window(window_start, day)
     code = "oversizing"
     in_window = [b for b in replay.buys if start is None or b.date >= start]
-    excluded = sum(1 for b in in_window if b.excluded)
-    clean = [b for b in in_window if not b.excluded]
+    imported = sum(1 for b in in_window if b.imported)
+    excluded = sum(1 for b in in_window if b.excluded and not b.imported)
+    clean = [b for b in in_window if not b.excluded and not b.imported]
     sized = [b for b in clean if b.symbol_share_after_pct is not None]
     n = len(sized)
     cap = policy.max_position_weight_pct
@@ -721,7 +850,10 @@ def oversizing_evidence(
         window_start=start,
         window_end=day,
         lines=lines,
-        caveat_ko=COST_BASIS_PROXY_KO,
+        caveat_ko=_join(
+            COST_BASIS_PROXY_KO,
+            _imported_caveat(n or (0 if imported == len(in_window) else 1), imported),
+        ),
         excluded_suspicious=excluded,
         severity=severity,
     )
@@ -737,21 +869,33 @@ def rule_breaking_evidence(
     window_start: date,
     today: date,
     th: SkillThresholds = DEFAULT_THRESHOLDS,
+    *,
+    asset_classes: Mapping[str, str] | None = None,
 ) -> SkillEvidence:
     """Add-on buys below the stop line (`averaging`, from the coach) and positions still
     held below it (`lag`). n = add-on buys in the window + positions the lag check looked
     at. With neither a policy nor rules saved the item carries `NO_RULES_KO` and, once the
     sample reaches `min_sample`, is at least `some` (the checks then ran against the default
-    rules); an empty record stays `insufficient`."""
+    rules); an empty record stays `insufficient`. Add-on buys with a roughly picked date
+    or from an import are not in n (the coach does not judge them either) and are named in
+    the caveat.
+
+    The lag line names each symbol as the reader sees it ("CCC-USD" → "CCC") and counts a
+    coin's closes in "일", a stock's in "거래일". The class of a lag symbol comes from
+    `asset_classes` (symbol → "stock"/"crypto", e.g. from the holdings), else from its
+    trades in `recent`, else from the ticker form (`_looks_like_coin`)."""
     day = _check_today(today)
     start = _check_window(window_start, day)
     code = "rule_breaking"
     checked = _count("positions_checked", positions_checked)
-    adds = [
+    all_adds = [
         t
         for t in recent
         if t.side == "buy" and t.qty_before > EPS and (start is None or t.date >= start)
     ]
+    imported = sum(1 for t in all_adds if is_imported(t))
+    guessed = sum(1 for t in all_adds if t.date_estimated and not is_imported(t))
+    adds = [t for t in all_adds if not t.date_estimated and not is_imported(t)]
     n = len(adds) + checked
     avg_share = _ratio(len(averaging), len(adds))
     lines: list[EvidenceLine] = []
@@ -766,9 +910,14 @@ def rule_breaking_evidence(
             )
         )
     if lag:
+        known = {t.symbol: t.asset_class for t in recent}
+        known.update(asset_classes or {})
         detail = " · ".join(
             LAG_DETAIL_KO.format(
-                sym=f.symbol, days=f.days, more=LAG_SINCE_START_KO if f.since_window_start else ""
+                sym=display_symbol(f.symbol),
+                days=f.days,
+                unit=day_unit_ko(_asset_class_of(f.symbol, known)),
+                more=LAG_SINCE_START_KO if f.since_window_start else "",
             )
             for f in lag
         )
@@ -798,7 +947,7 @@ def rule_breaking_evidence(
         window_start=start,
         window_end=day,
         lines=lines,
-        caveat_ko=caveat,
+        caveat_ko=_join(caveat, date_estimated_note_ko(guessed), _imported_caveat(n, imported)),
         severity=max(avg_share, _ratio(len(lag), checked)),
     )
 
@@ -812,14 +961,26 @@ def chasing_evidence(
     *,
     lookback: int = 20,
     threshold_pct: float = 15.0,
+    date_estimated: int = 0,
+    imported: int = 0,
+    day_unit: str = "거래일",
 ) -> SkillEvidence:
     """Share of buys (among those with enough bars) made right after a run-up, from the
     coach's `chasing_buys` flags. `lookback`/`threshold_pct` only word the line and must
-    match what produced the flags (the coach defaults)."""
+    match what produced the flags (the coach defaults). `date_estimated` is how many buys
+    in the window had a roughly picked date and `imported` how many came from an import
+    (a buy that is both counts in `imported` only); `chasing_buys` counts both in its
+    `skipped`, so they are already outside `buys_with_bars`, and the caveat names them.
+    `day_unit` words the lookback: "거래일" (the default, and for a mix of stocks and
+    coins) or "일" when every judged buy was a coin (`coach.day_unit_ko("crypto")`)."""
+    if day_unit not in ("거래일", "일"):
+        raise ValueError("day_unit must be 거래일 or 일")
     day = _check_today(today)
     start = _check_window(window_start, day)
     code = "chasing"
     n = _count("buys_with_bars", buys_with_bars)
+    guessed = _count("date_estimated", date_estimated)
+    from_import = _count("imported", imported)
     k = len(flags)
     if k > n:
         raise ValueError("more chasing flags than buys with bars")
@@ -828,7 +989,9 @@ def chasing_evidence(
     if n > 0:
         lines.append(
             EvidenceLine(
-                CHASE_LINE_KO.format(n=n, k=k, lookback=lookback, pct=_g(threshold_pct)),
+                CHASE_LINE_KO.format(
+                    n=n, k=k, lookback=lookback, unit=day_unit, pct=_g(threshold_pct)
+                ),
                 value=share * 100,
                 n=n,
                 trade_ids=tuple(f.trade_id for f in flags),
@@ -845,6 +1008,7 @@ def chasing_evidence(
         window_start=start,
         window_end=day,
         lines=lines,
+        caveat_ko=_join(date_estimated_note_ko(guessed), _imported_caveat(n, from_import)),
         severity=share,
     )
 
@@ -866,11 +1030,15 @@ def cost_blindness_evidence(
     `fee_recorded_min_share` of the priced trades carry a fee (imports carry none), the
     basis-point reading is given up — caveat
     `NO_FEES_RECORDED_KO`, no bps term in `severity` — and the level comes from the busy
-    months alone (`strong` at two or more, `some` at one, else `insufficient`)."""
+    months alone (`strong` at two or more, `some` at one, else `insufficient`). Imported
+    trades are left out of everything (no fee was paid on the import day) and the caveat
+    counts them; the coach's `monthly_trade_counts` leaves them out of the busy months."""
     day = _check_today(today)
     start = _check_window(window_start, day)
     code = "cost_blindness"
-    in_window = [t for t in trades if start is None or t.date >= start]
+    dated = [t for t in trades if start is None or t.date >= start]
+    imported = sum(1 for t in dated if is_imported(t))
+    in_window = [t for t in dated if not is_imported(t)]
     suspicious = [t for t in in_window if t.id in suspicious_ids]
     usable = [t for t in in_window if t.id not in suspicious_ids]
     n = len(usable)
@@ -953,7 +1121,7 @@ def cost_blindness_evidence(
         window_start=start,
         window_end=day,
         lines=lines,
-        caveat_ko=caveat,
+        caveat_ko=_join(caveat, _imported_caveat(n, imported)),
         excluded_suspicious=len(suspicious),
         severity=max(bps_term, busy / 2.0),
     )
@@ -967,15 +1135,17 @@ def no_journal_evidence(
 ) -> SkillEvidence:
     """Share of trades in the window that carry the user's own memo (`origin == "manual"`
     and a non-blank `note`). A share *below* `note_share[1]` is `strong`, below
-    `note_share[0]` `some` (the boundary itself is not below). Imported trades are counted
-    in a line of their own because they never carry a memo."""
+    `note_share[0]` `some` (the boundary itself is not below). Imported trades are not in
+    n — a holding brought in is not a trade the user could have noted — and the caveat
+    counts them (`IMPORTED_ONLY_KO` when every trade is imported)."""
     day = _check_today(today)
     start = _check_window(window_start, day)
     code = "no_journal"
-    in_window = [t for t in trades if start is None or t.date >= start]
+    dated = [t for t in trades if start is None or t.date >= start]
+    imported = sum(1 for t in dated if is_imported(t))
+    in_window = [t for t in dated if not is_imported(t)]
     n = len(in_window)
     noted = [t for t in in_window if t.origin == "manual" and t.note and t.note.strip()]
-    imported = [t for t in in_window if t.origin == "import"]
     share = _ratio(len(noted), n)
     lines: list[EvidenceLine] = []
     if n > 0:
@@ -985,15 +1155,6 @@ def no_journal_evidence(
                 value=share * 100,
                 n=n,
                 trade_ids=tuple(t.id for t in in_window if t not in noted),
-            )
-        )
-    if imported:
-        lines.append(
-            EvidenceLine(
-                IMPORTED_NO_NOTE_KO.format(n=len(imported)),
-                value=float(len(imported)),
-                n=len(imported),
-                trade_ids=tuple(t.id for t in imported),
             )
         )
     return _evidence(
@@ -1006,6 +1167,7 @@ def no_journal_evidence(
         window_start=start,
         window_end=day,
         lines=lines,
+        caveat_ko=_imported_caveat(n, imported),
         severity=1.0 - share,
     )
 
@@ -1040,7 +1202,19 @@ def loss_holding_evidence(
     without such a sell, or whose sell lies before the window, is left out of the share and
     of the line's `trade_ids`. The share counts distinct paired sells, so it never exceeds
     100%. The sell counts and the median holding times always use the whole record
-    (samples are scarce there)."""
+    (samples are scarce there).
+
+    Roughly picked dates (`TradeView.date_estimated`): a sell whose own date is a guess is
+    left out of the rebuy share, and a sell whose holding time rests on one
+    (`days_held_estimated`) out of the median holding times; both still count as a gain or
+    a loss (the outcome does not depend on the date). The caveat names how many guessed
+    trades were behind the sells left out.
+
+    Imports (`origin == "import"`): a sell is always the user's own, so it keeps its gain or
+    loss, but one whose trip holds an imported buy (`held_since_import`) counts its days
+    from the import day and is left out of the median holding times; the caveat counts the
+    imported trades behind them (`IMPORTED_ONLY_KO` when there is no sell and every trade
+    is imported)."""
     day = _check_today(today)
     code = "loss_holding"
     start = _first_opened(replay)
@@ -1053,13 +1227,16 @@ def loss_holding_evidence(
     losses = [s for s in usable if s.outcome == "loss"]
     gains = [s for s in usable if s.outcome == "gain"]
     flats = n - len(losses) - len(gains)
-    recent_losses = [s for s in losses if rebuy_start is None or s.date >= rebuy_start]
+    dated_losses = [s for s in losses if not s.date_estimated]
+    recent_losses = [s for s in dated_losses if rebuy_start is None or s.date >= rebuy_start]
     denominator = {s.trade_id for s in recent_losses}
     matched: list[Flag] = []
     paired_sells: set[int] = set()
     for f in rebuys:
         earliest = f.date - timedelta(days=rebuy_days)
-        candidates = [s for s in losses if s.symbol == f.symbol and earliest <= s.date < f.date]
+        candidates = [
+            s for s in dated_losses if s.symbol == f.symbol and earliest <= s.date < f.date
+        ]
         if not candidates:
             continue
         sell = max(candidates, key=lambda s: (s.date, s.trade_id))
@@ -1099,20 +1276,27 @@ def loss_holding_evidence(
             )
         )
     hold_multiple = 0.0
-    if len(gains) >= 3 and len(losses) >= 3:
-        d_gain = float(statistics.median(s.days_held for s in gains))
-        d_loss = float(statistics.median(s.days_held for s in losses))
+    timed_gains = [s for s in gains if not s.days_held_estimated and not s.held_since_import]
+    timed_losses = [s for s in losses if not s.days_held_estimated and not s.held_since_import]
+    if len(timed_gains) >= 3 and len(timed_losses) >= 3:
+        d_gain = float(statistics.median(s.days_held for s in timed_gains))
+        d_loss = float(statistics.median(s.days_held for s in timed_losses))
         hold_multiple = d_loss / d_gain if d_gain > 0 else (float("inf") if d_loss > 0 else 1.0)
         lines.append(
             EvidenceLine(
                 HOLD_MEDIAN_LINE_KO.format(d1=_g(d_gain), d2=_g(d_loss)),
                 value=hold_multiple if hold_multiple != float("inf") else None,
-                n=len(gains) + len(losses),
+                n=len(timed_gains) + len(timed_losses),
             )
         )
     strong = rebuy_share >= th.rebuy_share_strong or hold_multiple >= th.hold_ratio[1]
     some = len(paired_sells) >= 1 or hold_multiple >= th.hold_ratio[0]
     severity = max(rebuy_share, hold_multiple if hold_multiple != float("inf") else 10.0)
+    guessed_sells = {s.trade_id for s in usable if s.date_estimated or s.days_held_estimated}
+    import_sells = {s.trade_id for s in usable if s.held_since_import}
+    imported = _imported_behind(replay, import_sells) if n else _only_imported(replay)
+    # A guessed-date trade that is also an import is counted once, as an import.
+    guessed = _guessed_behind(replay, guessed_sells, skip=set(replay.imported_ids))
     return _evidence(
         code,
         _level_for(n, th.min_sells, strong=strong, some=some),
@@ -1121,9 +1305,43 @@ def loss_holding_evidence(
         window_start=start,
         window_end=day,
         lines=lines,
+        caveat_ko=_join(date_estimated_note_ko(guessed), _imported_caveat(n, imported)),
         excluded_suspicious=excluded,
         severity=severity,
     )
+
+
+def _behind(replay: Replay, trade_ids: set[int], marked: set[int]) -> int:
+    """How many of the `marked` trades sit in the round trips holding any of `trade_ids`."""
+    if not trade_ids or not marked:
+        return 0
+    return len(
+        {
+            i
+            for r in replay.round_trips
+            if trade_ids & set(r.trade_ids)
+            for i in r.trade_ids
+            if i in marked
+        }
+    )
+
+
+def _guessed_behind(replay: Replay, trade_ids: set[int], *, skip: Collection[int] = ()) -> int:
+    """How many roughly dated trades (not in `skip`) sit in the round trips holding any of
+    `trade_ids`."""
+    return _behind(replay, trade_ids, set(replay.date_estimated_ids) - set(skip))
+
+
+def _imported_behind(replay: Replay, trade_ids: set[int]) -> int:
+    """How many imported trades sit in the round trips holding any of `trade_ids`."""
+    return _behind(replay, trade_ids, set(replay.imported_ids))
+
+
+def _only_imported(replay: Replay) -> int:
+    """The number of imported trades when every replayed trade came from an import, else 0
+    (an empty record or one with the user's own trades gets no import caveat for that)."""
+    every = {i for r in replay.round_trips for i in r.trade_ids}
+    return len(every) if every and every <= set(replay.imported_ids) else 0
 
 
 def short_holding_evidence(
@@ -1131,12 +1349,20 @@ def short_holding_evidence(
 ) -> SkillEvidence:
     """Over the whole record: median holding time of closed round trips and the share
     closed within `short_trip_days`. n = closed, non-suspicious trips; `min_round_trips`
-    needed. Open positions are listed with their age even when the item is `insufficient`."""
+    needed. Open positions are listed with their age even when the item is `insufficient`.
+    A trip with a roughly picked date (`RoundTrip.date_estimated`) is left out of n, and an
+    open one out of the ages ("N일째" would be a guess); the caveat counts the guessed
+    trades behind them. A trip holding an imported buy (`RoundTrip.imported`) is left out
+    the same way — its days would count from the import day, not the day it was bought —
+    and the caveat counts the imported trades (`IMPORTED_ONLY_KO` when every trade is)."""
     day = _check_today(today)
     code = "short_holding"
     start = _first_opened(replay)
     closed = [r for r in replay.round_trips if r.closed is not None]
-    usable = [r for r in closed if not r.suspicious]
+    usable = [r for r in closed if not r.suspicious and not r.date_estimated and not r.imported]
+    guessed_trips = [r for r in replay.round_trips if r.date_estimated]
+    imported_trips = [r for r in replay.round_trips if r.imported]
+    open_guessed = {r.symbol for r in guessed_trips + imported_trips if r.closed is None}
     n = len(usable)
     days = {r.trade_ids: (r.closed - r.opened).days for r in usable if r.closed is not None}
     short = [r for r in usable if days[r.trade_ids] < th.short_trip_days]
@@ -1156,12 +1382,15 @@ def short_holding_evidence(
                 symbols=tuple(dict.fromkeys(r.symbol for r in short)),
             )
         )
-    if replay.open_since:
+    open_dated = {s: d for s, d in replay.open_since.items() if s not in open_guessed}
+    if open_dated:
         ages = sorted(
-            ((sym, (day - since).days) for sym, since in replay.open_since.items()),
+            ((sym, (day - since).days) for sym, since in open_dated.items()),
             key=lambda x: (-x[1], x[0]),
         )
-        detail = " · ".join(OPEN_POSITION_DETAIL_KO.format(sym=s, days=d) for s, d in ages)
+        detail = " · ".join(
+            OPEN_POSITION_DETAIL_KO.format(sym=display_symbol(s), days=d) for s, d in ages
+        )
         lines.append(
             EvidenceLine(
                 OPEN_POSITIONS_LINE_KO.format(detail=detail),
@@ -1183,7 +1412,22 @@ def short_holding_evidence(
         window_start=start,
         window_end=day,
         lines=lines,
-        excluded_suspicious=len(closed) - n,
+        caveat_ko=_join(
+            date_estimated_note_ko(
+                _guessed_behind(
+                    replay,
+                    {i for r in guessed_trips for i in r.trade_ids},
+                    skip=set(replay.imported_ids),
+                )
+            ),
+            _imported_caveat(
+                # "Nothing else to judge" only when every trade is an import; a record with
+                # open trips of the user's own gets the count instead.
+                n or (0 if _only_imported(replay) else 1),
+                _imported_behind(replay, {i for r in imported_trips for i in r.trade_ids}),
+            ),
+        ),
+        excluded_suspicious=sum(1 for r in closed if r.suspicious),
         severity=share,
     )
 
@@ -1228,12 +1472,16 @@ __all__ = [
     "CRYPTO_SHARE_LINE_KO",
     "DEFAULT_THRESHOLDS",
     "EFFECTIVE_N_LINE_KO",
+    "EFFECTIVE_N_UNDER_LINE_KO",
+    "EFFECTIVE_N_WHOLE_TOL",
+    "effective_n_line_ko",
     "FEE_LINE_KO",
     "FEE_RECORDED_LINE_KO",
     "FLAT_SUFFIX_KO",
     "FX_MISSING_SKIPPED_KO",
     "HOLD_MEDIAN_LINE_KO",
     "IMPORTED_NO_NOTE_KO",
+    "IMPORTED_ONLY_KO",
     "LAG_DETAIL_KO",
     "LAG_LINE_KO",
     "LAG_SINCE_START_KO",
@@ -1245,6 +1493,7 @@ __all__ = [
     "NO_FEES_RECORDED_KO",
     "NO_POLICY_KO",
     "NO_RULES_KO",
+    "NO_TARGET_CHOSEN_KO",
     "OPEN_POSITIONS_LINE_KO",
     "OPEN_POSITION_DETAIL_KO",
     "OVERSIZED_LINE_KO",

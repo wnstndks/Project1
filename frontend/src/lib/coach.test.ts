@@ -159,7 +159,9 @@ describe('wording', () => {
     expect(killSwitchChip(true).label).toBe('킬스위치 켜짐')
     expect(killSwitchChip(false).label).toBe('킬스위치 꺼짐')
     expect(liveTradingChip(false).label).toBe('실매매 꺼짐')
-    expect(liveTradingChip(false).description).toContain('AM_LIVE_TRADING')
+    // Plain words, never the setting's name (ISSUE-077).
+    expect(liveTradingChip(false).description).toContain('실제 주문은 꺼져 있어요')
+    expect(liveTradingChip(false).description).not.toMatch(/AM_/)
     expect(liveTradingChip(true).label).toBe('실매매 켜짐')
     const banned = /사세요|파세요|오를|예상 수익/
     const sentences = [
@@ -175,7 +177,9 @@ describe('wording', () => {
     for (const s of sentences) expect(s).not.toMatch(banned)
     // "추천" appears only in the disclaimer that says there is none.
     for (const s of sentences.filter((s) => s !== COACH_INTRO_KO)) expect(s).not.toContain('추천')
-    expect(COACH_INTRO_KO).toContain('종목 추천·투자 조언이 아니며')
-    expect(COACH_FOOTER_KO).toContain('투자 조언이 아닙니다')
+    expect(COACH_INTRO_KO).toContain('예측이나 종목 추천이 아니며')
+    // "Not advice" is the frame footer's, once per screen (ISSUE-077); the page keeps its fee note.
+    expect(COACH_FOOTER_KO).not.toContain('투자 조언')
+    expect(COACH_FOOTER_KO).toContain('수수료·세금')
   })
 })

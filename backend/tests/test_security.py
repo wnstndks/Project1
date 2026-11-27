@@ -9,6 +9,7 @@ import base64
 import functools
 import inspect
 import os
+import re
 import tempfile
 import unicodedata
 from pathlib import Path
@@ -530,6 +531,107 @@ def test_demo_never_runs_with_real_orders(monkeypatch):
     assert "real_orders_enabled=self.live_trading" in inspect.getsource(Settings)
 
 
+# --- a room lent to a guest (D-038) ---------------------------------------------------------
+
+
+def test_guest_room_is_off_by_default_and_needs_a_login_in_any_environment(clean_env):
+    assert settings().guest_room is False
+    for env in ("development", "production"):
+        with pytest.raises(ValidationError, match="AM_GUEST_ROOM needs a login"):
+            settings(env=env, guest_room=True)
+        with pytest.raises(ValidationError, match="AM_GUEST_ROOM needs a login"):
+            settings(env=env, guest_room=True, session_secret=SECRET)  # a secret is no login
+        with pytest.raises(ValidationError, match="needs AM_SESSION_SECRET"):
+            settings(env=env, guest_room=True, auth_password_hash=production_hash())
+        room = settings(
+            env=env, guest_room=True, auth_password_hash=production_hash(), session_secret=SECRET
+        )
+        assert room.guest_room is True and room.demo_mode is False
+    # The way compose passes it.
+    clean_env.setenv("AM_GUEST_ROOM", "true")
+    with pytest.raises(ValidationError, match="AM_GUEST_ROOM needs a login"):
+        settings()
+    clean_env.setenv("AM_AUTH_PASSWORD_HASH", production_hash())
+    clean_env.setenv("AM_SESSION_SECRET", SECRET)
+    assert settings().guest_room is True
+
+
+def test_guest_room_refuses_a_cheap_hash_even_in_development():
+    # A room is always meant for someone else, so the production floor applies everywhere.
+    with pytest.raises(ValidationError, match="too cheap for production"):
+        settings(guest_room=True, auth_password_hash=cheap_hash(), session_secret=SECRET)
+
+
+def test_guest_room_is_never_a_demo():
+    with pytest.raises(ValidationError, match="AM_GUEST_ROOM cannot be combined with AM_DEMO_MODE"):
+        settings(
+            guest_room=True,
+            demo_mode=True,
+            auth_password_hash=production_hash(),
+            session_secret=SECRET,
+        )
+    with pytest.raises(ValidationError, match="AM_GUEST_ROOM cannot be combined with AM_DEMO_MODE"):
+        settings(env="production", guest_room=True, demo_mode=True)
+
+
+def test_guest_room_never_runs_with_real_orders(monkeypatch):
+    # Proven like the demo rule: on the pure function, and the wiring from the default side
+    # (no test may switch the real-order flag on).
+    login = {"password_hash": production_hash(), "session_secret": SECRET}
+    for production in (False, True):
+        problem = deployment_problem(
+            production=production,
+            demo_mode=False,
+            real_orders_enabled=True,
+            guest_room=True,
+            **login,
+        )
+        assert problem is not None and problem.startswith("AM_GUEST_ROOM cannot be combined")
+        assert (
+            deployment_problem(
+                production=production,
+                demo_mode=False,
+                real_orders_enabled=False,
+                guest_room=True,
+                **login,
+            )
+            is None
+        )
+    # Without the room flag the same login may trade (the owner's own decision).
+    assert (
+        deployment_problem(
+            production=True, demo_mode=False, real_orders_enabled=True, guest_room=False, **login
+        )
+        is None
+    )
+
+    seen = {}
+
+    def spy(**kwargs):
+        seen.update(kwargs)
+        return None
+
+    monkeypatch.setattr(config_module, "deployment_problem", spy)
+    built = settings(guest_room=True)
+    assert seen["guest_room"] is True and seen["real_orders_enabled"] is built.live_trading
+    assert built.live_trading is False
+    assert "guest_room=self.guest_room" in inspect.getsource(Settings)
+
+
+def test_guest_room_messages_name_settings_and_never_a_value(clean_env):
+    for kwargs in (
+        {"guest_room": True},
+        {"guest_room": True, "demo_mode": True},
+        {"guest_room": True, "auth_password_hash": cheap_hash(), "session_secret": SECRET},
+    ):
+        with pytest.raises(ValidationError) as exc:
+            settings(**kwargs)
+        text = str(exc.value) + repr(exc.value)
+        assert "AM_GUEST_ROOM" in text or "AM_AUTH_PASSWORD_HASH" in text
+        assert "input_value" not in text
+        assert not leaks(text, cheap_hash()) and not leaks(text, SECRET)
+
+
 def leaks(text: str, secret: str, size: int = 8) -> bool:
     """Any `size`-character piece of the secret in the text (pydantic truncates the input it
     prints, so a whole-string search would miss the tail it does show)."""
@@ -896,6 +998,105 @@ def test_only_api_paths_count_as_api():
         assert is_api(path), path
     for path in ("/", "", "/apix", "/API/x", "/assets/api/x", "//api/x", "api/x", "/index.html"):
         assert not is_api(path), path
+
+
+# --- the rooms compose file (deploy/docker-compose.rooms.yml, D-038) -----------------------
+
+REPO = Path(__file__).resolve().parents[2]
+ROOMS_COMPOSE = REPO / "deploy" / "docker-compose.rooms.yml"
+PLACEHOLDER = re.compile(r"\$\{(\w+)(?::-([^}]*)|:\?[^}]*)?\}")
+
+
+def rooms_compose() -> dict:
+    yaml = pytest.importorskip("yaml")  # comes with uvicorn[standard]
+    return yaml.safe_load(ROOMS_COMPOSE.read_text(encoding="utf-8"))
+
+
+def filled(value: str, given: dict[str, str]) -> str:
+    """A compose value with its ${NAME:-default} / ${NAME:?message} placeholders filled in."""
+    return PLACEHOLDER.sub(lambda m: given.get(m[1], m[2] or ""), value)
+
+
+def test_rooms_compose_keeps_the_host_out_and_the_login_on():
+    doc = rooms_compose()
+    assert doc["name"] == "asset-manager-rooms"
+    services = doc["services"]
+    assert set(services) == {"room1", "room1-tunnel", "room2", "room2-tunnel"}
+    for number in (1, 2):
+        room = services[f"room{number}"]
+        env = room["environment"]
+        assert env["AM_ENV"] == "production"
+        assert env["AM_GUEST_ROOM"] == "true" and env["AM_DEMO_MODE"] == "false"
+        assert env["AM_LIVE_TRADING"] == "false"
+        assert env["AM_MARKET_PROVIDER"] == "yfinance"  # never synthetic prices
+        # Without a password Compose stops before anything starts.
+        assert env["AM_AUTH_PASSWORD_HASH"].startswith(f"${{ROOM{number}_PASSWORD_HASH:?")
+        assert env["AM_SESSION_SECRET"].startswith(f"${{ROOM{number}_SESSION_SECRET:?")
+        # No paid key, no owner contact, and nothing handed over wholesale from a file.
+        assert not [k for k in env if "ANTHROPIC" in k or "FINNHUB" in k or "TOKEN" in k]
+        assert env["AM_SEC_USER_AGENT"] == ""
+        assert "env_file" not in room
+        # The only mount is the room's own named volume; the only port is on loopback.
+        assert room["volumes"] == [f"room{number}-data:/data"]
+        assert room["ports"] == [f"127.0.0.1:${{ROOM{number}_LOCAL_PORT:-801{number}}}:8000"]
+        assert room["read_only"] is True and room["cap_drop"] == ["ALL"]
+        assert room["security_opt"] == ["no-new-privileges:true"]
+        assert room["profiles"] == [f"room{number}"]
+
+        tunnel = services[f"room{number}-tunnel"]
+        # A profile of its own: starting the room never opens a link by itself.
+        assert tunnel["profiles"] == [f"room{number}-link"]
+        assert tunnel["command"] == f"tunnel --no-autoupdate --url http://room{number}:8000"
+        assert tunnel["depends_on"] == {f"room{number}": {"condition": "service_healthy"}}
+        assert not {"volumes", "ports", "environment", "env_file"} & set(tunnel)
+        assert tunnel["read_only"] is True and tunnel["cap_drop"] == ["ALL"]
+
+    assert doc["volumes"] == {
+        "room1-data": {"name": "asset-manager-room1-data"},
+        "room2-data": {"name": "asset-manager-room2-data"},
+    }
+    # A project and an address range of its own, next to the demo's.
+    text = ROOMS_COMPOSE.read_text(encoding="utf-8")
+    demo = (REPO / "deploy" / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "name: asset-manager-demo" in demo and "172.30.35" in demo
+    assert "172.30.35" not in text and "ROOM_SUBNET_PREFIX:-172.30.38" in text
+
+
+@pytest.mark.parametrize("number", [1, 2])
+def test_rooms_compose_settings_are_real_and_make_a_guest_room(clean_env, number):
+    env = rooms_compose()["services"][f"room{number}"]["environment"]
+    given = {
+        f"ROOM{number}_PASSWORD_HASH": production_hash(),
+        f"ROOM{number}_SESSION_SECRET": SECRET,
+    }
+    for key, value in env.items():
+        if key.startswith("AM_"):
+            # A misspelled name would be ignored silently (extra="ignore"): every one must be
+            # a setting the app knows.
+            assert key.removeprefix("AM_").lower() in Settings.model_fields, key
+            clean_env.setenv(key, filled(str(value), given))
+    room = settings()
+    assert room.env == "production" and room.guest_room is True and room.demo_mode is False
+    assert room.live_trading is False
+    assert room.auth_password_hash is not None and room.session_secret is not None
+    assert room.allowed_hosts == ["localhost", "127.0.0.1", "*.trycloudflare.com"]
+    assert room.cors_origins == []
+    assert room.rate_limit_per_minute == 240 and room.session_ttl_hours == 24
+    assert room.client_ip_header == "CF-Connecting-IP"
+    assert room.import_extractor == "ollama" and room.anthropic_api_key is None
+    assert room.ollama_url == "http://host.docker.internal:11434"
+    assert room.database_url == "sqlite:////data/room.db"
+    assert str(room.static_dir).replace("\\", "/") == "/app/static"
+    assert room.sec_user_agent == ""
+
+    # The same file without a password: the placeholder comes out empty and the app refuses.
+    clean_env.setenv("AM_AUTH_PASSWORD_HASH", "")
+    with pytest.raises(ValidationError, match="AM_GUEST_ROOM needs a login"):
+        settings()
+    # A hash cut short by missing quotes (what Compose does to an unquoted value) is refused.
+    clean_env.setenv("AM_AUTH_PASSWORD_HASH", "scrypt" + production_hash().split("$", 4)[4][10:])
+    with pytest.raises(ValidationError, match="AM_AUTH_PASSWORD_HASH"):
+        settings()
 
 
 # --- the hash CLI ------------------------------------------------------------------------

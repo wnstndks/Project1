@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,10 +11,10 @@ const stock: RuleCheck = {
   asset_type: 'stock',
   currency: 'USD',
   status: 'hold',
-  label_ko: '관망',
-  chip_ko: '관망',
+  label_ko: '그대로 두기',
+  chip_ko: '그대로 두기',
   triggers: [
-    { code: 'insufficient_history', label_ko: '이력 부족', detail: '확정 봉이 부족해 건너뜀: 60일선', kind: 'info' },
+    { code: 'insufficient_history', label_ko: '이력 부족', detail: '확정 봉이 부족해 건너뜀: 60일 평균 가격', kind: 'info' },
   ],
   levels: {
     cut_price: 85,
@@ -53,14 +53,21 @@ const stock: RuleCheck = {
   add_cap_krw: null,
   risk_pct_equity: 1.9,
   weight_room_pt: 7.5,
+  over_cap_pt: 0,
+  weight_room_ko: '최대 비중까지 7.5%포인트 남았어요',
+  below_stop: false,
+  stop_basis: 'avg_cost',
+  stop_basis_ko: '평균단가 기준',
   notes: ['현금 기록이 없어 추매 가능 금액을 확인하지 못했습니다'],
   as_of: '2026-10-22',
   bars: 40,
   history_error: null,
   cut_prob_1m: 0.12,
-  cut_prob_1m_label: '약 10%',
+  cut_prob_1m_label: '1개월 뒤 손절선 아래로 끝날 가능성: 낮은 편(10번 중 1~3번)',
   forecast_status: 'ok',
 }
+
+const SELL = '팔지 다시 볼 때'
 
 const coin: RuleCheck = {
   ...stock,
@@ -68,9 +75,10 @@ const coin: RuleCheck = {
   asset_type: 'crypto',
   currency: 'KRW',
   status: 'cut',
-  label_ko: '손절 검토',
-  chip_ko: '매도 검토',
-  triggers: [{ code: 'cut_loss', label_ko: '손절 기준 도달', detail: '평균단가 대비 −26.0% (기준 −25%)', kind: 'cut' }],
+  label_ko: '손절선 아래',
+  chip_ko: SELL,
+  below_stop: true,
+  triggers: [{ code: 'cut_loss', label_ko: '손절선 아래', detail: '평균단가 기준: 평균단가보다 26.0% 아래예요(손절선 −25%)', kind: 'cut' }],
   levels: { ...stock.levels, cut_price: 60_000_000, cut_loss_price: 60_000_000, add_price: null, next_add_step: null, risk_amount: 0 },
   price: 59_200_000,
   avg_cost: 80_000_000,
@@ -84,16 +92,71 @@ const coin: RuleCheck = {
   add_steps_done: 2,
 }
 
+// A sell review from the trend conditions only, in loss and in profit: the backend words them apart.
+const trend: RuleCheck = {
+  ...stock,
+  symbol: 'DDD',
+  status: 'cut',
+  label_ko: '60일 평균 아래',
+  chip_ko: SELL,
+  triggers: [{ code: 'below_ma', label_ko: '60일 평균 아래', detail: '종가가 60일 이동평균 아래 7일 연속 (기준 5일)', kind: 'cut' }],
+}
+// Off its recent high: the stop from the high ($90) is above the stop line ($85), so it is the one in use.
+const profit: RuleCheck = {
+  ...trend,
+  symbol: 'EEE',
+  label_ko: '고점에서 내려옴',
+  triggers: [{ code: 'trailing_stop', label_ko: '고점에서 내려옴', detail: '최근 60거래일 고점 대비 −21.0% (기준 −20%)', kind: 'cut' }],
+  levels: { ...stock.levels, cut_price: 90, cut_loss_price: 85, trailing_high: 112.5, trailing_stop_price: 90 },
+  stop_basis: 'trailing',
+  stop_basis_ko: '고점 기준',
+  cut_distance_pct: -10,
+}
+// In a loss and under the stop from the recent high (higher than the average-cost one): the
+// server says below_stop, so the chip is the amber "손절선 아래" though cut_loss did not fire.
+const lossUnderHigh: RuleCheck = {
+  ...profit,
+  symbol: 'GGG',
+  label_ko: '손절선 아래',
+  below_stop: true,
+  avg_cost: 120,
+  price: 88,
+  triggers: [{ code: 'trailing_stop', label_ko: '손절선 아래', detail: '고점 기준: 최근 60거래일 중 가장 높았던 값 112.5보다 21.8% 내려왔어요(손절선 −20%)', kind: 'cut' }],
+  cut_distance_pct: 2.3,
+}
+// Over its one-stock cap: the backend clips the room at 0 and says the excess in its own words.
+const overCap: RuleCheck = {
+  ...stock,
+  symbol: 'FFF',
+  weight_pct: 23,
+  weight_room_pt: 0,
+  over_cap_pt: 3,
+  weight_room_ko: '최대 비중보다 3.0%포인트 많아요',
+}
+// In profit (bought at 100, now 119) and under the stop from the recent high (150 − 20% = 120):
+// the server says not below_stop, so the chip is the grey "고점에서 내려옴" (ISSUE-073).
+const profitUnderHigh: RuleCheck = {
+  ...profit,
+  symbol: 'HHH',
+  below_stop: false,
+  avg_cost: 100,
+  price: 119,
+  triggers: [{ code: 'trailing_stop', label_ko: '고점에서 내려옴', detail: '고점 기준: 최근 60거래일 중 가장 높았던 값 $150.00보다 20.7% 내려왔어요(기준 −20%)', kind: 'cut' }],
+  levels: { ...stock.levels, cut_price: 120, cut_loss_price: 85, trailing_high: 150, trailing_stop_price: 120, risk_amount: 0 },
+  cut_distance_pct: 0.84,
+  risk_pct_equity: 0,
+}
+
 const data: RuleCheckAll = {
-  checks: [stock, coin],
+  checks: [stock, coin, trend, profit, overCap, lossUnderHigh, profitUnderHigh],
   skipped: [{ symbol: 'CCC', reason: 'avg_cost and price must be positive numbers' }],
   total_risk_pct_equity: 1.9,
   kill_switch: { tripped: false, reason_code: null, detail: '', since: null },
   live_trading: false,
   labels: {
-    status: { cut: '손절 검토', add: '추매 검토', hold: '관망' },
+    status: { cut: SELL, add: '더 살지 볼 때', hold: '그대로 두기' },
     block: {},
-    prob_caveat: '기간 끝에 그 아래일 확률이며, 도중에 한 번 닿을 확률은 대략 두 배입니다',
+    prob_caveat: '기간이 끝나는 날의 종가 기준이에요. 기간 중간에 잠깐 그 아래로 내려갔다가 다시 올라오는 경우는 이보다 더 자주 있어요',
   },
   settings_notes: [],
   checked_at: '2026-10-23T01:00:00',
@@ -117,15 +180,30 @@ describe('RuleCard', () => {
 
   it('shows a dollar position in dollars first with the won view small, and distances', () => {
     renderCard('AAA', 1400)
-    expect(screen.getByText('관망', { selector: 'span.text-\\[15px\\]' })).toBeInTheDocument()
+    // The chip says it once; the label beside it would only repeat "관망".
+    expect(screen.getAllByText('그대로 두기')).toHaveLength(1)
+    expect(screen.getByText('그대로 두기')).toHaveClass('rounded-md', 'bg-fill')
     expect(screen.getByText('$85.00')).toBeInTheDocument()
     expect(screen.getByText('119,000원')).toBeInTheDocument()
-    expect(screen.getByText('손절 검토 가격까지 −15.0%')).toBeInTheDocument()
-    expect(screen.getByText('다음 추매가까지 −5.0%')).toBeInTheDocument()
+    expect(screen.getByText('손절선까지 −15.0%')).toBeInTheDocument()
+    expect(screen.getByText('평균단가 기준 · 평균단가보다 15% 아래')).toBeInTheDocument()
+    // The stop not in use ($80 from the recent high) is folded, not a second row beside it.
+    const fold = screen.getByText('다른 손절선 보기').closest('details') as HTMLElement
+    expect(fold).not.toHaveAttribute('open')
+    expect(within(fold).getByText('고점 기준 손절선')).toBeInTheDocument()
+    expect(within(fold).getByText('$80.00')).toBeInTheDocument()
+    expect(screen.getAllByText('$80.00')).toHaveLength(1)
+    // Plain words for a beginner: no 추매, 회차, 20일선 or 이동평균, and the glossary cards on the names.
+    // (A Term is drawn as plain text until the glossary card arrives, so these look for the words.)
+    expect(screen.getByText('다음 추가 매수 가격')).toBeInTheDocument()
+    expect(screen.getByText('다음 추가 매수 가격까지 −5.0%')).toBeInTheDocument()
     expect(screen.getByText('$95.00')).toBeInTheDocument()
-    expect(screen.getByText(/1\/2회차 · 평균단가 −5%/)).toBeInTheDocument()
-    expect(screen.getByText('봉 부족')).toBeInTheDocument()
-    expect(screen.getByText('상한까지 7.5%p')).toBeInTheDocument()
+    expect(screen.getByText('추가 매수 1/2번째 · 평균단가보다 5% 낮을 때 · 20일 평균 가격 위일 때만')).toBeInTheDocument()
+    expect(screen.getByText('20일 평균 가격 · 60일 평균 가격')).toBeInTheDocument()
+    const card = document.body.textContent ?? ''
+    expect(card).not.toMatch(/일선|이동평균|회차|추매가/)
+    expect(screen.getByText('가격 기록 부족')).toBeInTheDocument()
+    expect(screen.getByText('최대 비중까지 7.5%포인트 남았어요')).toBeInTheDocument()
     // Loss at the stop: $150 × 1400 = 210,000원 → 21만원, and the share of equity.
     expect(screen.getByText(/약 21만원/)).toBeInTheDocument()
     expect(screen.getByText('총자산의 1.9%')).toBeInTheDocument()
@@ -133,34 +211,132 @@ describe('RuleCard', () => {
 
   it('uses the backend probability text with its caveat and lists notes and the link', () => {
     renderCard('AAA', 1400)
-    expect(screen.getByText(/확률 약 10% \(범위 예측 기준, 참고\)\. 기간 끝에 그 아래일 확률이며/)).toBeInTheDocument()
+    // The server's interval sentence and caveat as they are; no number or multiplier added here.
+    const prob = screen.getByText(/1개월 뒤 손절선 아래로 끝날 가능성: 낮은 편\(10번 중 1~3번\) \(범위 예측 기준, 참고\)\. 기간이 끝나는 날의 종가 기준이에요/)
+    expect(prob.textContent).not.toMatch(/두 배|\d+%/)
+    expect(document.body.textContent).not.toContain('두 배')
     expect(screen.getByText('없음')).toBeInTheDocument() // no fired condition
     expect(screen.getByText('이력 부족')).toBeInTheDocument()
     expect(screen.getByText('현금 기록이 없어 추매 가능 금액을 확인하지 못했습니다')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '규칙 바꾸기 →' })).toHaveAttribute('href', '/rules')
-    expect(screen.getByText(/규칙 점검은 예측이 아니라 내가 정한 규칙의 결과입니다/)).toBeInTheDocument()
-    expect(screen.getByText(/투자 조언이 아닙니다/)).toBeInTheDocument()
+    expect(screen.getByText(/규칙 점검은 예측이 아니라 내가 정한 규칙의 결과예요/)).toBeInTheDocument()
+    // "Not advice" is the page footer's, once per screen: not repeated in the card.
+    expect(document.body.textContent).not.toContain('투자 조언')
     // The won figures beside a dollar position are today's-rate conversions, and the card says so.
     expect(screen.getByText(/달러 종목의 원화 금액은 오늘 환율로 환산했습니다/)).toBeInTheDocument()
   })
 
   it('shows a won coin in won only, the fired condition, the block and the missing forecast', () => {
     renderCard('BBB-USD', 1400)
-    expect(screen.getByText('매도 검토')).toHaveClass('text-loss')
-    expect(screen.getByText('손절 검토', { selector: 'span.text-\\[15px\\]' })).toBeInTheDocument()
+    // Past the stop line: the chip says so in the warning tone, and no label repeats it beside the
+    // chip; the fired condition below uses the very same words (one name per thing).
+    const [chip, fired] = screen.getAllByText('손절선 아래')
+    expect(chip).toHaveClass('rounded-md', 'text-warn')
+    expect(fired.closest('li')).toHaveTextContent('평균단가 기준: 평균단가보다 26.0% 아래예요(손절선 −25%)')
+    expect(screen.getAllByText('손절선 아래')).toHaveLength(2)
+    expect(screen.queryByText(SELL)).toBeNull()
     expect(screen.getAllByText('60,000,000원').length).toBeGreaterThan(0)
     expect(screen.queryByText(/\$/)).toBeNull()
-    expect(screen.getByText('이미 손절 검토 가격 이하')).toBeInTheDocument()
-    expect(screen.getByText('손절 기준 도달')).toBeInTheDocument()
-    expect(screen.getByText('분할매수 2회 모두 사용')).toBeInTheDocument()
-    expect(screen.getByText('추매 보류: 종목 비중 상한')).toBeInTheDocument()
+    expect(screen.getByText('이미 손절선 이하')).toBeInTheDocument()
+    // Already under the stop the backend counts no further loss: the row says where the price is, not "약 0원".
+    expect(screen.getByText('이미 손절선 아래예요')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/약 0원|약 0\b/)
+    expect(screen.getByText('추가 매수 2번 모두 했어요')).toBeInTheDocument()
+    expect(screen.getByText('추가 매수 보류: 종목 비중 상한')).toBeInTheDocument()
     expect(screen.getByText(/예측 모델이 아직 학습되지 않아/)).toBeInTheDocument()
     // A won position has no conversion, so no rate note.
     expect(screen.queryByText(/오늘 환율로 환산/)).toBeNull()
   })
 
+  it("words a trend review by the backend's label on a gray chip, never the same words twice", () => {
+    renderCard('DDD', 1400)
+    const chip = document.querySelector('span.rounded-md') as HTMLElement
+    expect(chip).toHaveTextContent('60일 평균 아래')
+    expect(chip).toHaveClass('bg-fill', 'text-ink-2')
+    // The label is the chip's words exactly, so nothing is printed beside it; the one-size sell words never show.
+    expect(document.querySelector('span.text-\\[15px\\]')).toBeNull()
+    expect(screen.queryByText(SELL)).toBeNull()
+    cleanup()
+    renderCard('EEE', 1400)
+    expect(document.querySelector('span.rounded-md')).toHaveTextContent('고점에서 내려옴')
+    expect(document.querySelector('span.text-\\[15px\\]')).toBeNull()
+  })
+
+  it('shows the stop line the backend uses, the higher one, and folds the other', () => {
+    renderCard('EEE', 1400)
+    // In use: the stop from the recent high ($90 > $85).
+    expect(screen.getByText('고점 기준 · 최근 60거래일 중 가장 높았던 값 $112.50보다 20% 아래')).toBeInTheDocument()
+    expect(screen.getByText('손절선까지 −10.0%')).toBeInTheDocument()
+    const fold = screen.getByText('다른 손절선 보기').closest('details') as HTMLElement
+    expect(within(fold).getByText('평균단가 기준 손절선')).toBeInTheDocument()
+    expect(within(fold).getByText('$85.00')).toBeInTheDocument()
+    expect(within(fold).getByText(/지금은 쓰지 않아요/)).toBeInTheDocument()
+  })
+
+  it('makes the chip amber "손절선 아래" from below_stop alone, under the stop from the recent high', () => {
+    renderCard('GGG', 1400)
+    const [chip, fired] = screen.getAllByText('손절선 아래')
+    expect(chip).toHaveClass('rounded-md', 'bg-warn-soft', 'text-warn')
+    // The fired condition says the same words as the chip, never "고점 대비 하락".
+    expect(fired.closest('li')).toHaveTextContent(/고점 기준: 최근 60거래일/)
+    expect(document.body.textContent).not.toMatch(/고점 대비 하락|손절선 도달/)
+    expect(screen.getByText(/^고점 기준 · /)).toBeInTheDocument()
+  })
+
+  it("says how far over the one-stock cap a holding is in the server's words, never \"0.0%포인트\"", () => {
+    renderCard('FFF', 1400)
+    expect(screen.getByText('최대 비중보다 3.0%포인트 많아요')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('0.0%포인트')
+  })
+
   it('reports a skipped symbol with the engine reason', () => {
     renderCard('CCC')
     expect(screen.getByText(/점검하지 못했습니다: avg_cost and price/)).toBeInTheDocument()
+    // Held, though its rules could not be checked: the before-buy check is still one tap away.
+    expect(screen.getByRole('link', { name: '더 사기 전에 확인 ›' })).toHaveAttribute('href', '/pretrade?symbol=CCC')
+  })
+
+  it('links to the before-buy check with the symbol filled in, the short name for a coin', () => {
+    renderCard('AAA', 1400)
+    const link = screen.getByRole('link', { name: '더 사기 전에 확인 ›' })
+    expect(link).toHaveAttribute('href', '/pretrade?symbol=AAA')
+    // A way on, not a status: ink, never the accent that is also the loss colour.
+    expect(link.className).not.toMatch(/text-(accent|gain|loss|warn)/)
+    cleanup()
+    renderCard('BBB-USD', 1400)
+    expect(screen.getByRole('link', { name: '더 사기 전에 확인 ›' })).toHaveAttribute('href', '/pretrade?symbol=BBB')
+  })
+
+  it('drops "더" from the link for a symbol that is not held yet', () => {
+    renderCard('ZZZ')
+    expect(screen.getByText('이 종목의 규칙 점검 결과가 없습니다.')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '사기 전에 확인 ›' })).toHaveAttribute('href', '/pretrade?symbol=ZZZ')
+    expect(screen.queryByRole('link', { name: '더 사기 전에 확인 ›' })).toBeNull()
+  })
+
+  it('says "고점에서 내려옴", never "이미 손절선 아래", for a holding in profit under the stop from its high (ISSUE-073)', () => {
+    renderCard('HHH', 1400)
+    const chip = document.querySelector('span.rounded-md') as HTMLElement
+    expect(chip).toHaveTextContent('고점에서 내려옴')
+    expect(chip).toHaveClass('bg-fill', 'text-ink-2')
+    // The loss row and the stop line's note use the chip's words, in grey.
+    const loss = screen.getByText('고점에서 내려옴 · 아직 평균단가보다 위예요')
+    expect(loss).toHaveClass('text-ink-2')
+    expect(document.body.textContent).not.toMatch(/이미 손절선 (아래|이하)/)
+    // A holding the server calls below_stop still says it.
+    cleanup()
+    renderCard('GGG', 1400)
+    expect(screen.getByText('이미 손절선 아래예요')).toBeInTheDocument()
+  })
+
+  it('counts the days before the recent high in calendar days for a coin, trading days for a stock (ISSUE-075)', () => {
+    renderCard('BBB-USD', 1400)
+    const fold = screen.getByText('다른 손절선 보기').closest('details') as HTMLElement
+    expect(within(fold).getByText(/최근 60일 중 가장 높았던 값/)).toBeInTheDocument()
+    expect(fold.textContent).not.toContain('거래일')
+    cleanup()
+    renderCard('AAA', 1400)
+    const stockFold = screen.getByText('다른 손절선 보기').closest('details') as HTMLElement
+    expect(within(stockFold).getByText(/최근 60거래일 중 가장 높았던 값/)).toBeInTheDocument()
   })
 })

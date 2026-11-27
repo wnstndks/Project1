@@ -4,6 +4,7 @@ Only four coins are supported by design. Stocks are any US ticker.
 """
 
 import re
+from datetime import date
 
 from app.db.models import AssetType
 
@@ -24,6 +25,24 @@ UPBIT_MARKETS: dict[str, str] = {
 
 # yfinance symbol for the USD/KRW exchange rate (KRW per 1 USD).
 FX_USDKRW = "KRW=X"
+# First daily bar Yahoo has for KRW=X (checked 2026-11 with a full-history fetch). Anything
+# converted to won before this date has no rate in `price_bars`: era checks on the long
+# index histories stay in USD before it instead of inventing a rate. The series also has a
+# 26-day hole (no bars 2008-08-01..2008-08-25), so the strict FX loader refuses any window
+# that spans August 2008.
+FX_USDKRW_FIRST = date(2003, 12, 1)
+
+# Long index histories for internal research only (strategy checks across eras, stress
+# scenarios; plan M). Fetched through `MarketDataService.get_history` into `price_bars` like
+# any series, but never accepted from users: `normalize_symbol` rejects "^", so no API path
+# can name them. An index is a reference series, not something an account can buy
+# (`is_reference_index`, used by `strategy.backtest.instrument`). Value: name, first Yahoo
+# bar (checked 2026-11).
+INTERNAL_INDEXES: dict[str, tuple[str, date]] = {
+    "^GSPC": ("S&P 500", date(1927, 12, 30)),
+    "^IXIC": ("Nasdaq Composite", date(1971, 2, 5)),
+    "^NDX": ("Nasdaq-100", date(1985, 10, 1)),
+}
 
 _STOCK_SYMBOL = re.compile(r"^[A-Z][A-Z0-9.\-]{0,9}$")
 
@@ -77,6 +96,12 @@ def trades_every_day(symbol: str) -> bool:
     users can hold.
     """
     return symbol.endswith("-USD") or symbol in UPBIT_MARKETS.values()
+
+
+def is_reference_index(symbol: str) -> bool:
+    """A Yahoo index (`^GSPC`, any "^" symbol): a price series to compare with, which no
+    account can buy or sell. Backtests must not fill orders in it as if it were a stock."""
+    return symbol.startswith("^")
 
 
 def has_fundamentals(symbol: str) -> bool:

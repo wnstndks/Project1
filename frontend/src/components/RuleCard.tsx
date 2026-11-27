@@ -3,17 +3,31 @@ import { Link } from 'react-router-dom'
 
 import type { RuleCheckAll } from '../api/client'
 import { useRuleCheck } from '../api/hooks'
-import { formatKrw, formatKrwShort } from '../lib/format'
+import { dayUnitKo, displaySymbol, formatKrw, formatKrwShort } from '../lib/format'
+import { PRETRADE_ENTRY_LINK_KO, PRETRADE_ENTRY_NEW_LINK_KO, pretradePath } from '../lib/pretrade'
 import {
   addPricePhrase,
+  addStepPhrase,
+  ALREADY_BELOW_STOP_KO,
+  alreadyBelowStop,
   blockedPhrase,
   distancePhrase,
   formatInCurrency,
+  maPriceKo,
+  NEXT_ADD_PRICE_KO,
+  OFF_HIGH_IN_PROFIT_KO,
+  OFF_HIGH_KO,
+  offHighInProfit,
   probPhrase,
+  ruleChip,
   RULES_FOOTNOTE_KO,
+  STOP_LINE_KO,
+  TRAILING_STOP_LINE_KO,
+  weightRoomPhrase,
 } from '../lib/rules'
 import { RuleStatusChip } from './RuleStatusChip'
-import { Card, ErrorBox, InfoRow, Muted, Skeleton } from './ui'
+import { Term } from './Term'
+import { Card, Disclosure, ErrorBox, InfoRow, Muted, Skeleton } from './ui'
 
 /**
  * "내 규칙 점검" on the asset page: the user's own rules against this position. Levels are in
@@ -43,6 +57,9 @@ function RuleCardBody({ data, symbol, fx }: { data: RuleCheckAll; symbol: string
     return (
       <>
         <Muted>{skipped ? `점검하지 못했습니다: ${skipped.reason}` : '이 종목의 규칙 점검 결과가 없습니다.'}</Muted>
+        <p className="mb-2 text-right">
+          <PretradeLink symbol={symbol} label={skipped ? PRETRADE_ENTRY_LINK_KO : PRETRADE_ENTRY_NEW_LINK_KO} />
+        </p>
         <Footnote />
       </>
     )
@@ -57,13 +74,39 @@ function RuleCardBody({ data, symbol, fx }: { data: RuleCheckAll; symbol: string
   const prob = probPhrase(check, data.labels.prob_caveat)
   const riskKrw = toKrw(levels.risk_amount)
   const blocked = blockedPhrase(check.blocked_labels)
-  const cutBasis = levels.trailing_stop_price > levels.cut_loss_price ? '고점 기준' : '평균단가 기준'
+  // One stop line: the one the backend uses (`levels.cut_price`, the higher of the two). The
+  // other is folded, so a beginner does not have to pick between two "손절선" rows.
+  // Which basis set the line is the server's `stop_basis` (and its words `stop_basis_ko`).
+  const inUse = check.stop_basis === 'trailing' ? 'high' : 'cost'
+  const costDetail = `평균단가보다 ${rule.cut_loss_pct}% 아래`
+  const highDetail = `최근 ${rule.trailing_lookback_days}${dayUnitKo(check.asset_type)} 중 가장 높았던 값 ${inPos(levels.trailing_high)}보다 ${rule.trailing_drop_pct}% 아래`
+  const basis = `${check.stop_basis_ko} · ${inUse === 'high' ? highDetail : costDetail}`
+  const other =
+    inUse === 'high'
+      ? { name: `평균단가 기준 ${STOP_LINE_KO}`, basis: costDetail, price: levels.cut_loss_price }
+      : { name: TRAILING_STOP_LINE_KO, basis: highDetail, price: levels.trailing_stop_price }
+  // "이미 손절선 아래" only when the server says `below_stop` (the amber chip's field). In profit
+  // and at or under the stop from the recent high, the chip is the grey "고점에서 내려옴", and so
+  // are the stop line's note and the loss row (ISSUE-073).
+  const below = alreadyBelowStop(check)
+  const offHigh = offHighInProfit(check)
+  const stopNote = offHigh ? OFF_HIGH_KO : distancePhrase(STOP_LINE_KO, check.cut_distance_pct)
+  const room = weightRoomPhrase(check)
+  // The label beside the chip, minus what the chip already says: nothing when they are the same
+  // words (손절선 아래, 그대로 두기), only the rest when an older label adds to them (`A · B` → `B`).
+  const chipLabel = ruleChip(check).label
+  const labelRest =
+    check.label_ko === chipLabel
+      ? undefined
+      : check.label_ko.startsWith(`${chipLabel} · `)
+        ? check.label_ko.slice(chipLabel.length + 3)
+        : check.label_ko
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <RuleStatusChip status={check.status} label={check.chip_ko} className="text-[12px]" />
-        <span className="text-[15px] font-semibold">{check.label_ko}</span>
+        <RuleStatusChip check={check} className="text-[12px]" />
+        {labelRest && <span className="text-[15px] font-semibold">{labelRest}</span>}
         <span className="num text-xs text-muted">
           현재가 {inPos(check.price)} · 평균단가 {inPos(check.avg_cost)}
         </span>
@@ -73,50 +116,38 @@ function RuleCardBody({ data, symbol, fx }: { data: RuleCheckAll; symbol: string
         <InfoRow
           label={
             <>
-              손절 검토 가격
-              <Sub>{cutBasis} · 평균단가 −{rule.cut_loss_pct}%</Sub>
+              {STOP_LINE_KO}
+              <Sub>{basis}</Sub>
             </>
           }
-          value={<Level main={inPos(levels.cut_price)} krw={krwPosition ? undefined : toKrw(levels.cut_price)} note={distancePhrase('손절 검토 가격', check.cut_distance_pct)} />}
+          value={<Level main={inPos(levels.cut_price)} krw={krwPosition ? undefined : toKrw(levels.cut_price)} note={stopNote} />}
         />
         <InfoRow
           label={
             <>
-              추적 손절 가격
-              <Sub>
-                최근 {rule.trailing_lookback_days}봉 고점 {inPos(levels.trailing_high)} 대비 −{rule.trailing_drop_pct}%
-              </Sub>
-            </>
-          }
-          value={<Level main={inPos(levels.trailing_stop_price)} krw={krwPosition ? undefined : toKrw(levels.trailing_stop_price)} />}
-        />
-        <InfoRow
-          label={
-            <>
-              다음 추매 가격
-              <Sub>
-                {levels.next_add_step !== null
-                  ? `${levels.next_add_step}/${rule.add_max_steps}회차 · 평균단가 −${Number((rule.add_step_pct * levels.next_add_step).toFixed(2))}%`
-                  : `완료 ${check.add_steps_done}회`}
-                {rule.add_requires_above_ma_short && ` · ${rule.ma_short}일선 위에서만`}
-              </Sub>
+              <Term id="add-on-buy">{NEXT_ADD_PRICE_KO}</Term>
+              <Sub>{addStepPhrase(check)}</Sub>
             </>
           }
           value={
             levels.add_price !== null ? (
-              <Level main={inPos(levels.add_price)} krw={krwPosition ? undefined : toKrw(levels.add_price)} note={distancePhrase('다음 추매가', check.add_distance_pct)} />
+              <Level main={inPos(levels.add_price)} krw={krwPosition ? undefined : toKrw(levels.add_price)} note={distancePhrase(NEXT_ADD_PRICE_KO, check.add_distance_pct)} />
             ) : (
               <span className="font-normal text-ink-2">{addPricePhrase(check)}</span>
             )
           }
         />
         <InfoRow
-          label={`${rule.ma_short}일 · ${rule.ma_long}일 이동평균`}
+          label={
+            <>
+              {maPriceKo(rule.ma_short)} · <Term id="below-60-day-average">{maPriceKo(rule.ma_long)}</Term>
+            </>
+          }
           value={
             <>
-              {levels.ma_short !== null ? inPos(levels.ma_short) : <span className="font-normal text-muted">봉 부족</span>}
+              {levels.ma_short !== null ? inPos(levels.ma_short) : <span className="font-normal text-muted">가격 기록 부족</span>}
               <span className="mx-1.5 text-muted">·</span>
-              {levels.ma_long !== null ? inPos(levels.ma_long) : <span className="font-normal text-muted">봉 부족</span>}
+              {levels.ma_long !== null ? inPos(levels.ma_long) : <span className="font-normal text-muted">가격 기록 부족</span>}
             </>
           }
         />
@@ -130,24 +161,41 @@ function RuleCardBody({ data, symbol, fx }: { data: RuleCheckAll; symbol: string
           value={
             <>
               {check.weight_pct.toFixed(1)}%
-              {check.weight_room_pt !== null && (
-                <span className="ml-1.5 text-xs font-normal text-muted">상한까지 {check.weight_room_pt.toFixed(1)}%p</span>
-              )}
+              {room && <span className="ml-1.5 block text-[13px] font-normal text-muted sm:inline">{room}</span>}
             </>
           }
         />
         <InfoRow
           label="손절 시 손실"
           value={
-            <>
-              약 {riskKrw !== undefined ? formatKrwShort(riskKrw) : inPos(levels.risk_amount)}
-              {check.risk_pct_equity !== null && (
-                <span className="ml-1.5 text-xs font-normal text-muted">총자산의 {check.risk_pct_equity.toFixed(1)}%</span>
-              )}
-            </>
+            below || offHigh ? (
+              // Already at or under the stop the backend counts no further loss (0): say where the price is instead.
+              <span className="font-normal text-ink-2">{below ? ALREADY_BELOW_STOP_KO : OFF_HIGH_IN_PROFIT_KO}</span>
+            ) : (
+              <>
+                약 {riskKrw !== undefined ? formatKrwShort(riskKrw) : inPos(levels.risk_amount)}
+                {check.risk_pct_equity !== null && (
+                  <span className="ml-1.5 text-[13px] font-normal text-muted">총자산의 {check.risk_pct_equity.toFixed(1)}%</span>
+                )}
+              </>
+            )
           }
         />
       </dl>
+
+      <Disclosure summary="다른 손절선 보기">
+        <dl className="divide-y divide-line">
+          <InfoRow
+            label={
+              <>
+                {other.name}
+                <Sub>{other.basis} · 지금은 쓰지 않아요 (더 높은 쪽을 씀)</Sub>
+              </>
+            }
+            value={<Level main={inPos(other.price)} krw={krwPosition ? undefined : toKrw(other.price)} />}
+          />
+        </dl>
+      </Disclosure>
 
       <p className={`text-sm ${prob.available ? 'text-ink-2' : 'text-muted'}`}>{prob.text}</p>
 
@@ -168,7 +216,7 @@ function RuleCardBody({ data, symbol, fx }: { data: RuleCheckAll; symbol: string
         {(blocked || info.length > 0 || check.notes.length > 0 || check.history_error || data.kill_switch.tripped) && (
           <ul className="mt-2 space-y-1 text-xs text-muted">
             {blocked && <li className="text-ink-2">{blocked}</li>}
-            {data.kill_switch.tripped && <li className="text-danger">킬스위치 발동 중: 추매 검토를 내지 않습니다 ({data.kill_switch.detail})</li>}
+            {data.kill_switch.tripped && <li className="text-warn">킬스위치 발동 중: 추가 매수 검토를 하지 않아요 ({data.kill_switch.detail})</li>}
             {info.map((t) => (
               <li key={t.code}>
                 <span className="font-medium text-ink-2">{t.label_ko}</span>
@@ -176,21 +224,36 @@ function RuleCardBody({ data, symbol, fx }: { data: RuleCheckAll; symbol: string
               </li>
             ))}
             {check.notes.map((n) => <li key={n}>{n}</li>)}
-            {check.history_error && <li className="text-danger">{check.history_error}</li>}
+            {check.history_error && <li className="text-warn">{check.history_error}</li>}
           </ul>
         )}
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
         <span className="num">
-          확정 봉 기준 {check.as_of} · 봉 {check.bars}개
+          {check.as_of} 마감 기준 · 가격 기록 {check.bars}일
         </span>
         <Link to="/rules" className="font-medium text-accent hover:underline">
           규칙 바꾸기 →
         </Link>
       </div>
+      <p>
+        <PretradeLink symbol={symbol} label={PRETRADE_ENTRY_LINK_KO} />
+      </p>
       <Footnote usdAtTodayRate={!krwPosition && fx !== undefined} />
     </div>
+  )
+}
+
+/** Opens "사기 전 확인" with this symbol filled in. Ink, not the accent: it is a way on, not a status. */
+function PretradeLink({ symbol, label }: { symbol: string; label: string }) {
+  return (
+    <Link
+      to={pretradePath(displaySymbol(symbol))}
+      className="text-[15px] font-semibold text-ink underline underline-offset-2 focus-visible:outline-2 focus-visible:outline-accent"
+    >
+      {label} ›
+    </Link>
   )
 }
 

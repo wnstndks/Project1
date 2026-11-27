@@ -80,6 +80,7 @@ _QUARTERLY_ROWS = 5
 _MULTIPLE_TOL = 0.05  # a multiple vs its own numerator / denominator
 _RATIO_DIGITS = 4  # computed EPS and multiples (a sum of two-decimal EPS has float noise)
 _EPS_DIFF_ABS = 0.02  # Yahoo rounds EPS to cents; four rounded quarters can be 2 cents off
+_EPS_MAX_FACTOR = 1.5  # statement EPS vs Yahoo's: beyond this it is another quantity
 _DIFF_ABS = 0.5  # percentage points: when `info` is worth a warning next to the statement
 _DIFF_REL = 0.05
 _EXACT_ABS = 1.0  # percentage points: an `info` ratio vs the same ratio from `info` itself
@@ -315,7 +316,21 @@ def parse_fundamentals(
     # for itself. The statement's EPS is per share in the statement currency, hence only
     # when that is the quote currency.
     eps_statement = _eps_ttm(quarterly, quarterly_rows, annual, annual_rows) if same_ccy else None
-    if eps_statement is not None:
+    if eps_statement is not None and not _eps_plausible(
+        round(eps_statement, _RATIO_DIGITS), eps_trailing
+    ):
+        # Too far from Yahoo's to be the same quantity drifted a little: neither is trusted.
+        log.warning(
+            "%s: income statement EPS %.6g and trailingEps=%r differ beyond a factor of %s or "
+            "in sign; EPS and PER left out",
+            symbol,
+            eps_statement,
+            eps_trailing,
+            _EPS_MAX_FACTOR,
+        )
+        eps_trailing = None
+        per_trailing = None
+    elif eps_statement is not None:
         _warn_if_far(symbol, "trailingEps", eps_trailing, eps_statement, _EPS_DIFF_ABS, 0.01)
         eps_trailing = round(eps_statement, _RATIO_DIGITS)
         if eps_trailing <= 0:
@@ -583,11 +598,28 @@ def _eps_ttm(
         values = [by_period.get(row.period_end) for row in head]
         if all(v is not None for v in values):
             return sum(values)
-    if quarterly_rows and annual_rows:
+    if quarterly_rows and len(annual_rows) >= 2:
         year_end = annual_rows[0].period_end
-        if year_end == quarterly_rows[0].period_end:
+        # Only a twelve-month year: a company that moved its fiscal year end reports a short
+        # (or long) "annual" column, which is not the last twelve months.
+        span = (year_end - annual_rows[1].period_end).days
+        if year_end == quarterly_rows[0].period_end and _YEAR_GAP[0] <= span <= _YEAR_GAP[1]:
             return _line(annual, _ROW_EPS).get(year_end)
     return None
+
+
+def _eps_plausible(computed: float, yahoo: float | None) -> bool:
+    """Whether the statement's EPS can be the same quantity as Yahoo's `trailingEps`. Yahoo's
+    was seen 2-4% off (it moves with the price); a factor beyond 1.5 or the other sign is
+    something else: quarters not restated after a split, a per-share unit that is not the
+    quote's. Without Yahoo's figure there is nothing to hold it against."""
+    if yahoo is None:
+        return True
+    if computed == 0 or yahoo == 0:
+        return computed == yahoo
+    if (computed > 0) != (yahoo > 0):
+        return False
+    return 1 / _EPS_MAX_FACTOR <= computed / yahoo <= _EPS_MAX_FACTOR
 
 
 def _warn_if_far(

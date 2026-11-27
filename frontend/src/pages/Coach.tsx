@@ -23,7 +23,10 @@ import {
 } from '../api/hooks'
 import { CorrelationHeatmap } from '../components/CorrelationHeatmap'
 import { Field } from '../components/FormField'
-import { Card, Disclosure, ErrorBox, InfoRow, PnL, Skeleton, StatTile } from '../components/ui'
+import { StatusChip } from '../components/StatusChip'
+import { SwingShare } from '../components/SwingShare'
+import { WhatIfWeights } from '../components/WhatIfWeights'
+import { Card, CARD_BLEED, CARD_PR, CARD_PX, Disclosure, ErrorBox, InfoRow, PnL, Skeleton, StatTile } from '../components/ui'
 import { AUTH_TEXT } from '../lib/auth'
 import {
   actualCurveNote,
@@ -31,7 +34,6 @@ import {
   CASH_LABELS_KO,
   CASH_NOTE_KO,
   CASH_STALE_NOTE_KO,
-  CHECKLIST_STATE_KO,
   COACH_FOOTER_KO,
   COACH_INTRO_KO,
   DEFAULTS_NOTE_KO,
@@ -45,6 +47,7 @@ import {
   killSwitchChip,
   lagPhrase,
   liveTradingChip,
+  withoutAdviceLine,
   monthLabel,
   patternPhrase,
   POLICY_LABELS_KO,
@@ -59,7 +62,7 @@ import {
   swingPhrase,
   TARGET_KEYS,
   targetSum,
-  violationTone,
+  violationStatus,
   windowSpanPhrase,
   type CashForm,
   type ChecklistItem,
@@ -265,8 +268,9 @@ function PolicyFormCard({ data, onSave, pending, saved, error }: {
           ))}
         </div>
         <p className="mt-4 text-xs text-muted">
-          낙폭은 총자산이 고점에서 얼마나 내려가도 견딜 수 있는지, 손절 합산은 모든 손절선이 한 번에 닿았을 때 잃는 금액의
-          총자산 비율입니다. 모의투자의 리스크 한도(AM_RISK_*)는 여기서 바뀌지 않습니다.
+          낙폭은 총자산이 고점에서 얼마나 내려가도 견딜 수 있는지, 손절 합산은 지금 가격에서 모든 손절선까지 내려갔을 때 더
+          잃는 금액의 총자산 비율입니다(이미 손절선 아래인 종목은 0으로 셉니다). 모의투자의 위험 한도는 이 PC의 설정에
+          따로 있어 여기서 바뀌지 않습니다.
         </p>
       </Card>
 
@@ -276,7 +280,7 @@ function PolicyFormCard({ data, onSave, pending, saved, error }: {
             <Field key={key} label={POLICY_LABELS_KO[key]} value={form.policy[key]} onChange={(v) => setPolicy(key, v)} />
           ))}
         </div>
-        <p className={`num mt-3 text-sm ${sumOk ? 'text-ink-2' : 'text-danger'}`} aria-live="polite">
+        <p className={`num mt-3 text-sm ${sumOk ? 'text-ink-2' : 'text-warn'}`} aria-live="polite">
           합 {sum === null ? '—' : `${Math.round(sum * 1e6) / 1e6}%`} {sumOk ? '' : '(100이어야 합니다)'}
         </p>
         <p className="mt-2 text-xs text-muted">
@@ -295,7 +299,7 @@ function PolicyFormCard({ data, onSave, pending, saved, error }: {
           <Field label={CASH_LABELS_KO.as_of} type="date" value={form.cash.as_of} onChange={(v) => setCash('as_of', v)} />
         </div>
         <p className="mt-4 text-xs text-muted">{CASH_NOTE_KO}</p>
-        {data.cash_stale && <p className="mt-1 text-xs text-danger">{CASH_STALE_NOTE_KO}</p>}
+        {data.cash_stale && <p className="mt-1 text-xs text-warn">{CASH_STALE_NOTE_KO}</p>}
       </Card>
 
       <div className="space-y-3">
@@ -400,7 +404,8 @@ function DiagnosisBody({ d }: { d: CoachDiagnosis }) {
       <p className="text-sm text-ink-2">
         {d.policy_set ? '내가 저장한 정책' : '아직 저장하지 않은 기본 정책'} 기준, {formatDate(d.as_of, 'long')} 점검.
       </p>
-      <div className="-mx-6 grid gap-3 bg-page px-6 py-3 sm:grid-cols-2 lg:grid-cols-3">
+      {/* A gray band from one edge of the card to the other; it follows the card's padding. */}
+      <div className={`${CARD_BLEED} ${CARD_PX} grid gap-3 bg-page py-3 sm:grid-cols-2 lg:grid-cols-3`}>
         <StatTile
           label="총자산"
           value={formatKrwShort(d.equity_krw)}
@@ -427,6 +432,11 @@ function DiagnosisBody({ d }: { d: CoachDiagnosis }) {
         <StatTile label="지금 구성으로 지난 3년을 지났다면 가장 깊은 하락" value={drawdown.value} sub={drawdown.text} />
       </div>
 
+      {/* Which holdings made that swing, and the same windows under other weights (D-039). */}
+      <SwingShare d={d} />
+      {/* Remounted when the holdings change, so the form never keeps a symbol that was sold. */}
+      <WhatIfWeights key={d.weights.map((w) => w.symbol).join(',')} weights={d.weights} />
+
       {goal && <p className="text-sm text-ink-2">{goal}</p>}
 
       <div>
@@ -435,14 +445,20 @@ function DiagnosisBody({ d }: { d: CoachDiagnosis }) {
           <p className="mt-1 text-sm text-muted">내 정책을 벗어난 항목이 없어요.</p>
         ) : (
           <ul className="mt-2 space-y-2">
-            {[...warns, ...infos].map((v) => (
-              <li key={`${v.code}-${v.subject ?? ''}`} className="flex flex-wrap items-start gap-2 text-sm">
-                <span className={`shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold ${violationTone(v.severity)}`}>
-                  {v.severity === 'warn' ? '위반' : '참고'} · {v.label_ko}
-                </span>
-                <span className="text-ink-2">{v.detail}</span>
-              </li>
-            ))}
+            {[...warns, ...infos].map((v) => {
+              const status = violationStatus(v)
+              return (
+                <li key={`${v.code}-${v.subject ?? ''}`} className="flex flex-wrap items-start gap-2 text-sm">
+                  {status ? (
+                    <StatusChip status={status}> · {v.label_ko}</StatusChip>
+                  ) : (
+                    // A note on how the check was done: no status word, plain grey.
+                    <span className="shrink-0 rounded-md bg-fill px-2 py-0.5 text-[13px] font-semibold text-ink-2">{v.label_ko}</span>
+                  )}
+                  <span className="text-ink-2">{v.detail}</span>
+                </li>
+              )
+            })}
           </ul>
         )}
       </div>
@@ -499,12 +515,6 @@ function DiagnosisBody({ d }: { d: CoachDiagnosis }) {
 
 // --- checklists --------------------------------------------------------------------------------------
 
-const STATE_TONE: Record<ChecklistItem['state'], string> = {
-  ok: 'bg-fill text-ink-2',
-  warn: 'bg-danger/10 text-danger',
-  info: 'bg-accent-soft text-accent',
-}
-
 function Checklist({ title, items }: { title: string; items: ChecklistItem[] }) {
   return (
     <div>
@@ -512,9 +522,12 @@ function Checklist({ title, items }: { title: string; items: ChecklistItem[] }) 
       <ul className="mt-2 space-y-2">
         {items.map((i) => (
           <li key={i.label} className="flex flex-wrap items-start gap-2 text-sm">
-            <span className={`shrink-0 rounded-md px-2 py-0.5 text-xs font-semibold ${STATE_TONE[i.state]}`}>
-              {CHECKLIST_STATE_KO[i.state]} · {i.label}
-            </span>
+            {i.state === 'note' ? (
+              // A reminder, not a comparison: no status word, plain grey.
+              <span className="shrink-0 rounded-md bg-fill px-2 py-0.5 text-[13px] font-semibold text-ink-2">{i.label}</span>
+            ) : (
+              <StatusChip status={i.state}> · {i.label}</StatusChip>
+            )}
             <span className="text-ink-2">{i.detail}</span>
           </li>
         ))}
@@ -557,17 +570,17 @@ function RebalanceBody({ r }: { r: CoachRebalance }) {
         {fmtPct(r.class_targets.crypto)} · 현금 {r.class_targets.cash === null || r.class_targets.cash === undefined ? '확인 불가' : fmtPct(r.class_targets.cash)}
         {r.unallocated_pct > 0 && ` · 보유가 없어 배분하지 못한 목표 ${r.unallocated_pct.toFixed(0)}%`}
       </p>
-      <div className="-mx-6 mt-3 overflow-x-auto">
+      <div className={`${CARD_BLEED} mt-3 overflow-x-auto`}>
         <table className="num w-full min-w-[760px] text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs text-muted">
-              <th className="px-6 py-2 font-medium">종목</th>
+              <th className={`${CARD_PX} py-2 font-medium`}>종목</th>
               <th className="px-3 py-2 text-right font-medium">지금</th>
               <th className="px-3 py-2 text-right font-medium">목표</th>
               <th className="px-3 py-2 text-right font-medium">차이</th>
               <th className="px-3 py-2 font-medium">정책대로라면</th>
               <th className="px-3 py-2 font-medium">막힌 이유</th>
-              <th className="px-3 py-2 pr-6 text-right font-medium">매도 시 실현손익</th>
+              <th className={`px-3 py-2 ${CARD_PR} text-right font-medium`}>매도 시 실현손익</th>
             </tr>
           </thead>
           <tbody>
@@ -575,7 +588,7 @@ function RebalanceBody({ r }: { r: CoachRebalance }) {
               const o = orders.get(t.symbol)
               return (
                 <tr key={t.symbol} className="border-b border-line last:border-0">
-                  <td className="px-6 py-2.5">
+                  <td className={`${CARD_PX} py-2.5`}>
                     <Link to={`/assets/${encodeURIComponent(t.symbol)}`} className="font-semibold hover:underline">
                       {displaySymbol(t.symbol)}
                     </Link>
@@ -586,7 +599,7 @@ function RebalanceBody({ r }: { r: CoachRebalance }) {
                   <td className="px-3 py-2.5 text-right">{formatPct(t.drift_pt, true, 1).replace('%', '%p')}</td>
                   <td className="px-3 py-2.5">{o ? rebalanceActionPhrase(o) : <span className="text-muted">그대로</span>}</td>
                   <td className="px-3 py-2.5 text-xs text-ink-2">{o && o.labels.length > 0 ? o.labels.join(', ') : '—'}</td>
-                  <td className="px-3 py-2.5 pr-6 text-right">
+                  <td className={`px-3 py-2.5 ${CARD_PR} text-right`}>
                     {o && o.realized_pnl_krw_if_sold !== null ? (
                       // An assumption ("if sold"), so the sign only: no gain/loss colour, no arrow.
                       <span>{signedKrw(o.realized_pnl_krw_if_sold)}</span>
@@ -608,7 +621,7 @@ function RebalanceBody({ r }: { r: CoachRebalance }) {
             : ` · 남는 매도 대금 ${formatKrwShort(r.after.cash_krw)}`}
         </p>
       )}
-      <Caveats items={[...r.notes, r.disclaimer_ko]} />
+      <Caveats items={[...r.notes, withoutAdviceLine(r.disclaimer_ko)].filter(Boolean)} />
     </div>
   )
 }
@@ -653,7 +666,7 @@ function PatternsBody({ p }: { p: CoachPatterns }) {
       <ul className="space-y-2">
         {p.patterns.map((pattern) => (
           <li key={pattern.code} className="text-sm">
-            <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${pattern.count > 0 ? 'bg-danger/10 text-danger' : 'bg-fill text-ink-2'}`}>
+            <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${pattern.count > 0 ? 'bg-warn-soft text-warn' : 'bg-fill text-ink-2'}`}>
               {patternPhrase(pattern)}
             </span>
             <span className="ml-2 text-xs text-muted">{pattern.detail}</span>
@@ -670,7 +683,7 @@ function PatternsBody({ p }: { p: CoachPatterns }) {
           </li>
         ))}
         <li className="text-sm">
-          <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${p.rule_lag.length > 0 ? 'bg-danger/10 text-danger' : 'bg-fill text-ink-2'}`}>
+          <span className={`rounded-md px-2 py-0.5 text-xs font-semibold ${p.rule_lag.length > 0 ? 'bg-warn-soft text-warn' : 'bg-fill text-ink-2'}`}>
             손절선 아래 보유 지속 {p.rule_lag.length}종목
           </span>
           {p.rule_lag.length > 0 && (

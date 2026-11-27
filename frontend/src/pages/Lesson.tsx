@@ -34,9 +34,6 @@ export function Lesson() {
 
   return (
     <div className="space-y-6">
-      <Link to="/learn" className="inline-block text-sm text-ink-2 hover:text-ink">
-        ← 공부 목록
-      </Link>
       {lesson.error ? (
         <>
           <ErrorBox
@@ -121,7 +118,7 @@ function LessonView({ lesson }: { lesson: LessonDetail }) {
         >
           {save.isPending ? '저장 중…' : read ? '읽음 ✓' : '읽었어요'}
         </button>
-        {save.error && <span className="text-sm text-danger">{String(save.error instanceof Error ? save.error.message : save.error)}</span>}
+        {save.error && <span role="alert" className="text-sm text-warn">{String(save.error instanceof Error ? save.error.message : save.error)}</span>}
       </div>
 
       <footer className="space-y-1 text-xs text-muted">

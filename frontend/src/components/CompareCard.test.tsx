@@ -127,6 +127,8 @@ describe('CompareCard', () => {
     }
     renderCard('USD')
     expect(screen.getByText('불러오는 중…')).toBeInTheDocument()
-    expect(screen.getByText(/AM_SEC_USER_AGENT/)).toBeInTheDocument()
+    // The SEC setting in plain words, never its name (ISSUE-077).
+    expect(screen.getByText(/유명 투자자 공시\(SEC 13F\)를 받으려면 이 PC에서 설정이 하나 필요해요/)).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/AM_|\.env/)
   })
 })

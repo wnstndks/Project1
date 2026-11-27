@@ -9,7 +9,7 @@ static content; this service only merges them with the reading and self-check st
 `skills()` reuses the coach's one pass over the last year of bars (`CoachService._habits`) and
 the pure `strategy/skills` module, so its counts are the ones the coach page shows. `week()`
 joins the rule check, the stored earnings/ex-dividend calendar (`services/events.py`), the
-NYSE calendar, the pending corporate actions and the policy state through the pure
+NYSE calendar, the pending corporate actions and a stale cash record through the pure
 `build_watch`, which is the only place the week items are worded.
 """
 
@@ -32,14 +32,25 @@ from app.services.errors import DomainError, NotFoundError
 from app.services.events import EventService
 from app.services.rules import RuleService
 from app.strategy import skills as sk
-from app.strategy.coach import exposure
+from app.strategy.coach import (
+    count_date_estimated,
+    count_imported,
+    day_unit_ko,
+    display_symbol,
+    exposure,
+    is_imported,
+)
 from app.strategy.risk import RiskLimits
+from app.strategy.rules import CUT_LOSS_LABEL_KO
 
 log = logging.getLogger(__name__)
 
 WEEK_DAYS = 7
 NEAR_PCT = 5.0  # a stop or add level within this many percent of the price is "near"
 NEAR_CAP_PT = 2.0  # weight room (percentage points) below which the cap is "near"
+# Below this many percentage points the room (or the excess) reads as 0.0 and is "at the cap",
+# the same cut as `strategy/rules.weight_room_ko`.
+AT_CAP_PT = 0.05
 KST = timezone(timedelta(hours=9))
 
 SEVERITY_ORDER: dict[str, int] = {"now": 0, "soon": 1, "setup": 2}
@@ -55,10 +66,17 @@ RULE_TRIGGERED_DETAIL_KO = (
 )
 NEAR_CUT_TITLE_KO = "{sym} 손절선까지 {pct}%"
 NEAR_CUT_DETAIL_KO = "내가 정한 손절선에 가까워요. 발동가와 그때의 손실액을 미리 봐 두기"
-NEAR_ADD_TITLE_KO = "{sym} 추매선까지 {pct}%"
-NEAR_ADD_DETAIL_KO = "내가 정한 추매선에 가까워요. 남은 횟수와 비중 상한을 미리 봐 두기"
-NEAR_CAP_TITLE_KO = "{sym} 비중 상한까지 {pt}%p"
-NEAR_CAP_DETAIL_KO = "종목 비중 상한에 가까워 추가 매수가 막힐 수 있어요."
+NEAR_ADD_TITLE_KO = "{sym} 추가 매수 가격까지 {pct}%"
+NEAR_ADD_DETAIL_KO = (
+    "내가 정한 추가 매수 가격에 가까워요. 남은 횟수와 한 종목 최대 비중을 미리 봐 두기"
+)
+NEAR_CAP_TITLE_KO = "{sym} 한 종목 최대 비중까지 {pt}%포인트"
+NEAR_CAP_DETAIL_KO = "한 종목 최대 비중에 가까워 더 사면 기준을 넘을 수 있어요."
+AT_CAP_TITLE_KO = "{sym} 한 종목 최대 비중에 닿았어요"
+AT_CAP_DETAIL_KO = "더 사면 한 종목 최대 비중을 넘어요."
+# Over the cap is not "near" it: it is a rule item of its own, worded as a fact (넘음).
+OVER_CAP_TITLE_KO = "{sym} 한 종목 최대 비중 넘음"
+OVER_CAP_DETAIL_KO = "최대 비중보다 {pt}%포인트 많아요. 규칙 페이지에서 비중 기준을 확인하기"
 SUSPICIOUS_TITLE_KO = "단가 확인이 필요한 거래 {n}건"
 SUSPICIOUS_DETAIL_KO = (
     "스크린샷에서 단가를 잘못 읽었을 수 있어요. 고치기 전까지 손익과 습관 증거가 실제와 달라요."
@@ -72,17 +90,11 @@ EX_DIVIDEND_DETAIL_KO = (
     "전날까지 보유한 수량에 배당이 붙어요. 들어오면 거래 페이지의 배당·분할 확인에서 반영하기"
 )
 HOLIDAY_TITLE_KO = "미국 휴장"
-HOLIDAY_DETAIL_KO = "이날은 미국 주식 봉이 없어요. 코인은 쉬지 않아요."
+HOLIDAY_DETAIL_KO = "이날은 미국 주식 거래일이 아니에요. 코인은 쉬지 않아요."
 EARLY_CLOSE_TITLE_KO = "미국 조기 폐장 (한국 시각 {time})"
 EARLY_CLOSE_DETAIL_KO = "미국 장이 평소보다 일찍 끝나요. 뉴스 마감 시각도 그만큼 당겨져요."
 EVENTS_STALE_TITLE_KO = "{n}종목 일정을 최신으로 못 받았어요"
 EVENTS_STALE_DETAIL_KO = "{syms} · 저장된 일정이 있으면 그대로 보여 드려요."
-POLICY_UNSET_TITLE_KO = "투자 정책을 아직 적지 않았어요"
-POLICY_UNSET_DETAIL_KO = (
-    "허용 낙폭·비중 상한·자산군 목표를 적어야 자산군 비중과 규칙 점검이 내 기준으로 돌아가요."
-)
-CASH_MISSING_TITLE_KO = "현금 잔고를 적지 않았어요"
-CASH_MISSING_DETAIL_KO = "현금이 없으면 자산군 비중과 리밸런싱이 투자금 기준으로만 계산돼요."
 CASH_STALE_TITLE_KO = "현금 기준일이 30일 넘게 지났어요"
 CASH_STALE_DETAIL_KO = "잔고를 다시 적어야 비중 계산이 지금 상태와 맞아요."
 
@@ -186,7 +198,6 @@ def build_watch(
     pending_actions: int,
     suspicious_count: int,
     kill_tripped: bool,
-    policy_set: bool,
     cash_missing: bool,
     cash_stale: bool,
     stale_symbols: Sequence[str],
@@ -198,8 +209,10 @@ def build_watch(
 
     `checks` are the rule check rows (`RuleService.check_all()["checks"]`): a `cut`/`add`
     status is `rule_triggered` with the check's own `label_ko`; a `hold` whose stop (add)
-    level is at or below the price within `near_pct` is `rule_near_cut` (`rule_near_add`);
-    `weight_room_pt ≤ near_cap_pt` is `near_cap`. Calendar events and closures are kept only
+    level is at or below the price within `near_pct` is `rule_near_cut` (`rule_near_add`).
+    A weight over its cap (`over_cap_pt` ≥ 0.05) is a `rule_triggered` item worded "넘음",
+    never `near_cap`: over the cap is not near it. Otherwise `weight_room_pt ≤ near_cap_pt` is
+    `near_cap` ("닿았어요" under 0.05). Calendar events and closures are kept only
     inside `[today, today + days]`. Items are sorted by severity, then date (undated items
     count as today), then symbol, then kind. `lesson_for` maps a kind to the lesson that
     explains it. Nothing here names a direction.
@@ -226,7 +239,10 @@ def build_watch(
         when: date | None = None,
         symbol: str | None = None,
         estimated: bool = False,
+        lesson_kind: str | None = None,
     ) -> None:
+        # `lesson_kind`: the kind whose lesson explains this item when it is not its own (an
+        # over-cap rule item is explained by the position-sizing lesson of `near_cap`).
         if kind not in WATCH_KINDS:
             raise ValueError(f"unknown watch kind {kind!r}")
         items.append(
@@ -238,7 +254,7 @@ def build_watch(
                 route=route,
                 date=when,
                 symbol=symbol,
-                lesson_id=lessons.get(kind),
+                lesson_id=lessons.get(lesson_kind or kind),
                 estimated=estimated,
             )
         )
@@ -264,13 +280,20 @@ def build_watch(
 
     for check in checks:
         symbol = str(check["symbol"])
+        name = display_symbol(symbol)
         status = check.get("status")
         if status in ("cut", "add"):
-            label = str(check.get("label_ko") or "")
+            # "손절선 아래" only from `below_stop`, the field the home count and the chips read,
+            # so /learn groups the same holdings under it.
+            label = (
+                CUT_LOSS_LABEL_KO
+                if check.get("below_stop") is True
+                else str(check.get("label_ko") or "")
+            )
             add(
                 "rule_triggered",
                 "now",
-                f"{symbol} {label}".strip(),
+                f"{name} {label}".strip(),
                 RULE_TRIGGERED_DETAIL_KO,
                 "/rules",
                 symbol=symbol,
@@ -281,7 +304,7 @@ def build_watch(
                 add(
                     "rule_near_cut",
                     "soon",
-                    NEAR_CUT_TITLE_KO.format(sym=symbol, pct=f"{abs(_num('cut', cut)):.1f}"),
+                    NEAR_CUT_TITLE_KO.format(sym=name, pct=f"{abs(_num('cut', cut)):.1f}"),
                     NEAR_CUT_DETAIL_KO,
                     "/rules",
                     symbol=symbol,
@@ -291,21 +314,38 @@ def build_watch(
                 add(
                     "rule_near_add",
                     "soon",
-                    NEAR_ADD_TITLE_KO.format(sym=symbol, pct=f"{abs(_num('add', add_d)):.1f}"),
+                    NEAR_ADD_TITLE_KO.format(sym=name, pct=f"{abs(_num('add', add_d)):.1f}"),
                     NEAR_ADD_DETAIL_KO,
                     "/rules",
                     symbol=symbol,
                 )
-        room = check.get("weight_room_pt")
-        if room is not None and _num("weight_room_pt", room) <= near_cap + 1e-9:
+        over_raw = check.get("over_cap_pt")
+        over = _num("over_cap_pt", over_raw) if over_raw is not None else 0.0
+        room_raw = check.get("weight_room_pt")
+        if over >= AT_CAP_PT:
             add(
-                "near_cap",
-                "setup",
-                NEAR_CAP_TITLE_KO.format(sym=symbol, pt=f"{_num('weight_room_pt', room):.1f}"),
-                NEAR_CAP_DETAIL_KO,
+                "rule_triggered",
+                "soon",
+                OVER_CAP_TITLE_KO.format(sym=name),
+                OVER_CAP_DETAIL_KO.format(pt=f"{over:.1f}"),
                 "/rules",
                 symbol=symbol,
+                lesson_kind="near_cap",
             )
+        elif room_raw is not None:
+            room = _num("weight_room_pt", room_raw)
+            if room <= near_cap + 1e-9:
+                at_cap = room < AT_CAP_PT
+                add(
+                    "near_cap",
+                    "setup",
+                    AT_CAP_TITLE_KO.format(sym=name)
+                    if at_cap
+                    else NEAR_CAP_TITLE_KO.format(sym=name, pt=f"{room:.1f}"),
+                    AT_CAP_DETAIL_KO if at_cap else NEAR_CAP_DETAIL_KO,
+                    "/rules",
+                    symbol=symbol,
+                )
 
     for e in events:
         if not (today <= e.date <= end):
@@ -314,7 +354,7 @@ def build_watch(
             add(
                 "earnings",
                 "soon",
-                EARNINGS_TITLE_KO.format(sym=e.symbol),
+                EARNINGS_TITLE_KO.format(sym=display_symbol(e.symbol)),
                 EARNINGS_DETAIL_KO,
                 "/rules",
                 when=e.date,
@@ -325,7 +365,7 @@ def build_watch(
             add(
                 "ex_dividend",
                 "soon",
-                EX_DIVIDEND_TITLE_KO.format(sym=e.symbol),
+                EX_DIVIDEND_TITLE_KO.format(sym=display_symbol(e.symbol)),
                 EX_DIVIDEND_DETAIL_KO,
                 "/transactions",
                 when=e.date,
@@ -350,7 +390,7 @@ def build_watch(
             add("market_closure", "setup", HOLIDAY_TITLE_KO, HOLIDAY_DETAIL_KO, None, when=c.date)
 
     if stale_symbols:
-        syms = sorted(dict.fromkeys(stale_symbols))
+        syms = sorted(dict.fromkeys(display_symbol(s) for s in stale_symbols))
         add(
             "events_stale",
             "setup",
@@ -358,11 +398,9 @@ def build_watch(
             EVENTS_STALE_DETAIL_KO.format(syms=", ".join(syms)),
             None,
         )
-    if not policy_set:
-        add("policy_unset", "setup", POLICY_UNSET_TITLE_KO, POLICY_UNSET_DETAIL_KO, "/coach")
-    if cash_missing:
-        add("cash_missing", "setup", CASH_MISSING_TITLE_KO, CASH_MISSING_DETAIL_KO, "/coach")
-    elif cash_stale:
+    # No "set your policy / enter your cash" reminders (plan L): the default standard already
+    # runs without them. Only cash the user did enter and left for 30+ days is worth a look.
+    if cash_stale and not cash_missing:
         add("cash_stale", "setup", CASH_STALE_TITLE_KO, CASH_STALE_DETAIL_KO, "/coach")
 
     # Stable: items that tie (same severity, date and symbol) keep the order above.
@@ -615,8 +653,25 @@ class LearnService:
                         reason=reason,
                     )
                 )
-            buys_in_window = sum(1 for t in h.recent if t.side == "buy")
+            buys_recent = [t for t in h.recent if t.side == "buy"]
+            buys_in_window = len(buys_recent)
             positions_checked = sum(1 for hld in h.holdings if hld.symbol in h.closes)
+            # Stock or coin per symbol, from the trades and then today's holdings, so a coin's
+            # days are counted in "일" and a stock's in "거래일".
+            asset_classes = {t.symbol: t.asset_class for t in h.trades}
+            asset_classes.update({v.symbol: v.asset_class for v in h.views})
+            # The buys the run-up check judged: dated, typed in, with bars. "일" only when
+            # every one of them is a coin; a mix (or none) keeps "거래일".
+            judged = [
+                t
+                for t in buys_recent
+                if not t.date_estimated and not is_imported(t) and t.symbol in h.closes
+            ]
+            chase_unit = (
+                day_unit_ko("crypto")
+                if judged and all(t.asset_class == "crypto" for t in judged)
+                else day_unit_ko("stock")
+            )
             items.append(
                 sk.rule_breaking_evidence(
                     h.recent,
@@ -627,11 +682,22 @@ class LearnService:
                     rules_set,
                     h.window_start,
                     today,
+                    asset_classes=asset_classes,
                 )
             )
             items.append(
                 sk.chasing_evidence(
-                    h.chasing, max(buys_in_window - h.skipped, 0), h.window_start, today
+                    h.chasing,
+                    max(buys_in_window - h.skipped, 0),
+                    h.window_start,
+                    today,
+                    # Buys with a roughly picked date are not judged by their run-up (ISSUE-069);
+                    # an imported buy is counted once, as imported, even when its date is rough.
+                    date_estimated=count_date_estimated(
+                        t for t in buys_recent if not is_imported(t)
+                    ),
+                    imported=count_imported(buys_recent),
+                    day_unit=chase_unit,
                 )
             )
             items.append(
@@ -668,11 +734,13 @@ class LearnService:
             if suspicious:
                 caveats.append(SUSPICIOUS_EXCLUDED_KO.format(n=len(suspicious)))
             if h.missing:
-                caveats.append(BARS_MISSING_KO.format(syms=", ".join(sorted(h.missing))))
+                caveats.append(
+                    BARS_MISSING_KO.format(syms=", ".join(sorted(map(display_symbol, h.missing))))
+                )
         if check["skipped"]:
             caveats.append(
                 RULES_SKIPPED_KO.format(
-                    syms=", ".join(sorted(s["symbol"] for s in check["skipped"]))
+                    syms=", ".join(sorted(display_symbol(s["symbol"]) for s in check["skipped"]))
                 )
             )
 
@@ -699,7 +767,8 @@ class LearnService:
         """What to check in `[today, today + days]`: rule checks that fired or are near,
         the stored earnings / ex-dividend calendar of the held stocks (refreshed once per
         TTL), NYSE closures, pending corporate actions (stored `detected` rows only, no new
-        detection), trades needing a price check, the kill switch and the policy state."""
+        detection), trades needing a price check, the kill switch and an entered cash record
+        left 30+ days. No reminders to save a policy or enter cash (plan L)."""
         today = self.today()
         check = self.rules.check_all()
         checks = check["checks"]
@@ -735,7 +804,6 @@ class LearnService:
             pending_actions=int(pending),
             suspicious_count=suspicious,
             kill_tripped=bool(check["kill_switch"]["tripped"]),
-            policy_set=bool(payload["policy_set"]),
             cash_missing=payload["cash"] is None,
             cash_stale=bool(payload["cash_stale"]),
             stale_symbols=stale_symbols,
@@ -744,7 +812,7 @@ class LearnService:
         if check["skipped"]:
             caveats.append(
                 RULES_SKIPPED_KO.format(
-                    syms=", ".join(sorted(s["symbol"] for s in check["skipped"]))
+                    syms=", ".join(sorted(display_symbol(s["symbol"]) for s in check["skipped"]))
                 )
             )
         return {

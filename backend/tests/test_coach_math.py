@@ -8,15 +8,27 @@ synthetic (AAA, BBB, XXX...); none is a real holding.
 
 Where the module's figure differs from the hand value, the test stays as
 `xfail(strict=True)` and the gap is reported instead of bending the expectation.
+
+Sections 11 to 13 cover D-039 (which holdings make the swing, what-if weights, the check
+before a buy), written by the risk engineer and checked here the same way; those sections use
+the tickers AAA, BBB and CCC only.
+
+Sections 14 to 16 cover plan L-4/L-5: the stop-line loss a buy adds to a held position (V-1),
+the "이 종목을 지금 알기" price facts, and the three presets of "내 기준".
 """
 
+import dataclasses
 import math
+import os
 from datetime import date, timedelta
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from app.config import Settings, get_settings
+from app.forecast.aggregate import correlation
+from app.learn.model import BANNED_PATTERN
 from app.strategy import coach
 from app.strategy.coach import (
     NO_PICK_NOTE_KO,
@@ -36,15 +48,20 @@ from app.strategy.coach import (
     monthly_trade_counts,
     overtrading,
     period_review,
+    pretrade_check,
+    price_facts,
     quick_rebuy_after_loss,
     rebalance_plan,
     required_annual_return_pct,
+    risk_contributions,
     risk_window,
     rule_lag,
     twr_index,
     weights,
+    what_if_weights,
 )
 from app.strategy.risk import Book, RiskLimits, max_drawdown
+from app.strategy.rules import AssetClassRule, LimitState, PositionView, RuleSettings, evaluate
 
 SQRT252 = math.sqrt(252)
 D0 = date(2024, 1, 1)
@@ -421,7 +438,7 @@ class TestTargetConstruction:
         plan = construct_targets(hs, STOCK_80_CASH_20, RiskLimits(), cash_known=True)
         assert plan.targets == pytest.approx({"AAA": 0.15, "BBB": 0.20})
         assert plan.capped == ("BBB",)
-        assert any("45.0%p" in n for n in plan.notes)  # 0.80 − 0.35 stays cash
+        assert any("45.0%포인트" in n for n in plan.notes)  # 0.80 − 0.35 stays cash
         assert sum(plan.targets.values()) <= 1 + 1e-9
 
     def test_b_two_explicit_15s_with_no_free_symbol_scale_up_to_40_each(self):
@@ -449,7 +466,7 @@ class TestTargetConstruction:
     def test_e_a_single_stock_with_an_80_percent_class_target_is_capped_at_20(self):
         plan = construct_targets([holding("AAA")], STOCK_80_CASH_20, RiskLimits(), cash_known=True)
         assert plan.targets == pytest.approx({"AAA": 0.20}) and plan.capped == ("AAA",)
-        assert any("60.0%p" in n for n in plan.notes)
+        assert any("60.0%포인트" in n for n in plan.notes)
 
     def test_e_explicit_coin_targets_of_25_each_shrink_to_the_30_percent_class(self):
         pol = Policy(
@@ -483,7 +500,7 @@ class TestTargetConstruction:
         assert plan.class_targets["cash"] is None
         assert plan.targets == pytest.approx({"AAA": 0.20, "XXX": 0.15, "YYY": 0.15})
         assert set(plan.capped) == {"AAA", "XXX", "YYY"}
-        assert any("50.0%p" in n for n in plan.notes)
+        assert any("50.0%포인트" in n for n in plan.notes)
         assert sum(plan.targets.values()) == pytest.approx(0.50)
 
     def test_cap_class_weights_scales_only_the_class_over_its_cap(self):
@@ -500,7 +517,7 @@ class TestTargetConstruction:
         pol = Policy(target_stock_pct=90, target_crypto_pct=0, target_cash_pct=10)
         over = construct_targets([holding("SPY")], pol, RiskLimits(), cash_known=True)
         assert over.targets == pytest.approx({"SPY": 0.80}) and over.capped == ("SPY",)
-        assert any("10.0%p" in n for n in over.notes)
+        assert any("10.0%포인트" in n for n in over.notes)
 
     def test_policy_limits_narrow_the_symbol_cap_to_10_percent(self):
         pol = Policy(
@@ -811,3 +828,2506 @@ class TestKrwReturnFrame:
         assert [d.date() for d in every_day.index] == [sat, sun, mon]
         assert every_day["C"].tolist() == pytest.approx([0.05, 110 / 105 - 1, 115 / 110 - 1])
         assert every_day["S"].tolist() == pytest.approx([0.0, 0.0, 0.144])  # carried over Sat/Sun
+
+
+# --- 11. which holdings make the swing: risk_contributions (D-039) --------------------------------
+
+
+def vol_frame(rows: int = 300, **annual_vol: float) -> pd.DataFrame:
+    """One ±c column per symbol whose sample deviation is exactly `annual_vol`/√252 a day. The
+    columns move in step, so every test that uses two of them pins the correlation."""
+    return pd.DataFrame({s: alternating(v / SQRT252, rows) for s, v in annual_vol.items()})
+
+
+def zero_returns(rows: int = 300) -> pd.Series:
+    return pd.Series(0.0, index=pd.bdate_range(D0, periods=rows))
+
+
+def short_history_frame(ccc_bars: int = 50) -> pd.DataFrame:
+    """AAA (20% a year) and BBB (50%) over 300 rows; CCC (30%) only on the last `ccc_bars`."""
+    frame = vol_frame(AAA=0.20, BBB=0.50)
+    ccc = pd.Series(np.nan, index=frame.index)
+    ccc.iloc[-ccc_bars:] = alternating(0.30 / SQRT252, ccc_bars).to_numpy()
+    return frame.assign(CCC=ccc)
+
+
+def contributions(frame: pd.DataFrame, weights_pct, **kwargs):
+    return risk_contributions(frame, weights_pct, name="1y", periods_per_year=252, **kwargs)
+
+
+def window_of(frame: pd.DataFrame, weights_pct, equity: float = 1_000_000.0, **kwargs):
+    return risk_window(frame, weights_pct, equity, name="1y", periods_per_year=252, **kwargs)
+
+
+def shares(result) -> dict[str, float]:
+    return {i.symbol: i.contribution_pct for i in result.items}
+
+
+def vol_points(result) -> dict[str, float]:
+    return {i.symbol: i.vol_contribution_pct for i in result.items}
+
+
+# RiskContributions' docstring: these "are equal to those of `risk_window` called with the same
+# arguments".
+SHARED_WITH_RISK_WINDOW = (
+    "name",
+    "grid",
+    "periods_per_year",
+    "rows",
+    "start",
+    "end",
+    "coverage_pct",
+    "included",
+    "excluded",
+    "method",
+    "usable",
+    "reason",
+)
+
+
+def assert_same_window(c, w) -> None:
+    for name in SHARED_WITH_RISK_WINDOW:
+        assert getattr(c, name) == getattr(w, name), name
+    assert c.annual_vol_pct == pytest.approx(w.annual_vol_pct, rel=1e-12, abs=1e-12)
+
+
+class TestRiskContributions:
+    """Share of the variance cᵢ = wᵢ(Σw)ᵢ / wᵀΣw with Σᵢⱼ = ρᵢⱼσᵢσⱼ; the same split in
+    volatility points is wᵢ(Σw)ᵢ / √(wᵀΣw). Base case: w = (0.6, 0.4), σ = (0.20, 0.50)."""
+
+    def two(self, fixed_correlation, rho: float, weights_pct=None):
+        fixed_correlation([[1.0, rho], [rho, 1.0]])
+        frame = vol_frame(AAA=0.20, BBB=0.50)
+        weights_pct = weights_pct or {"AAA": 60, "BBB": 40}
+        return contributions(frame, weights_pct), window_of(frame, weights_pct)
+
+    def test_rho_0_3_splits_the_variance_31_4_to_68_6(self, fixed_correlation):
+        c, w = self.two(fixed_correlation, 0.3)
+        # Σ = [[0.04, 0.03], [0.03, 0.25]]  (0.3·0.2·0.5 = 0.03)
+        # (Σw)_A = 0.04·0.6 + 0.03·0.4 = 0.024 + 0.012 = 0.036 → w_A·(Σw)_A = 0.0216
+        # (Σw)_B = 0.03·0.6 + 0.25·0.4 = 0.018 + 0.100 = 0.118 → w_B·(Σw)_B = 0.0472
+        # wᵀΣw = 0.0216 + 0.0472 = 0.0688 (the 0.0144 + 0.04 + 0.0144 of section 1)
+        assert shares(c) == pytest.approx({"AAA": 31.3953, "BBB": 68.6047}, abs=1e-4)
+        assert shares(c) == pytest.approx({"AAA": 100 * 27 / 86, "BBB": 100 * 59 / 86}, abs=1e-9)
+        assert c.annual_vol_pct == pytest.approx(26.2298, abs=1e-4)
+        # 0.0216/√0.0688 = 0.082349 and 0.0472/√0.0688 = 0.179948; together √0.0688 = 0.262298
+        assert vol_points(c) == pytest.approx({"AAA": 8.2349, "BBB": 17.9948}, abs=1e-4)
+        assert sum(vol_points(c).values()) == pytest.approx(math.sqrt(0.0688) * 100, abs=1e-9)
+        assert [i.symbol for i in c.items] == ["AAA", "BBB"]
+        assert [i.weight_pct for i in c.items] == pytest.approx([60.0, 40.0], abs=1e-12)
+        assert [i.standalone_vol_pct for i in c.items] == pytest.approx([20.0, 50.0], abs=1e-9)
+        assert c.usable and c.reason is None and c.rows == 300 and c.method == "ledoit_wolf"
+        assert_same_window(c, w)
+
+    @pytest.mark.parametrize(
+        "rho,share,points,vol",
+        [
+            # ρ = 1: parts ∝ wᵢσᵢ = 0.12 and 0.20 of 0.32
+            (1.0, (37.5, 62.5), (12.0, 20.0), 32.0),
+            # ρ = −1: (Σw)_A = 0.024 − 0.1·0.4 = −0.016 → −0.0096; (Σw)_B = −0.06 + 0.1 = 0.04
+            # → 0.016; variance 0.0064 = (0.12 − 0.20)²; −0.0096/0.0064 and 0.016/0.0064
+            (-1.0, (-150.0, 250.0), (-12.0, 20.0), 8.0),
+            # ρ = 0: 0.0144 and 0.04 of 0.0544 = 9/34 and 25/34
+            (
+                0.0,
+                (26.470588, 73.529412),
+                (1.44 / math.sqrt(0.0544), 4.0 / math.sqrt(0.0544)),
+                math.sqrt(0.0544) * 100,
+            ),
+        ],
+    )
+    def test_the_correlation_moves_the_split(self, fixed_correlation, rho, share, points, vol):
+        c, w = self.two(fixed_correlation, rho)
+        assert [i.contribution_pct for i in c.items] == pytest.approx(share, abs=1e-6)
+        assert [i.vol_contribution_pct for i in c.items] == pytest.approx(points, abs=1e-8)
+        assert c.annual_vol_pct == pytest.approx(vol, abs=1e-8)
+        assert sum(shares(c).values()) == pytest.approx(100.0, abs=1e-8)
+        assert sum(vol_points(c).values()) == pytest.approx(c.annual_vol_pct, abs=1e-8)
+        assert c.usable
+        assert_same_window(c, w)
+
+    def test_a_holding_that_moves_against_the_rest_has_a_negative_share(self, fixed_correlation):
+        c, _ = self.two(fixed_correlation, -1.0)
+        assert shares(c)["AAA"] < 0 < shares(c)["BBB"]
+        assert vol_points(c)["AAA"] == pytest.approx(-12.0, abs=1e-8)
+
+    def test_equal_uncorrelated_holdings_split_50_50(self, fixed_correlation):
+        fixed_correlation(np.eye(2))
+        c = contributions(vol_frame(AAA=0.30, BBB=0.30), {"AAA": 50, "BBB": 50})
+        assert shares(c) == pytest.approx({"AAA": 50.0, "BBB": 50.0}, abs=1e-9)
+        # √(2·0.25·0.09) = √0.045 = 0.212132, half of it each
+        assert c.annual_vol_pct == pytest.approx(21.2132, abs=1e-4)
+        assert vol_points(c) == pytest.approx({"AAA": 10.6066, "BBB": 10.6066}, abs=1e-4)
+
+    def test_a_single_holding_carries_all_of_it(self):
+        frame = vol_frame(AAA=0.20)
+        c = contributions(frame, {"AAA": 50})
+        assert shares(c) == {"AAA": pytest.approx(100.0, abs=1e-9)}
+        assert vol_points(c) == {"AAA": pytest.approx(10.0, abs=1e-9)}  # 0.5 × 20%
+        assert c.annual_vol_pct == pytest.approx(10.0, abs=1e-9)
+        assert c.items[0].weight_pct == 50.0
+        assert c.items[0].standalone_vol_pct == pytest.approx(20.0, abs=1e-9)
+        assert c.method == "single" and c.usable
+        assert_same_window(c, window_of(frame, {"AAA": 50}))
+
+    def test_three_holdings_where_a_20_percent_weight_weighs_as_much_as_the_50(
+        self, fixed_correlation
+    ):
+        fixed_correlation([[1.0, 0.5, 0.0], [0.5, 1.0, -0.5], [0.0, -0.5, 1.0]])
+        frame = vol_frame(AAA=0.10, BBB=0.20, CCC=0.40)
+        weights_pct = {"AAA": 50, "BBB": 30, "CCC": 20}
+        c = contributions(frame, weights_pct)
+        # Σ = [[0.01, 0.01, 0], [0.01, 0.04, −0.04], [0, −0.04, 0.16]]
+        # Σw = (0.005 + 0.003, 0.005 + 0.012 − 0.008, −0.012 + 0.032) = (0.008, 0.009, 0.020)
+        # w∘Σw = (0.0040, 0.0027, 0.0040), variance 0.0107
+        assert shares(c) == pytest.approx(
+            {"AAA": 40 / 1.07, "BBB": 27 / 1.07, "CCC": 40 / 1.07}, abs=1e-8
+        )
+        assert shares(c) == pytest.approx(
+            {"AAA": 37.3832, "BBB": 25.2336, "CCC": 37.3832}, abs=1e-4
+        )
+        assert c.annual_vol_pct == pytest.approx(10.3441, abs=1e-4)  # √0.0107
+        assert vol_points(c) == pytest.approx(
+            {"AAA": 3.8669, "BBB": 2.6102, "CCC": 3.8669}, abs=1e-4
+        )
+        assert_same_window(c, window_of(frame, weights_pct))
+
+    def test_items_keep_the_order_of_the_weights(self, fixed_correlation):
+        c, _ = self.two(fixed_correlation, 0.3, {"BBB": 40, "AAA": 60})
+        assert [i.symbol for i in c.items] == ["BBB", "AAA"] and c.included == ("BBB", "AAA")
+        # The pinned matrix is symmetric, so the split is the same with the order turned round.
+        assert shares(c) == pytest.approx({"AAA": 100 * 27 / 86, "BBB": 100 * 59 / 86}, abs=1e-9)
+
+    def test_cash_scales_the_volatility_but_not_the_shares(self, fixed_correlation):
+        full, _ = self.two(fixed_correlation, 0.3)
+        half, w = self.two(fixed_correlation, 0.3, {"AAA": 30, "BBB": 20})
+        assert shares(half) == pytest.approx(shares(full), abs=1e-9)
+        assert half.annual_vol_pct == pytest.approx(math.sqrt(0.0688) * 50, abs=1e-9)  # 13.1149
+        assert sum(vol_points(half).values()) == pytest.approx(half.annual_vol_pct, abs=1e-9)
+        assert [i.weight_pct for i in half.items] == pytest.approx([30.0, 20.0])
+        assert_same_window(half, w)
+
+    def test_a_short_history_is_excluded_and_the_rest_renormalised_as_in_risk_window(
+        self, fixed_correlation
+    ):
+        fixed_correlation(np.ones((2, 2)))  # ρ = 1 → parts ∝ wᵢσᵢ
+        frame, weights_pct = short_history_frame(), {"AAA": 50, "BBB": 30, "CCC": 20}
+        c = contributions(frame, weights_pct)
+        assert c.excluded == (Excluded("CCC", 50),) and c.included == ("AAA", "BBB")
+        assert [i.symbol for i in c.items] == ["AAA", "BBB"]  # nothing made up for CCC
+        assert c.coverage_pct == pytest.approx(80.0)
+        # 50/80 and 30/80 of the whole: wσ = 0.625·0.20 = 0.125 and 0.375·0.50 = 0.1875
+        assert [i.weight_pct for i in c.items] == pytest.approx([62.5, 37.5])
+        assert shares(c) == pytest.approx({"AAA": 40.0, "BBB": 60.0}, abs=1e-9)
+        assert vol_points(c) == pytest.approx({"AAA": 12.5, "BBB": 18.75}, abs=1e-9)
+        assert c.annual_vol_pct == pytest.approx(31.25, abs=1e-9)
+        assert c.usable
+        assert_same_window(c, window_of(frame, weights_pct))
+
+    def test_70_percent_coverage_is_not_usable(self, fixed_correlation):
+        fixed_correlation(np.ones((2, 2)))
+        frame, weights_pct = short_history_frame(), {"AAA": 40, "BBB": 30, "CCC": 30}
+        c = contributions(frame, weights_pct)
+        assert c.coverage_pct == pytest.approx(70.0) and c.usable is False
+        assert c.reason is not None and "CCC" in c.reason and "70%" in c.reason
+        # wσ = 4/7·0.20 and 3/7·0.50 → 0.8 : 1.5 of 2.3
+        assert shares(c) == pytest.approx({"AAA": 80 / 2.3, "BBB": 150 / 2.3}, abs=1e-9)
+        assert_same_window(c, window_of(frame, weights_pct))
+
+    def test_exactly_75_percent_coverage_is_usable(self, fixed_correlation):
+        fixed_correlation(np.ones((2, 2)))
+        c = contributions(short_history_frame(), {"AAA": 45, "BBB": 30, "CCC": 25})
+        assert c.coverage_pct == pytest.approx(75.0) and c.usable and c.reason is None
+        # wσ = 45/75·0.20 = 0.12 and 30/75·0.50 = 0.20 of 0.32
+        assert shares(c) == pytest.approx({"AAA": 37.5, "BBB": 62.5}, abs=1e-9)
+        assert c.annual_vol_pct == pytest.approx(32.0, abs=1e-9)
+
+    def test_exactly_120_rows_are_enough_and_119_are_not(self, fixed_correlation):
+        fixed_correlation([[1.0, 0.3], [0.3, 1.0]])
+        frame, weights_pct = vol_frame(AAA=0.20, BBB=0.50), {"AAA": 60, "BBB": 40}
+        enough = contributions(frame.iloc[:120], weights_pct)
+        assert enough.rows == 120 and enough.usable and enough.method == "ledoit_wolf"
+        # both deviations scale by the same factor on the shorter run, so the split stays
+        assert shares(enough) == pytest.approx(
+            {"AAA": 100 * 27 / 86, "BBB": 100 * 59 / 86}, abs=1e-8
+        )
+        short = contributions(frame.iloc[:119], weights_pct)
+        assert short.usable is False and short.items == ()
+        assert short.excluded == (Excluded("AAA", 119), Excluded("BBB", 119))
+
+    def test_fewer_than_120_common_rows_uses_the_identity_and_is_not_usable(self):
+        index = pd.bdate_range(D0, periods=300)
+        a = pd.Series(np.nan, index=index)
+        b = pd.Series(np.nan, index=index)
+        a.iloc[:150] = np.tile(alternating(0.20 / SQRT252, 50).to_numpy(), 3)
+        b.iloc[100:] = np.tile(alternating(0.50 / SQRT252, 50).to_numpy(), 4)
+        frame, weights_pct = pd.DataFrame({"AAA": a, "BBB": b}), {"AAA": 50, "BBB": 50}
+        c = contributions(frame, weights_pct)
+        assert c.rows == 50 and c.method == "identity" and c.usable is False
+        assert c.reason is not None and "50일" in c.reason
+        # identity: 0.25·0.04 = 0.01 and 0.25·0.25 = 0.0625 of 0.0725
+        assert shares(c) == pytest.approx({"AAA": 100 / 7.25, "BBB": 625 / 7.25}, abs=1e-9)
+        assert shares(c) == pytest.approx({"AAA": 13.7931, "BBB": 86.2069}, abs=1e-4)
+        assert c.annual_vol_pct == pytest.approx(math.sqrt(0.0725) * 100, abs=1e-9)
+        assert_same_window(c, window_of(frame, weights_pct))
+
+    def test_rows_with_a_gap_are_dropped_for_every_symbol(self, fixed_correlation):
+        fixed_correlation([[1.0, 0.3], [0.3, 1.0]])
+        frame = vol_frame(AAA=0.20, BBB=0.50)
+        frame.iloc[10:20, 0] = np.nan  # five (+c, −c) pairs of AAA
+        c = contributions(frame, {"AAA": 60, "BBB": 40})
+        # 290 common rows of ±c with c = σ·√(299/300): the sample deviation of both columns
+        # becomes σ·√(299/300 · 290/289), so the split stays and the volatility scales.
+        k = math.sqrt(299 / 300 * 290 / 289)
+        assert c.rows == 290 and c.usable
+        assert shares(c) == pytest.approx({"AAA": 100 * 27 / 86, "BBB": 100 * 59 / 86}, abs=1e-8)
+        assert c.annual_vol_pct == pytest.approx(math.sqrt(0.0688) * 100 * k, abs=1e-8)
+        assert [i.standalone_vol_pct for i in c.items] == pytest.approx([20 * k, 50 * k], abs=1e-8)
+        assert_same_window(c, window_of(frame, {"AAA": 60, "BBB": 40}))
+
+    def test_nothing_to_compute_gives_no_items_and_says_why(self):
+        frame = vol_frame(AAA=0.20, BBB=0.50)
+        cases = [
+            (frame.iloc[:119], {"AAA": 60, "BBB": 40}, {}, ("AAA", "BBB")),  # all too short
+            (frame, {"AAA": 0, "BBB": 0}, {}, ()),  # nothing held
+            (frame, {}, {}, ()),
+            (frame, {"CCC": 100}, {}, ("CCC",)),  # no such column
+            (frame.iloc[:1], {"AAA": 60, "BBB": 40}, {"min_rows": 1}, ()),  # a single row
+        ]
+        for data, weights_pct, kwargs, short in cases:
+            c = contributions(data, weights_pct, **kwargs)
+            assert c.items == () and c.rows == 0 and c.annual_vol_pct == 0.0
+            assert c.usable is False and c.reason
+            assert tuple(e.symbol for e in c.excluded) == short
+            assert c.start is None and c.end is None and c.method == "none"
+            assert_same_window(c, window_of(data, weights_pct, **kwargs))
+
+    def test_a_flat_single_holding_is_not_usable_and_has_zero_everywhere(self):
+        frame = pd.DataFrame({"AAA": zero_returns()})
+        c = contributions(frame, {"AAA": 100})
+        assert c.usable is False and c.reason is not None and coach.FLAT_WINDOW_KO in c.reason
+        assert c.annual_vol_pct == 0.0 and c.rows == 300
+        item = c.items[0]
+        assert (item.symbol, item.weight_pct) == ("AAA", 100.0)
+        assert item.contribution_pct == 0.0 and item.vol_contribution_pct == 0.0
+        assert item.standalone_vol_pct == 0.0
+        w = window_of(frame, {"AAA": 100})
+        assert w.annual_vol_pct == 0.0 and w.swing_1sigma_krw == 0.0 and w.max_drawdown_pct == 0.0
+        assert_same_window(c, w)
+
+    def test_a_constant_non_zero_return_is_flat_too(self):
+        # +0.1% every day: the deviation is rounding noise (about 1e-18), not a swing.
+        frame = pd.DataFrame({"AAA": zero_returns() + 0.001})
+        c = contributions(frame, {"AAA": 100})
+        assert c.usable is False and coach.FLAT_WINDOW_KO in (c.reason or "")
+        assert c.annual_vol_pct == 0.0 and shares(c) == {"AAA": 0.0}
+        assert_same_window(c, window_of(frame, {"AAA": 100}))
+
+    @pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning")
+    def test_two_flat_holdings_with_the_real_correlation_give_zeros_not_nan(self):
+        # Not pinned: `aggregate.correlation` divides 0 by 0 here, and no NaN may come out.
+        frame = pd.DataFrame({"AAA": zero_returns(), "BBB": zero_returns()})
+        c = contributions(frame, {"AAA": 50, "BBB": 50})
+        w = window_of(frame, {"AAA": 50, "BBB": 50})
+        assert c.usable is False and coach.FLAT_WINDOW_KO in (c.reason or "")
+        assert c.annual_vol_pct == 0.0 and w.annual_vol_pct == 0.0 and w.swing_1sigma_krw == 0.0
+        assert shares(c) == {"AAA": 0.0, "BBB": 0.0} and vol_points(c) == {"AAA": 0.0, "BBB": 0.0}
+        assert_same_window(c, w)
+
+    @pytest.mark.filterwarnings("ignore:invalid value encountered:RuntimeWarning")
+    def test_one_constant_column_beside_a_mover_is_not_flat(self):
+        # Not pinned (`aggregate.correlation` warns about its 0/0 for the constant column).
+        # BBB's row and column of Σ are 0 whatever the correlation, so AAA carries everything:
+        # 0.5 × 20% = 10%.
+        frame = vol_frame(AAA=0.20).assign(BBB=zero_returns())
+        c = contributions(frame, {"AAA": 50, "BBB": 50})
+        assert c.usable and c.reason is None
+        assert shares(c) == pytest.approx({"AAA": 100.0, "BBB": 0.0}, abs=1e-9)
+        assert vol_points(c) == pytest.approx({"AAA": 10.0, "BBB": 0.0}, abs=1e-9)
+        assert c.annual_vol_pct == pytest.approx(10.0, abs=1e-9)
+        assert c.items[1].standalone_vol_pct == 0.0
+        assert_same_window(c, window_of(frame, {"AAA": 50, "BBB": 50}))
+
+    def test_with_the_real_shrunk_correlation_the_parts_add_up(self):
+        # No pinning: Σ is rebuilt here from the sample deviations and `aggregate.correlation`
+        # (the estimator the module is documented to use), and the split from one numpy line.
+        rng = np.random.default_rng(20261124)
+        common = rng.normal(0, 0.01, 300)
+        frame = pd.DataFrame(
+            {
+                "AAA": common + rng.normal(0, 0.005, 300),
+                "BBB": 0.5 * common + rng.normal(0, 0.02, 300),
+                "CCC": -0.3 * common + rng.normal(0, 0.03, 300),
+            },
+            index=pd.bdate_range(D0, periods=300),
+        )
+        mixes = [
+            {"AAA": 50, "BBB": 30, "CCC": 20},
+            {"AAA": 10, "BBB": 10, "CCC": 5},  # 75% cash
+            {"AAA": 98, "BBB": 1, "CCC": 1},
+            {"CCC": 40, "AAA": 60},
+            {"BBB": 100},
+        ]
+        for weights_pct in mixes:
+            c = contributions(frame, weights_pct)
+            cols = list(weights_pct)
+            sigma = frame[cols].std(ddof=1).to_numpy()
+            rho = correlation(frame[cols]) if len(cols) > 1 else np.eye(1)
+            cov = np.outer(sigma, sigma) * rho
+            x = np.array([weights_pct[s] / 100 for s in cols])
+            variance = float(x @ cov @ x)
+            assert [i.symbol for i in c.items] == cols
+            assert [i.contribution_pct for i in c.items] == pytest.approx(
+                (x * (cov @ x) / variance * 100).tolist(), abs=1e-9
+            )
+            assert [i.standalone_vol_pct for i in c.items] == pytest.approx(
+                (sigma * SQRT252 * 100).tolist(), abs=1e-9
+            )
+            assert c.annual_vol_pct == pytest.approx(math.sqrt(variance * 252) * 100, abs=1e-9)
+            assert sum(shares(c).values()) == pytest.approx(100.0, abs=1e-9)
+            assert sum(vol_points(c).values()) == pytest.approx(c.annual_vol_pct, abs=1e-9)
+            assert c.usable
+            assert_same_window(c, window_of(frame, weights_pct))
+
+    def test_a_mirror_pair_with_the_real_correlation_goes_below_0_and_above_100(self):
+        # BBB = −0.4 × AAA held 30/70, not pinned. wσ = 0.30σ and 0.28σ pull against each
+        # other: at ρ = −1 the parts would be 0.30·(0.30 − 0.28) and 0.28·(0.28 − 0.30) of
+        # 0.02², i.e. +1500% and −1400%; the shrunk ρ is a little above −1, so the figures are
+        # smaller but still outside 0..100. They are what the formula says, and they add up.
+        rng = np.random.default_rng(7)
+        aaa = pd.Series(rng.normal(0, 0.01, 300), index=pd.bdate_range(D0, periods=300))
+        frame = pd.DataFrame({"AAA": aaa, "BBB": -0.4 * aaa})
+        c = contributions(frame, {"AAA": 30, "BBB": 70})
+        sigma = frame.std(ddof=1).to_numpy()
+        cov = np.outer(sigma, sigma) * correlation(frame)
+        x = np.array([0.3, 0.7])
+        expected = x * (cov @ x) / float(x @ cov @ x) * 100
+        assert [i.contribution_pct for i in c.items] == pytest.approx(expected.tolist(), abs=1e-6)
+        assert shares(c)["AAA"] > 100 and shares(c)["BBB"] < 0
+        assert sum(shares(c).values()) == pytest.approx(100.0, abs=1e-9)
+        assert sum(vol_points(c).values()) == pytest.approx(c.annual_vol_pct, abs=1e-9)
+        assert c.usable
+
+    def test_invalid_input_fails_closed(self):
+        frame = vol_frame(AAA=0.20, BBB=0.50)
+        with pytest.raises(ValueError):
+            contributions(frame, {"AAA": -1, "BBB": 50})
+        with pytest.raises(ValueError):
+            contributions(frame, {"AAA": float("nan"), "BBB": 50})
+        with pytest.raises(ValueError):
+            contributions(frame.iloc[:0], {"AAA": 50})
+        bad = frame.copy()
+        bad.iloc[5, 1] = np.inf
+        with pytest.raises(ValueError):
+            contributions(bad, {"AAA": 50, "BBB": 50})
+        with pytest.raises(ValueError):
+            risk_contributions(frame, {"AAA": 50}, name="1y", periods_per_year=0)
+
+
+# --- 12. what-if weights (D-039) ------------------------------------------------------------------
+
+
+class TestWhatIfWeights:
+    HELD = ["AAA", "BBB", "CCC"]
+
+    def test_held_order_zero_for_an_omitted_symbol_and_the_rest_is_cash(self):
+        out = what_if_weights({"CCC": 10, "AAA": 40}, self.HELD)
+        assert list(out.weights_pct.items()) == [("AAA", 40.0), ("BBB", 0.0), ("CCC", 10.0)]
+        assert out.invested_pct == 50.0 and out.cash_pct == 50.0
+
+    def test_a_full_100_leaves_no_cash(self):
+        out = what_if_weights({"AAA": 50, "BBB": 30, "CCC": 20}, self.HELD)
+        assert out.invested_pct == 100.0 and out.cash_pct == 0.0
+        assert out.weights_pct == {"AAA": 50.0, "BBB": 30.0, "CCC": 20.0}
+
+    def test_float_noise_above_100_is_scaled_back_and_more_than_that_refused(self):
+        out = what_if_weights({"AAA": 60, "BBB": 40 + 5e-7}, ["AAA", "BBB"])
+        assert out.invested_pct == 100.0 and out.cash_pct == 0.0
+        assert sum(out.weights_pct.values()) == pytest.approx(100.0, abs=1e-12)
+        # each weight × 100/(100 + 5e-7)
+        assert out.weights_pct["AAA"] == pytest.approx(60 / (1 + 5e-9), abs=1e-12)
+        with pytest.raises(ValueError):
+            what_if_weights({"AAA": 60, "BBB": 40 + 2e-6}, ["AAA", "BBB"])
+
+    @pytest.mark.parametrize(
+        "weights_pct,held",
+        [
+            ({"AAA": 50, "DDD": 10}, ["AAA", "BBB"]),  # a symbol that is not held
+            ({"AAA": -1, "BBB": 50}, ["AAA", "BBB"]),
+            ({"AAA": float("nan")}, ["AAA", "BBB"]),
+            ({"AAA": float("inf")}, ["AAA", "BBB"]),
+            ({"AAA": None}, ["AAA", "BBB"]),
+            ({"AAA": True}, ["AAA", "BBB"]),
+            ({"AAA": 60, "BBB": 41}, ["AAA", "BBB"]),  # 101: no leverage
+            ({"AAA": 0, "BBB": 0}, ["AAA", "BBB"]),
+            ({}, ["AAA", "BBB"]),  # nothing above zero
+            ({"AAA": 50}, []),
+            ({"AAA": 50}, ["AAA", "BBB", "AAA"]),
+        ],
+    )
+    def test_fails_closed(self, weights_pct, held):
+        with pytest.raises(ValueError):
+            what_if_weights(weights_pct, held)
+
+    def test_the_refusals_name_the_problem(self):
+        with pytest.raises(ValueError, match="DDD"):
+            what_if_weights({"AAA": 50, "DDD": 10}, ["AAA", "BBB"])
+        with pytest.raises(ValueError, match="101"):
+            what_if_weights({"AAA": 60, "BBB": 41}, ["AAA", "BBB"])
+
+
+class TestWhatIfThroughRiskWindow:
+    """What the service does with a what-if: `risk_window(frame, what_if.weights_pct, equity)`.
+    AAA closes 100 → 110 → 88 (returns +10%, −20%); the correlation is pinned to the identity
+    as in section 2, and the sample deviation of (+0.10, −0.20) is √((0.15² + 0.15²)/1) = √0.045.
+    """
+
+    D0 = date(2026, 1, 1)
+
+    def run(self, fixed_correlation, weights_pct, bbb_closes, equity=1_000_000.0):
+        fixed_correlation(np.eye(2))
+        r = krw_returns(AAA=daily([100, 110, 88], self.D0), BBB=daily(bbb_closes, self.D0))
+        what_if = what_if_weights(weights_pct, ["AAA", "BBB"])
+        w = risk_window(r, what_if.weights_pct, equity, name="w", periods_per_year=252, min_rows=2)
+        return what_if, w
+
+    def test_25_75_beside_a_flat_holding_falls_5_percent(self, fixed_correlation):
+        what_if, w = self.run(fixed_correlation, {"AAA": 25, "BBB": 75}, [100, 100, 100])
+        assert what_if.cash_pct == 0.0
+        # portfolio returns (0.025, −0.05) → index 1.025 then 0.97375 → 1 − 0.97375/1.025 = 0.05
+        # (the 50/50 mix of section 2 fell 10%)
+        assert w.max_drawdown_pct == pytest.approx(5.0, abs=1e-9)
+        assert w.drawdown_peak == self.D0 + timedelta(days=1)
+        assert w.drawdown_trough == self.D0 + timedelta(days=2)
+        # σ = 0.25·√0.045 a day → ×√252 = 0.25·√11.34 = 0.841873
+        assert w.annual_vol_pct == pytest.approx(84.1873, abs=1e-4)
+        assert w.annual_vol_pct == pytest.approx(0.25 * math.sqrt(0.045 * 252) * 100, abs=1e-9)
+        assert w.swing_1sigma_krw == pytest.approx(841_873, abs=1)
+        assert w.usable
+
+    def test_half_invested_half_cash_is_the_same_as_a_flat_holding(self, fixed_correlation):
+        # 25% AAA + 25% flat BBB + 50% cash: cash and a flat holding both earn zero.
+        what_if, w = self.run(fixed_correlation, {"AAA": 25, "BBB": 25}, [100, 100, 100])
+        assert what_if.invested_pct == 50.0 and what_if.cash_pct == 50.0
+        assert w.max_drawdown_pct == pytest.approx(5.0, abs=1e-9)
+        assert w.annual_vol_pct == pytest.approx(84.1873, abs=1e-4)
+        assert w.coverage_pct == pytest.approx(100.0)
+
+    def test_25_75_with_a_second_mover(self, fixed_correlation):
+        # BBB closes 100 → 90 → 99: returns (−0.10, +0.10), deviation √(0.01 + 0.01) = √0.02.
+        what_if, w = self.run(fixed_correlation, {"AAA": 25, "BBB": 75}, [100, 90, 99])
+        # portfolio (0.025 − 0.075, −0.05 + 0.075) = (−0.05, +0.025) → 0.95 then 0.97375:
+        # the fall is 5% from the start of the window, bottoming on the first day.
+        assert w.max_drawdown_pct == pytest.approx(5.0, abs=1e-9)
+        assert w.peak_at_window_start is True and w.drawdown_peak is None
+        assert w.drawdown_trough == self.D0 + timedelta(days=1)
+        # variance = 0.0625·0.045 + 0.5625·0.02 = 0.0028125 + 0.01125 = 0.0140625 a day
+        assert w.annual_vol_pct == pytest.approx(math.sqrt(0.0140625 * 252) * 100, abs=1e-9)
+        assert w.annual_vol_pct == pytest.approx(188.2485, abs=1e-4)  # √3.54375
+
+    def test_half_cash_with_a_second_mover(self, fixed_correlation):
+        what_if, w = self.run(
+            fixed_correlation, {"AAA": 25, "BBB": 25}, [100, 90, 99], equity=2_000_000
+        )
+        assert what_if.cash_pct == 50.0
+        # portfolio (0.025 − 0.025, −0.05 + 0.025) = (0, −0.025) → 1.0 then 0.975
+        assert w.max_drawdown_pct == pytest.approx(2.5, abs=1e-9)
+        assert w.drawdown_trough == self.D0 + timedelta(days=2)
+        # variance = 0.0625·(0.045 + 0.02) = 0.0040625 a day → √(0.0040625·252) = √1.02375
+        assert w.annual_vol_pct == pytest.approx(101.1805, abs=1e-4)
+        assert w.swing_1sigma_krw == pytest.approx(math.sqrt(1.02375) * 2_000_000, abs=1e-3)
+        assert w.swing_1sigma_krw == pytest.approx(2_023_611, abs=1)
+
+    def test_a_symbol_left_out_moves_to_cash(self, fixed_correlation):
+        what_if, w = self.run(fixed_correlation, {"AAA": 25}, [100, 90, 99])
+        assert what_if.weights_pct == {"AAA": 25.0, "BBB": 0.0} and what_if.cash_pct == 75.0
+        assert w.included == ("AAA",) and w.excluded == () and w.method == "single"
+        assert w.max_drawdown_pct == pytest.approx(5.0, abs=1e-9)  # (0.025, −0.05) again
+        assert w.annual_vol_pct == pytest.approx(84.1873, abs=1e-4)
+
+    def test_the_shares_of_a_what_if_do_not_depend_on_the_cash(self, fixed_correlation):
+        fixed_correlation([[1.0, 0.3], [0.3, 1.0]])
+        frame = vol_frame(AAA=0.20, BBB=0.50)
+        what_if = what_if_weights({"AAA": 15, "BBB": 10}, ["AAA", "BBB"])  # 60:40, 75% cash
+        c = contributions(frame, what_if.weights_pct)
+        assert shares(c) == pytest.approx({"AAA": 100 * 27 / 86, "BBB": 100 * 59 / 86}, abs=1e-9)
+        assert c.annual_vol_pct == pytest.approx(math.sqrt(0.0688) * 25, abs=1e-9)  # a quarter
+
+
+# --- 13. before a buy: pretrade_check (D-039) -----------------------------------------------------
+
+# The book: AAA 600,000 and BBB 200,000 (USD stocks), CCC 200,000 (a KRW coin): holdings H =
+# 1,000,000. Policy: symbol cap 20, coin cap 30, targets 60/30/10, band 5, stop-line total 8.
+PRE_POLICY = Policy(
+    max_position_weight_pct=20,
+    max_crypto_weight_pct=30,
+    max_total_risk_pct=8,
+    rebalance_band_pt=5,
+    target_stock_pct=60,
+    target_crypto_pct=30,
+    target_cash_pct=10,
+)
+# The same caps with targets the book already meets when 250,000 of cash is recorded.
+CALM_POLICY = dataclasses.replace(
+    PRE_POLICY, target_stock_pct=65, target_crypto_pct=15, target_cash_pct=20
+)
+KIND = {"AAA": ("stock", "USD"), "BBB": ("stock", "USD"), "CCC": ("crypto", "KRW")}
+# PretradeCheck's docstring: "`status` is the worst of `checks` (over > warn > unknown > ok)".
+STATUS_RANK = {"ok": 0, "unknown": 1, "warn": 2, "over": 3}
+
+
+def book(
+    aaa: float | None = 600_000.0, bbb: float | None = 200_000.0, ccc: float | None = 200_000.0
+) -> list[HoldingView]:
+    """AAA and BBB as USD stocks, CCC as a KRW coin; None leaves a symbol out."""
+    out = []
+    for symbol, value in (("AAA", aaa), ("BBB", bbb), ("CCC", ccc)):
+        if value is not None:
+            asset_class, currency = KIND[symbol]
+            out.append(holding(symbol, asset_class, value=value, currency=currency))
+    return out
+
+
+# A trailing drop so wide that the trailing stop p·(1 − t) = p·1e-12 never binds.
+TRAIL_OFF = 99.9999999999
+
+
+def cost_stop_basis(h: HoldingView) -> "coach.StopBasis | None":
+    """The rule check's basis for a `holding()` (1 unit, price = value, fx 1) bought at its
+    own price: average = price = high and the trailing stop out of reach, so the
+    average-cost stop p(1 − c) binds before and after any buy (the new units cost the
+    average, so a′ = p). The added loss is then (p − (1−c)p)(1 + Δq) − (p − (1−c)p)·1 =
+    c·p·Δq = c × buy: the buy × cut arithmetic section 13's hand values are written in.
+    None for a holding worth nothing: a stop basis needs a positive price, so such a buy
+    takes the "no stop basis" path."""
+    if h.price <= 0:
+        return None
+    return coach.StopBasis(
+        quantity=h.quantity,
+        avg_cost=h.price,
+        price=h.price,
+        trailing_high=h.price,
+        trailing_drop_pct=TRAIL_OFF,
+        fx_krw=h.price_krw / h.price,
+    )
+
+
+def pretrade(
+    holdings,
+    cash,
+    symbol: str,
+    buy: float,
+    *,
+    cut: float = 10.0,
+    risk: float | None = 5.0,
+    cap: float = 20.0,
+    policy: Policy = PRE_POLICY,
+    **overrides,
+):
+    """`pretrade_check` with a held symbol's stop basis on the average-cost stop (see
+    `cost_stop_basis`) unless `stop_basis` is passed, None included."""
+    asset_class, currency = KIND[symbol]
+    args = {
+        "symbol": symbol,
+        "asset_class": asset_class,
+        "currency": currency,
+        "buy_krw": buy,
+        "cut_loss_pct": cut,
+        "total_risk_pct_equity": risk,
+    }
+    held_now = next((h for h in holdings if h.symbol == symbol), None)
+    if held_now is not None and "stop_basis" not in overrides:
+        args["stop_basis"] = cost_stop_basis(held_now)
+    args.update(overrides)
+    return pretrade_check(holdings, cash, policy, lambda s: cap, **args)
+
+
+def line(result, code: str, subject: str | None = None):
+    found = [c for c in result.checks if c.code == code and subject in (None, c.subject)]
+    assert len(found) == 1, (code, subject, [(c.code, c.subject) for c in result.checks])
+    return found[0]
+
+
+def status_of(result, code: str, subject: str | None = None) -> str:
+    return line(result, code, subject).status
+
+
+def assert_class(result, asset_class: str, before, after, target, drift, inside) -> None:
+    row = next(c for c in result.classes if c.asset_class == asset_class)
+    got = (row.before_pct, row.after_pct, row.target_pct, row.drift_pt)
+    assert got == pytest.approx((before, after, target, drift), abs=1e-9), asset_class
+    assert row.within_band is inside, asset_class
+
+
+def pretrade_texts(result) -> list[str]:
+    out = [result.headline_ko, *result.caveats]
+    for c in result.checks:
+        out += [c.label_ko, c.detail_ko]
+    return out + [c.label_ko for c in result.classes]
+
+
+class TestPretradeCashRecordedAndEnough:
+    """Cash 250,000 → equity 1,250,000 before and after: the buy only moves cash into BBB."""
+
+    def test_every_figure_of_a_10000_buy_of_bbb(self):
+        r = pretrade(book(), 250_000, "BBB", 10_000, cut=10, risk=5)
+        assert r.cash_known and not r.is_new_symbol and r.holdings_after == 3
+        assert r.equity_before_krw == 1_250_000 and r.equity_after_krw == 1_250_000
+        assert r.invested_before_krw == 1_000_000 and r.invested_after_krw == 1_010_000
+        assert r.new_money_krw == 0.0
+        assert r.buy_pct_equity == pytest.approx(0.8)  # 10,000 / 1,250,000
+        # BBB: 200,000/1,250,000 = 16% → 210,000/1,250,000 = 16.8%
+        assert r.weight_before_pct == pytest.approx(16.0) and r.weight_after_pct == pytest.approx(
+            16.8
+        )
+        # cap 20% of 1,250,000 = 250,000 → 50,000 more fits, 40,000 after this buy
+        assert r.cap_pct == 20.0
+        assert r.room_krw == pytest.approx(50_000) and r.room_after_krw == pytest.approx(40_000)
+        # coins: 200,000/1,250,000 = 16% untouched; 30% of 1,250,000 = 375,000 → 175,000 fits
+        assert r.crypto_before_pct == pytest.approx(16.0)
+        assert r.crypto_after_pct == pytest.approx(16.0) and r.crypto_cap_pct == 30.0
+        assert r.crypto_room_krw == pytest.approx(175_000) and r.crypto_room_after_krw is None
+        # USD holdings: 800,000 → 810,000 of 1,250,000
+        assert r.usd_before_pct == pytest.approx(64.0) and r.usd_after_pct == pytest.approx(64.8)
+        assert_class(r, "stock", 64.0, 64.8, 60.0, 4.8, True)
+        assert_class(r, "crypto", 16.0, 16.0, 30.0, -14.0, False)
+        assert_class(r, "cash", 20.0, 19.2, 10.0, 9.2, False)  # 250,000 → 240,000
+        # stop lines: (5% × 1,000,000 + 10,000 × 10%) / 1,010,000 = 51,000/1,010,000
+        assert r.buy_risk_krw == pytest.approx(1_000) and r.cut_loss_pct == 10.0
+        assert r.total_risk_before_pct == 5.0 and r.total_risk_cap_pct == 8.0
+        assert r.total_risk_after_pct == pytest.approx(5.049505, abs=1e-6)
+        assert r.cash_before_krw == 250_000 and r.cash_after_krw == 240_000
+        assert r.cash_shortfall_krw == 0.0 and r.band_pt == 5.0
+
+    def test_its_checks_in_the_documented_order(self):
+        r = pretrade(book(), 250_000, "BBB", 10_000, cut=10, risk=5)
+        assert [(c.code, c.status) for c in r.checks] == [
+            ("position_cap", "ok"),  # 16.8 ≤ 18 = 90% of the cap
+            ("crypto_cap", "ok"),  # 16 ≤ 27
+            ("class_drift", "ok"),  # stock +4.8 inside ±5
+            ("class_drift", "over"),  # crypto −14 outside and no nearer than before
+            ("class_drift", "warn"),  # cash +9.2 outside but nearer than +10
+            ("total_risk", "ok"),  # 5.05 ≤ 7.2
+            ("cash", "ok"),
+        ]
+        assert [c.subject for c in r.checks if c.code == "class_drift"] == [
+            "stock",
+            "crypto",
+            "cash",
+        ]
+        position = line(r, "position_cap")
+        assert position.subject == "BBB" and position.limit == 20.0
+        assert position.value == pytest.approx(16.8)
+        assert (line(r, "crypto_cap").value, line(r, "crypto_cap").limit) == (
+            pytest.approx(16.0),
+            30.0,
+        )
+        assert line(r, "class_drift", "cash").value == pytest.approx(19.2)
+        assert line(r, "class_drift", "cash").limit == 10.0  # limit = the class target
+        assert line(r, "total_risk").value == pytest.approx(5.049505, abs=1e-6)
+        assert line(r, "total_risk").limit == 8.0
+        assert (line(r, "cash").value, line(r, "cash").limit) == (10_000, 250_000)
+        # A class the buy does not touch but that sits outside its band makes the whole
+        # answer "over": the status describes the state after the buy, not the buy's effect.
+        assert r.status == "over"
+        assert all(c.label_ko == coach.PRETRADE_LABELS_KO[c.code] for c in r.checks)
+
+    def test_the_same_buy_under_targets_the_book_already_meets_is_ok(self):
+        r = pretrade(book(), 250_000, "BBB", 10_000, policy=CALM_POLICY)
+        assert_class(r, "stock", 64.0, 64.8, 65.0, -0.2, True)
+        assert_class(r, "crypto", 16.0, 16.0, 15.0, 1.0, True)
+        assert_class(r, "cash", 20.0, 19.2, 20.0, -0.8, True)
+        assert {c.status for c in r.checks} == {"ok"} and r.status == "ok"
+
+    def test_a_coin_buy_sets_the_coin_room_after(self):
+        r = pretrade(book(), 250_000, "CCC", 50_000)
+        # CCC and the coins as a whole: 200,000 → 250,000 of 1,250,000 = 20%
+        assert r.weight_after_pct == pytest.approx(20.0) and r.crypto_after_pct == pytest.approx(
+            20.0
+        )
+        assert r.room_krw == pytest.approx(50_000) and r.room_after_krw == pytest.approx(0.0)
+        assert r.crypto_room_krw == pytest.approx(175_000)
+        assert r.crypto_room_after_krw == pytest.approx(125_000)
+        assert r.usd_before_pct == pytest.approx(64.0) and r.usd_after_pct == pytest.approx(64.0)
+        assert status_of(r, "position_cap") == "warn"  # exactly on the 20% cap
+        assert status_of(r, "crypto_cap") == "ok"  # 20 ≤ 27
+        assert_class(r, "stock", 64.0, 64.0, 60.0, 4.0, True)
+        assert_class(r, "crypto", 16.0, 20.0, 30.0, -10.0, False)
+        assert_class(r, "cash", 20.0, 16.0, 10.0, 6.0, False)  # 200,000 left
+        assert status_of(r, "class_drift", "crypto") == "warn"  # −10 is nearer than −14
+        assert status_of(r, "class_drift", "cash") == "warn"  # +6 is nearer than +10
+        assert r.status == "warn"
+
+
+class TestPretradeRoom:
+    """`room_krw`: the largest buy x of a bucket worth v that ends at or below the cap c.
+
+    Paid from recorded cash C the equity E = H + C does not change: (v + x)/E ≤ c gives
+    x = c·E − v, valid while x ≤ C. Beyond the cash (and always when cash is not recorded) the
+    buy is new money and equity becomes H + x: (v + x)/(H + x) ≤ c gives x = (c·H − v)/(1 − c).
+    The two meet at x = C. Already above the cap: the excess v − c·E as a negative number.
+    """
+
+    def test_paid_from_cash(self):
+        r = pretrade(book(), 250_000, "BBB", 10_000)
+        assert r.room_krw == pytest.approx(0.20 * 1_250_000 - 200_000)  # 50,000
+
+    def test_cash_not_recorded_and_a_new_symbol(self):
+        r = pretrade(book(600_000, 400_000, None), None, "CCC", 100_000, cut=20)
+        assert r.room_krw == pytest.approx(250_000)  # (0.2·1,000,000 − 0)/0.8
+        assert r.room_after_krw == pytest.approx(150_000)
+        # coins as a whole against 30%: (0.3·1,000,000 − 0)/0.7 = 428,571.43
+        assert r.crypto_room_krw == pytest.approx(3_000_000 / 7)
+        assert r.crypto_room_after_krw == pytest.approx(3_000_000 / 7 - 100_000)
+
+    def test_cash_recorded_but_smaller_than_the_room(self):
+        # v = 100,000, H = 1,000,000, C = 20,000: c·E − v = 204,000 − 100,000 = 104,000 > C, so
+        # the new-money form applies: (200,000 − 100,000)/0.8 = 125,000.
+        holdings = book(900_000, 100_000, None)
+        r = pretrade(holdings, 20_000, "BBB", 10_000)
+        assert r.room_krw == pytest.approx(125_000)
+        # Buying exactly that: 20,000 from cash + 105,000 new → 225,000 / 1,125,000 = 20%.
+        on_cap = pretrade(holdings, 20_000, "BBB", 125_000)
+        assert on_cap.new_money_krw == pytest.approx(105_000)
+        assert on_cap.equity_after_krw == pytest.approx(1_125_000)
+        assert on_cap.weight_after_pct == pytest.approx(20.0, abs=1e-9)
+        assert on_cap.room_after_krw == pytest.approx(0.0, abs=1e-6)
+        assert status_of(on_cap, "position_cap") == "warn"
+
+    def test_cash_recorded_as_zero_is_the_new_money_form(self):
+        r = pretrade(book(900_000, 100_000, None), 0.0, "BBB", 10_000)
+        assert r.room_krw == pytest.approx(125_000)
+
+    def test_already_above_the_cap_is_negative(self):
+        with_cash = pretrade(book(), 250_000, "AAA", 10_000)
+        assert with_cash.room_krw == pytest.approx(-350_000)  # 0.2·1,250,000 − 600,000
+        assert with_cash.room_after_krw == pytest.approx(-360_000)
+        assert status_of(with_cash, "position_cap") == "over"
+        without = pretrade(book(), None, "AAA", 10_000)
+        assert without.room_krw == pytest.approx(-400_000)  # 0.2·1,000,000 − 600,000
+
+    def test_exactly_on_the_cap_today_leaves_no_room(self):
+        # BBB is 200,000 of 1,000,000 with no cash record: exactly 20%.
+        r = pretrade(book(), None, "BBB", 1.0)
+        assert r.weight_before_pct == pytest.approx(20.0)
+        assert r.room_krw == pytest.approx(0.0, abs=1e-6)
+        assert r.weight_after_pct > 20.0 and status_of(r, "position_cap") == "over"
+
+    def test_coins_as_a_whole_with_and_without_a_cash_record(self):
+        # coins 200,000 against 30%: (300,000 − 200,000)/0.7 without cash, 375,000 − 200,000
+        # with 250,000 of cash
+        assert pretrade(book(), None, "BBB", 1_000).crypto_room_krw == pytest.approx(1_000_000 / 7)
+        assert pretrade(book(), 250_000, "BBB", 1_000).crypto_room_krw == pytest.approx(175_000)
+
+    def test_a_cap_of_100_never_binds(self):
+        r = pretrade(book(), None, "AAA", 10_000, cap=100.0)
+        assert r.room_krw is None and r.room_after_krw is None
+
+    def test_no_holdings_and_no_cash_record_any_buy_is_the_whole_book(self):
+        r = pretrade([], None, "AAA", 100_000)
+        assert r.room_krw == pytest.approx(0.0, abs=1e-9)  # x/x = 100% for every x > 0
+        assert r.weight_before_pct == 0.0 and r.weight_after_pct == pytest.approx(100.0)
+        assert r.equity_before_krw == 0.0 and r.equity_after_krw == 100_000
+        assert r.is_new_symbol and r.holdings_after == 1
+        assert status_of(r, "position_cap") == "over"
+        with_cash = pretrade([], 1_000_000, "AAA", 100_000)
+        assert with_cash.room_krw == pytest.approx(200_000)  # 20% of the cash
+        assert with_cash.weight_after_pct == pytest.approx(10.0)
+
+
+class TestPretradeCashNotRecorded:
+    """`cash_krw=None`: the buy is new money, equity 1,000,000 → 1,000,000 + buy."""
+
+    def test_every_figure_of_a_250000_buy_of_the_coin(self):
+        r = pretrade(book(), None, "CCC", 250_000, cut=20, risk=6)
+        assert r.cash_known is False
+        assert r.equity_before_krw == 1_000_000 and r.equity_after_krw == 1_250_000
+        assert r.new_money_krw == 250_000 and r.buy_pct_equity == pytest.approx(20.0)
+        # CCC and the coins: 200,000/1,000,000 = 20% → 450,000/1,250,000 = 36%
+        assert r.weight_before_pct == pytest.approx(20.0)
+        assert r.weight_after_pct == pytest.approx(36.0)
+        assert r.crypto_before_pct == pytest.approx(20.0)
+        assert r.crypto_after_pct == pytest.approx(36.0)
+        assert r.room_krw == pytest.approx(0.0, abs=1e-6)  # exactly on the cap today
+        assert r.room_after_krw == pytest.approx(-250_000)
+        assert r.crypto_room_krw == pytest.approx(1_000_000 / 7)  # (300,000 − 200,000)/0.7
+        assert r.crypto_room_after_krw == pytest.approx(1_000_000 / 7 - 250_000)  # −107,142.86
+        # USD holdings 800,000: 80% → 64% of 1,250,000
+        assert r.usd_before_pct == pytest.approx(80.0) and r.usd_after_pct == pytest.approx(64.0)
+        # targets 60 and 30 renormalised to the invested amount: 66.67 and 33.33
+        assert_class(r, "stock", 80.0, 64.0, 200 / 3, 64 - 200 / 3, True)
+        assert_class(r, "crypto", 20.0, 36.0, 100 / 3, 36 - 100 / 3, True)
+        cash_row = next(c for c in r.classes if c.asset_class == "cash")
+        assert (cash_row.before_pct, cash_row.after_pct, cash_row.target_pct) == (None, None, None)
+        assert cash_row.drift_pt is None and cash_row.within_band is None
+        # stop lines: (6% × 1,000,000 + 250,000 × 20%) / 1,250,000 = 110,000/1,250,000
+        assert r.buy_risk_krw == pytest.approx(50_000)
+        assert r.total_risk_after_pct == pytest.approx(8.8)
+        assert r.cash_before_krw is None and r.cash_after_krw is None
+        assert r.cash_shortfall_krw is None
+
+    def test_its_checks(self):
+        r = pretrade(book(), None, "CCC", 250_000, cut=20, risk=6)
+        assert [(c.code, c.status) for c in r.checks] == [
+            ("position_cap", "over"),  # 36 > 20
+            ("crypto_cap", "over"),  # 36 > 30
+            ("class_drift", "ok"),  # stock −2.67
+            ("class_drift", "ok"),  # crypto +2.67; no line for cash
+            ("total_risk", "over"),  # 8.8 > 8
+            ("cash", "unknown"),
+        ]
+        cash = line(r, "cash")
+        assert cash.value == 250_000 and cash.limit is None
+        assert r.status == "over"
+        assert coach.PRETRADE_CASH_UNKNOWN_KO in r.caveats
+        assert coach.CASH_UNKNOWN_TARGET_NOTE_KO in r.caveats
+        assert r.caveats[-1] == coach.DISCLAIMER_KO
+
+    def test_a_new_symbol_is_only_a_note(self):
+        r = pretrade(book(600_000, 400_000, None), None, "CCC", 100_000, cut=20, risk=5)
+        assert r.is_new_symbol and r.holdings_after == 3
+        assert coach.PRETRADE_NEW_SYMBOL_KO.format(n=3) in r.caveats
+        # 0 → 100,000/1,100,000 = 9.09%, for CCC and for the coins
+        assert r.weight_before_pct == 0.0 and r.crypto_before_pct == 0.0
+        assert r.weight_after_pct == pytest.approx(100 / 11)
+        assert r.crypto_after_pct == pytest.approx(100 / 11)
+        assert r.usd_before_pct == pytest.approx(100.0)
+        assert r.usd_after_pct == pytest.approx(1000 / 11)  # the coin is bought in won
+        # stock 100 → 90.91 against 66.67 and crypto 0 → 9.09 against 33.33: both outside the
+        # band but 24.24 away instead of 33.33
+        assert_class(r, "stock", 100.0, 1000 / 11, 200 / 3, 1000 / 11 - 200 / 3, False)
+        assert_class(r, "crypto", 0.0, 100 / 11, 100 / 3, 100 / 11 - 100 / 3, False)
+        assert status_of(r, "class_drift", "stock") == "warn"
+        assert status_of(r, "class_drift", "crypto") == "warn"
+        assert status_of(r, "position_cap") == "ok" and status_of(r, "crypto_cap") == "ok"
+        # (5% × 1,000,000 + 100,000 × 20%) / 1,100,000 = 70,000/1,100,000 = 6.36%
+        assert r.total_risk_after_pct == pytest.approx(700 / 110)
+        assert status_of(r, "total_risk") == "ok"
+        assert r.status == "warn"
+
+
+class TestPretradeStatusPrecedence:
+    """over > warn > unknown > ok, and an unknown is never folded into ok (D-039 §1).
+
+    Book AAA 650,000, BBB 150,000, CCC 200,000, no cash record; targets 70/20/10 renormalised
+    to 77.78/22.22 so that the class lines stay inside the band.
+    """
+
+    POLICY = dataclasses.replace(
+        PRE_POLICY, target_stock_pct=70, target_crypto_pct=20, target_cash_pct=10
+    )
+
+    def run(self, buy: float, risk: float | None = 5.0):
+        holdings = book(650_000, 150_000, 200_000)
+        return pretrade(holdings, None, "BBB", buy, risk=risk, policy=self.POLICY)
+
+    def test_everything_else_ok_with_cash_unknown_is_unknown_not_ok(self):
+        r = self.run(10_000)
+        # BBB 160,000/1,010,000 = 15.84; coins 200,000/1,010,000 = 19.80; stock 80.20 against
+        # 77.78 (+2.42), crypto 19.80 against 22.22 (−2.42); stop lines 51,000/1,010,000 = 5.05
+        assert r.weight_after_pct == pytest.approx(16_000 / 1010)
+        assert_class(r, "stock", 80.0, 81_000 / 1010, 700 / 9, 81_000 / 1010 - 700 / 9, True)
+        assert [(c.code, c.status) for c in r.checks] == [
+            ("position_cap", "ok"),
+            ("crypto_cap", "ok"),
+            ("class_drift", "ok"),
+            ("class_drift", "ok"),
+            ("total_risk", "ok"),
+            ("cash", "unknown"),
+        ]
+        assert r.status == "unknown"
+
+    def test_a_warn_outranks_the_unknown(self):
+        r = self.run(40_000)
+        # BBB 190,000/1,040,000 = 18.27: above 18 (90% of the cap), not above 20
+        assert r.weight_after_pct == pytest.approx(19_000 / 1040)
+        assert sorted({c.status for c in r.checks}) == ["ok", "unknown", "warn"]
+        assert status_of(r, "position_cap") == "warn"
+        assert r.status == "warn"
+
+    def test_an_over_outranks_both(self):
+        r = self.run(70_000, risk=7.5)
+        # BBB 220,000/1,070,000 = 20.56 > 20; stop lines (75,000 + 7,000)/1,070,000 = 7.66,
+        # between 7.2 and 8
+        assert r.weight_after_pct == pytest.approx(22_000 / 1070)
+        assert r.total_risk_after_pct == pytest.approx(8_200 / 1070)
+        assert status_of(r, "position_cap") == "over" and status_of(r, "total_risk") == "warn"
+        assert {c.status for c in r.checks} == {"ok", "unknown", "warn", "over"}
+        assert r.status == "over"
+
+    def test_an_unknown_stop_line_total_alone_is_unknown(self):
+        r = pretrade(book(), 250_000, "BBB", 10_000, risk=None, policy=CALM_POLICY)
+        assert [c.status for c in r.checks if c.code != "total_risk"] == ["ok"] * 6
+        assert status_of(r, "total_risk") == "unknown" and r.status == "unknown"
+
+
+class TestPretradeCashShort:
+    """Cash 30,000 recorded, BBB bought for 50,000: the 20,000 missing counts as new money."""
+
+    def test_every_figure(self):
+        r = pretrade(book(), 30_000, "BBB", 50_000, cut=10, risk=5)
+        assert r.cash_known
+        assert r.equity_before_krw == 1_030_000 and r.equity_after_krw == 1_050_000
+        assert r.new_money_krw == 20_000 and r.cash_shortfall_krw == 20_000
+        assert r.cash_before_krw == 30_000 and r.cash_after_krw == 0.0
+        assert r.buy_pct_equity == pytest.approx(5000 / 1050)
+        # BBB 200,000/1,030,000 = 19.42% → 250,000/1,050,000 = 23.81%
+        assert r.weight_before_pct == pytest.approx(20_000 / 1030)
+        assert r.weight_after_pct == pytest.approx(25_000 / 1050)
+        # 20% of 1,030,000 = 206,000 → 6,000 fits (inside the cash), 44,000 too much
+        assert r.room_krw == pytest.approx(6_000) and r.room_after_krw == pytest.approx(-44_000)
+        assert_class(r, "stock", 80_000 / 1030, 85_000 / 1050, 60.0, 85_000 / 1050 - 60, False)
+        assert_class(r, "crypto", 20_000 / 1030, 20_000 / 1050, 30.0, 20_000 / 1050 - 30, False)
+        assert_class(r, "cash", 3_000 / 1030, 0.0, 10.0, -10.0, False)
+        assert sum(c.after_pct for c in r.classes) == pytest.approx(100.0, abs=1e-9)
+        assert sum(c.before_pct for c in r.classes) == pytest.approx(100.0, abs=1e-9)
+        # stop lines: (50,000 + 5,000)/1,050,000 = 5.24%
+        assert r.total_risk_after_pct == pytest.approx(5_500 / 1050)
+
+    def test_its_checks(self):
+        r = pretrade(book(), 30_000, "BBB", 50_000, cut=10, risk=5)
+        assert [(c.code, c.status) for c in r.checks] == [
+            ("position_cap", "over"),  # 23.81 > 20
+            ("crypto_cap", "ok"),  # 19.05 ≤ 27
+            ("class_drift", "over"),  # stock +20.95, was +17.67
+            ("class_drift", "over"),  # crypto −10.95, was −10.58
+            ("class_drift", "over"),  # cash −10, was −7.09
+            ("total_risk", "ok"),
+            ("cash", "over"),
+        ]
+        cash = line(r, "cash")
+        assert (cash.value, cash.limit) == (50_000, 30_000)
+        assert "20,000" in cash.detail_ko
+        assert coach.PRETRADE_CASH_SHORT_KO.format(short="20,000") in r.caveats
+        assert r.status == "over"
+
+    def test_cash_recorded_as_zero_makes_the_whole_buy_a_shortfall(self):
+        r = pretrade(book(), 0.0, "BBB", 10_000)
+        assert r.cash_known and r.cash_shortfall_krw == 10_000 and r.new_money_krw == 10_000
+        assert r.equity_after_krw == 1_010_000 and r.cash_after_krw == 0.0
+        assert status_of(r, "cash") == "over"
+
+    def test_one_won_short_is_already_over(self):
+        r = pretrade(book(), 10_000, "BBB", 10_001)
+        assert r.cash_shortfall_krw == pytest.approx(1.0) and status_of(r, "cash") == "over"
+        exact = pretrade(book(), 10_000, "BBB", 10_000)
+        assert exact.cash_shortfall_krw == 0.0 and exact.cash_after_krw == 0.0
+        assert status_of(exact, "cash") == "ok"
+
+
+class TestPretradeStopLineTotal:
+    """(R/100 × H + buy × cut/100) / (H + buy) × 100 on the holdings' value H, the base the
+    rule check uses, whatever the cash."""
+
+    def test_the_base_is_the_holdings_with_or_without_cash(self):
+        # (4% × 1,000,000 + 500,000 × 30%) / 1,500,000 = 190,000/1,500,000 = 12.67%
+        for cash in (None, 1_000_000.0):
+            r = pretrade(book(), cash, "AAA", 500_000, cut=30, risk=4)
+            assert r.buy_risk_krw == pytest.approx(150_000)
+            assert r.total_risk_before_pct == 4.0
+            assert r.total_risk_after_pct == pytest.approx(190 / 15)
+            assert status_of(r, "total_risk") == "over"
+            assert line(r, "total_risk").value == pytest.approx(190 / 15)
+
+    def test_exactly_on_the_cap_is_warn_not_over(self):
+        # R = 8 and cut = 8: (80,000 + 250,000 × 8%) / 1,250,000 = 8% for any buy
+        r = pretrade(book(), None, "BBB", 250_000, cut=8, risk=8)
+        assert r.total_risk_after_pct == pytest.approx(8.0, abs=1e-9)
+        assert status_of(r, "total_risk") == "warn"
+
+    def test_a_buy_with_a_tight_stop_lowers_the_total(self):
+        # (8.5% × 1,000,000 + 1,000,000 × 1%) / 2,000,000 = 95,000/2,000,000 = 4.75%
+        r = pretrade(book(), None, "BBB", 1_000_000, cut=1, risk=8.5)
+        assert r.total_risk_after_pct == pytest.approx(4.75)
+        assert status_of(r, "total_risk") == "ok"
+
+    def test_unknown_with_holdings_is_not_compared(self):
+        r = pretrade(book(), 250_000, "BBB", 10_000, cut=10, risk=None)
+        assert r.total_risk_before_pct is None and r.total_risk_after_pct is None
+        total = line(r, "total_risk")
+        assert (total.status, total.value, total.limit) == ("unknown", None, 8.0)
+        assert r.buy_risk_krw == pytest.approx(1_000)  # still reported
+        assert coach.PRETRADE_RISK_UNKNOWN_KO in total.detail_ko
+
+    def test_with_no_holdings_the_total_before_is_zero(self):
+        over = pretrade([], None, "AAA", 100_000, cut=10, risk=None)
+        assert over.total_risk_before_pct == 0.0
+        assert over.total_risk_after_pct == pytest.approx(10.0)  # 10,000/100,000
+        assert status_of(over, "total_risk") == "over"
+        ok = pretrade([], 1_000_000, "AAA", 100_000, cut=5, risk=None)
+        assert ok.total_risk_after_pct == pytest.approx(5.0) and status_of(ok, "total_risk") == "ok"
+
+    @pytest.mark.parametrize("risk", [100.000001, 150.0, 1e308])
+    def test_a_total_above_100_percent_of_the_holdings_is_refused(self, risk):
+        # The loss at the stop lines cannot be more than what is held. 1e308 used to pass as
+        # a finite number and come back as inf (R/100 × H overflows): reported, now refused.
+        with pytest.raises(ValueError, match="total_risk_pct_equity"):
+            pretrade(book(), None, "BBB", 10_000, risk=risk)
+
+    def test_a_total_of_exactly_100_is_accepted_and_finite(self):
+        r = pretrade(book(), None, "BBB", 10_000, cut=10, risk=100.0)
+        # (100% × 1,000,000 + 10,000 × 10%) / 1,010,000 = 1,001,000/1,010,000 = 99.1089%
+        assert r.total_risk_before_pct == 100.0
+        assert r.total_risk_after_pct == pytest.approx(100_100 / 1010)
+        assert r.total_risk_after_pct == pytest.approx(99.1089, abs=1e-4)
+        assert math.isfinite(r.total_risk_after_pct)
+        total = line(r, "total_risk")
+        # over before and after, and the buy brings it down: outside already, not from the buy
+        assert (total.status, total.status_before, total.effect) == ("over", "over", "better")
+
+    def test_amounts_that_overflow_are_refused_not_returned_as_inf(self):
+        # 1e308 + 1e308 + 1e308 is not a float: no figure of the answer could be finite.
+        with pytest.raises(ValueError):
+            pretrade(book(1e308, 1e308, 1e308), None, "BBB", 10_000)
+
+    @pytest.mark.parametrize("cut", [1e-9, 99.999999])
+    def test_a_stop_distance_near_either_end(self, cut):
+        r = pretrade(book(), None, "BBB", 250_000, cut=cut, risk=5)
+        # A held symbol goes through the rule check's p − p(1 − c): at c = 1e-11 that
+        # difference keeps only about five significant digits (2.49998e-6 for 2.5e-6 won),
+        # float cancellation in a figure far under one won, hence the relative 1e-4.
+        assert r.buy_risk_krw == pytest.approx(250_000 * cut / 100, rel=1e-4)
+        assert r.total_risk_after_pct == pytest.approx((50_000 + 2_500 * cut) / 12_500)
+
+
+class TestPretradeBoundaries:
+    """Cash 250,000 → equity 1,250,000; BBB 200,000 = 16%; the 20% cap is 250,000."""
+
+    def bbb(self, buy: float, **kwargs):
+        return pretrade(book(), 250_000, "BBB", buy, **kwargs)
+
+    def test_exactly_on_the_cap_is_warn_and_one_won_more_is_over(self):
+        on = self.bbb(50_000)
+        assert on.weight_after_pct == pytest.approx(20.0, abs=1e-12)
+        assert status_of(on, "position_cap") == "warn"
+        assert on.room_after_krw == pytest.approx(0.0, abs=1e-6)
+        above = self.bbb(50_001)  # 250,001/1,250,000 = 20.00008%
+        assert status_of(above, "position_cap") == "over"
+        assert above.room_after_krw == pytest.approx(-1.0)
+
+    def test_the_last_tenth_before_the_cap_is_warn_and_starts_above_90_percent(self):
+        # 90% of the cap is 18% = 225,000. "Above this share of its limit" is warn, so the
+        # 18.0% itself is still ok.
+        assert status_of(self.bbb(24_999), "position_cap") == "ok"  # 17.99992%
+        exact = self.bbb(25_000)
+        assert exact.weight_after_pct == pytest.approx(18.0, abs=1e-12)
+        assert status_of(exact, "position_cap") == "ok"
+        assert status_of(self.bbb(25_001), "position_cap") == "warn"  # 18.00008%
+
+    def test_one_part_in_a_trillion_above_the_cap_counts_as_on_it(self):
+        # PCT_TOL = 1e-9 percentage points of float noise is allowed before "over".
+        near = self.bbb(10_000, cap=16.8 - 1e-12)
+        assert status_of(near, "position_cap") == "warn"
+        clear = self.bbb(10_000, cap=16.8 - 1e-6)
+        assert status_of(clear, "position_cap") == "over"
+
+    def test_a_drift_exactly_on_the_band_is_inside(self):
+        r = self.bbb(12_500)  # stock 812,500/1,250,000 = 65.0 against 60
+        assert_class(r, "stock", 64.0, 65.0, 60.0, 5.0, True)
+        assert status_of(r, "class_drift", "stock") == "ok"
+
+    def test_a_buy_that_moves_a_class_away_from_its_target_is_over(self):
+        r = pretrade(book(), 250_000, "AAA", 100_000)
+        # stock 800,000 → 900,000 of 1,250,000: +4 (inside) → +12; cash 150,000 = 12%: +2
+        assert_class(r, "stock", 64.0, 72.0, 60.0, 12.0, False)
+        assert_class(r, "cash", 20.0, 12.0, 10.0, 2.0, True)
+        assert status_of(r, "class_drift", "stock") == "over"
+        assert status_of(r, "class_drift", "cash") == "ok"
+
+    def test_passing_through_the_target_to_the_far_side_is_warn_while_nearer(self):
+        # cash 250,000 (20%, +10) → 25,000 (2%, −8): outside the band on the other side, but
+        # 8 away instead of 10. Spending all of it (0%, −10) is no nearer: over.
+        through = self.bbb(225_000)
+        assert_class(through, "cash", 20.0, 2.0, 10.0, -8.0, False)
+        assert status_of(through, "class_drift", "cash") == "warn"
+        emptied = self.bbb(250_000)
+        assert_class(emptied, "cash", 20.0, 0.0, 10.0, -10.0, False)
+        assert status_of(emptied, "class_drift", "cash") == "over"
+
+    def test_a_holding_worth_nothing_is_held_not_new(self):
+        r = pretrade(book(800_000, 0.0, 200_000), None, "BBB", 100_000)
+        assert not r.is_new_symbol and r.holdings_after == 3
+        assert r.weight_before_pct == 0.0
+        assert r.weight_after_pct == pytest.approx(100 / 11)  # 100,000/1,100,000
+        assert r.room_krw == pytest.approx(250_000)
+
+    def test_a_cap_of_zero_is_over_for_any_buy(self):
+        held = self.bbb(1.0, cap=0.0)
+        assert status_of(held, "position_cap") == "over"
+        assert held.room_krw == pytest.approx(-200_000)  # all of BBB is above a 0% cap
+        new = pretrade(book(600_000, 400_000, None), 250_000, "CCC", 1.0, cap=0.0)
+        assert status_of(new, "position_cap") == "over" and new.room_krw == pytest.approx(0.0)
+
+    def test_a_cap_of_100_still_warns_in_its_last_tenth(self):
+        r = pretrade(book(950_000, 50_000, None), None, "AAA", 1.0, cap=100.0)
+        assert r.weight_after_pct == pytest.approx(95.0, abs=1e-3)  # 950,001/1,000,001
+        assert status_of(r, "position_cap") == "warn"
+        assert r.room_krw is None
+
+    @pytest.mark.parametrize("buy", [1.0, 1e13])
+    def test_one_won_and_ten_trillion_won(self, buy):
+        r = pretrade(book(), None, "BBB", buy, cut=10, risk=5)
+        assert r.equity_after_krw == 1_000_000 + buy
+        assert r.weight_after_pct == pytest.approx((200_000 + buy) / (1_000_000 + buy) * 100)
+        assert r.total_risk_after_pct == pytest.approx(
+            (50_000 + buy * 0.10) / (1_000_000 + buy) * 100
+        )
+        assert 20.0 < r.weight_after_pct < 100.0
+        assert sum(c.after_pct for c in r.classes if c.after_pct is not None) == pytest.approx(
+            100.0, abs=1e-9
+        )
+        assert status_of(r, "position_cap") == "over"
+
+
+def trio(result, code: str, subject: str | None = None) -> tuple[str, str, str]:
+    """(status after the buy, status before it, what the buy did) of one check."""
+    c = line(result, code, subject)
+    return (c.status, c.status_before, c.effect)
+
+
+ORIGIN_TAILS = (
+    coach.PRETRADE_ALREADY_OUT_KO,
+    coach.PRETRADE_ALREADY_OUT_BETTER_KO,
+    coach.PRETRADE_ALREADY_OUT_WORSE_KO,
+    coach.PRETRADE_PUSHED_OVER_KO,
+    coach.PRETRADE_PUSHED_OUT_KO,
+)
+
+
+class TestPretradeWhatTheBuyDid:
+    """`status` is the state after the buy; `status_before` the same check on today's book;
+    `effect` whether the buy moved its figure away from the limit or target ("worse"), toward
+    it ("better") or not at all ("same"). `status_from_buy` is the worst status among the
+    checks the buy made worse (unknown ones left out, "ok" when there is none) and
+    `already_outside` counts the checks outside the policy before and after that the buy did
+    not make worse. Every triple below is worked out from the before/after figures."""
+
+    def test_one_won_into_a_stock_only_book_is_over_but_not_because_of_the_buy(self):
+        # AAA 900,000 + BBB 100,000, no coin, no cash record. Targets 60/30 renormalised to
+        # 66.67/33.33: stock sits at 100% and crypto at 0% whatever is bought.
+        r = pretrade(book(900_000, 100_000, None), None, "BBB", 1.0, cut=10, risk=5)
+        # BBB 10% → 100,001/1,000,001 = 10.00009%: far under the 20% cap, a hair higher
+        assert trio(r, "position_cap") == ("ok", "ok", "worse")
+        assert trio(r, "crypto_cap") == ("ok", "ok", "same")  # 0% → 0%
+        assert trio(r, "class_drift", "stock") == ("over", "over", "same")  # 100 → 100
+        assert trio(r, "class_drift", "crypto") == ("over", "over", "same")  # 0 → 0
+        # stop lines 5% → (50,000 + 0.1)/1,000,001 = 5.000005%
+        assert trio(r, "total_risk") == ("ok", "ok", "worse")
+        assert trio(r, "cash") == ("unknown", "unknown", "unknown")
+        assert r.status == "over"  # the state after the buy
+        assert r.status_from_buy == "ok"  # the buy worsens nothing that ends warn or over
+        assert r.already_outside == 2  # the two class lines
+        for asset_class in ("stock", "crypto"):
+            detail = line(r, "class_drift", asset_class).detail_ko
+            assert detail.endswith(coach.PRETRADE_ALREADY_OUT_KO)
+
+    def test_the_base_buy_from_cash(self):
+        # Section "cash recorded and enough": BBB 16 → 16.8, coins 16 → 16, stock +4 → +4.8,
+        # crypto −14 → −14, cash +10 → +9.2, stop lines 5 → 5.05.
+        r = pretrade(book(), 250_000, "BBB", 10_000, cut=10, risk=5)
+        assert trio(r, "position_cap") == ("ok", "ok", "worse")
+        assert trio(r, "crypto_cap") == ("ok", "ok", "same")
+        assert trio(r, "class_drift", "stock") == ("ok", "ok", "worse")
+        assert trio(r, "class_drift", "crypto") == ("over", "over", "same")
+        assert trio(r, "class_drift", "cash") == ("warn", "over", "better")
+        assert trio(r, "total_risk") == ("ok", "ok", "worse")
+        assert trio(r, "cash") == ("ok", "ok", "same")
+        assert r.status == "over" and r.status_from_buy == "ok"
+        # crypto (untouched) and cash (nearer, so "warn", but still outside its band)
+        assert r.already_outside == 2
+        assert line(r, "class_drift", "crypto").detail_ko.endswith(coach.PRETRADE_ALREADY_OUT_KO)
+        assert line(r, "class_drift", "cash").detail_ko.endswith(
+            coach.PRETRADE_ALREADY_OUT_BETTER_KO
+        )
+        # a line that ends inside the policy has no such tail
+        for code, subject in (("position_cap", None), ("class_drift", "stock"), ("cash", None)):
+            assert not any(tail in line(r, code, subject).detail_ko for tail in ORIGIN_TAILS)
+
+    def test_a_buy_that_pushes_the_symbol_over_its_cap_is_over_from_the_buy(self):
+        # Targets the book meets (65/15/20), so only the cap line can end outside.
+        # BBB 16% → 250,001/1,250,000 = 20.00008%
+        r = pretrade(book(), 250_000, "BBB", 50_001, policy=CALM_POLICY)
+        assert trio(r, "position_cap") == ("over", "ok", "worse")
+        assert line(r, "position_cap").detail_ko.endswith(coach.PRETRADE_PUSHED_OVER_KO)
+        # stock 64 → 68.00008 against 65 and cash 20 → 15.99992 against 20: further, inside
+        assert trio(r, "class_drift", "stock") == ("ok", "ok", "worse")
+        assert trio(r, "class_drift", "cash") == ("ok", "ok", "worse")
+        assert [c.status for c in r.checks].count("over") == 1
+        assert r.status == "over" and r.status_from_buy == "over" and r.already_outside == 0
+
+    def test_a_buy_that_lands_exactly_on_the_cap_is_warn_from_the_buy(self):
+        r = pretrade(book(), 250_000, "BBB", 50_000, policy=CALM_POLICY)
+        assert trio(r, "position_cap") == ("warn", "ok", "worse")
+        assert r.status == "warn" and r.status_from_buy == "warn" and r.already_outside == 0
+
+    def test_moving_an_out_of_band_class_toward_its_target_is_better(self):
+        # A coin buy from cash: crypto −14 → −10 and cash +10 → +6, both still outside ±5.
+        r = pretrade(book(), 250_000, "CCC", 50_000)
+        assert trio(r, "class_drift", "crypto") == ("warn", "over", "better")
+        assert trio(r, "class_drift", "cash") == ("warn", "over", "better")
+        assert trio(r, "class_drift", "stock") == ("ok", "ok", "same")  # 64 → 64
+        assert trio(r, "position_cap") == ("warn", "ok", "worse")  # CCC 16 → 20, on the cap
+        assert trio(r, "crypto_cap") == ("ok", "ok", "worse")  # coins 16 → 20, under 27
+        assert r.already_outside == 2  # "warn" class lines count: they are still outside
+        assert r.status == "warn" and r.status_from_buy == "warn"  # from the cap line
+        # Under a cap that does not bind, nothing the buy worsens ends warn or over.
+        free = pretrade(book(), 250_000, "CCC", 50_000, cap=100.0)
+        assert trio(free, "position_cap") == ("ok", "ok", "worse")
+        assert free.status == "warn" and free.status_from_buy == "ok"
+        assert free.already_outside == 2
+
+    def test_moving_a_class_out_of_its_band_and_a_capped_symbol_further_up(self):
+        # AAA 100,000 from cash: AAA 48 → 56 against 20; stock +4 → +12; cash +10 → +2.
+        r = pretrade(book(), 250_000, "AAA", 100_000)
+        assert trio(r, "position_cap") == ("over", "over", "worse")
+        assert line(r, "position_cap").detail_ko.endswith(coach.PRETRADE_ALREADY_OUT_WORSE_KO)
+        assert trio(r, "class_drift", "stock") == ("over", "ok", "worse")
+        assert line(r, "class_drift", "stock").detail_ko.endswith(coach.PRETRADE_PUSHED_OUT_KO)
+        assert trio(r, "class_drift", "cash") == ("ok", "over", "better")  # back inside
+        assert trio(r, "class_drift", "crypto") == ("over", "over", "same")
+        # Only crypto: AAA was over but is made worse, cash ends inside.
+        assert r.already_outside == 1
+        assert r.status == "over" and r.status_from_buy == "over"
+
+    def test_new_money_into_a_stock_dilutes_the_coin_share(self):
+        # No cash record, BBB 250,000: equity 1,000,000 → 1,250,000.
+        r = pretrade(book(), None, "BBB", 250_000, cut=10, risk=5)
+        # BBB 20% (exactly on the cap: warn) → 450,000/1,250,000 = 36%
+        assert trio(r, "position_cap") == ("over", "warn", "worse")
+        assert line(r, "position_cap").detail_ko.endswith(coach.PRETRADE_PUSHED_OVER_KO)
+        assert trio(r, "crypto_cap") == ("ok", "ok", "better")  # coins 20% → 16%
+        # stock 80 → 84 against 66.67 and crypto 20 → 16 against 33.33: 13.33 → 17.33 away
+        assert trio(r, "class_drift", "stock") == ("over", "over", "worse")
+        assert trio(r, "class_drift", "crypto") == ("over", "over", "worse")
+        assert trio(r, "total_risk") == ("ok", "ok", "worse")  # 5 → 75,000/1,250,000 = 6
+        assert r.already_outside == 0  # both class lines were outside but are made worse
+        assert r.status_from_buy == "over"
+
+    def test_the_cash_line_is_worse_only_on_a_shortfall(self):
+        covered = pretrade(book(), 10_000, "BBB", 10_000)  # all of the cash, none missing
+        assert trio(covered, "cash") == ("ok", "ok", "same")
+        short = pretrade(book(), 10_000, "BBB", 10_001)
+        assert trio(short, "cash") == ("over", "ok", "worse")
+        assert short.status_from_buy == "over"
+        barely = pretrade(book(), 10_000, "BBB", 10_000.4)
+        assert trio(barely, "cash") == ("over", "ok", "worse")
+        assert coach.PRETRADE_SUB_WON_KO in line(barely, "cash").detail_ko
+        assert coach.PRETRADE_CASH_SHORT_SUB_WON_KO in barely.caveats
+
+    def test_unknown_checks_are_left_out_of_status_from_buy(self):
+        # The precedence book (650/150/200, targets 70/20/10, no cash record), BBB 10,000:
+        # everything that can be compared ends ok, the cash line is unknown.
+        holdings = book(650_000, 150_000, 200_000)
+        r = pretrade(holdings, None, "BBB", 10_000, policy=TestPretradeStatusPrecedence.POLICY)
+        assert trio(r, "cash") == ("unknown", "unknown", "unknown")
+        assert trio(r, "crypto_cap") == ("ok", "ok", "better")  # 20% → 200,000/1,010,000
+        assert r.status == "unknown" and r.status_from_buy == "ok" and r.already_outside == 0
+        # and the stop-line total when it is not known
+        blind = pretrade(book(), 250_000, "BBB", 10_000, risk=None, policy=CALM_POLICY)
+        assert trio(blind, "total_risk") == ("unknown", "unknown", "unknown")
+        assert blind.status == "unknown" and blind.status_from_buy == "ok"
+
+    def test_an_empty_book_reads_as_outside_its_class_targets_before_the_buy(self):
+        r = pretrade([], None, "AAA", 100_000, cut=10, risk=None)
+        # stock 0% → 100% against 66.67: 66.67 away → 33.33 away, still outside
+        assert trio(r, "class_drift", "stock") == ("warn", "over", "better")
+        assert trio(r, "class_drift", "crypto") == ("over", "over", "same")  # 0 against 33.33
+        assert trio(r, "position_cap") == ("over", "ok", "worse")  # 0% → 100%
+        assert trio(r, "total_risk") == ("over", "ok", "worse")  # 0% → 10%
+        assert r.already_outside == 2
+        assert r.status == "over" and r.status_from_buy == "over"
+
+    def test_an_excess_under_one_won_never_reads_as_zero_won(self):
+        # 250,000.4/1,250,000 = 20.000032%: over, by 0.4 won more than fits.
+        r = pretrade(book(), 250_000, "BBB", 50_000.4, policy=CALM_POLICY)
+        detail = line(r, "position_cap").detail_ko
+        assert trio(r, "position_cap") == ("over", "ok", "worse")
+        assert coach.PRETRADE_SUB_WON_KO in detail and "50,000원" in detail
+        assert detail.endswith(coach.PRETRADE_PUSHED_OVER_KO)
+
+
+PROPERTY_BOOKS = {
+    "three": book(),
+    "stocks_only": book(ccc=None),
+    "coin_only": book(aaa=None, bbb=None),
+    "one_worth_nothing": book(aaa=0.0),
+    "empty": [],
+    "ten_trillion": book(1e13, 2e12, 3e12),
+    "one_won_each": book(1.0, 1.0, 1.0),
+}
+PROPERTY_BUYS = (1.0, 1_000.0, 50_000.0, 300_000.0, 2_000_000.0, 1e13)
+
+
+class TestPretradeProperties:
+    """Things that must hold for any input; every expectation is recomputed here from the
+    result's own before/after figures, not taken from its statuses."""
+
+    @pytest.mark.parametrize("name", list(PROPERTY_BOOKS))
+    @pytest.mark.parametrize("cash", [None, 0.0, 50_000.0, 1_000_000.0, 1e13])
+    def test_over_a_grid(self, name, cash):
+        holdings = PROPERTY_BOOKS[name]
+        for symbol in KIND:
+            for cap in (0.0, 20.0, 80.0, 100.0):
+                previous = -1.0
+                for buy in PROPERTY_BUYS:
+                    r = pretrade(holdings, cash, symbol, buy, cap=cap, cut=15, risk=5)
+                    where = (name, cash, symbol, cap, buy)
+                    self.numbers_are_sane(r, where)
+                    self.status_is_the_worst_check(r, where)
+                    self.statuses_are_not_lenient(r, cap, where)
+                    self.room_is_the_largest_buy_under_the_cap(r, cap, buy, where)
+                    if cash is None:
+                        assert status_of(r, "cash") == "unknown" and r.status != "ok", where
+                    assert r.weight_after_pct >= previous - 1e-12, where  # monotone in the buy
+                    previous = r.weight_after_pct
+                room = pretrade(holdings, cash, symbol, 1.0, cap=cap).room_krw
+                if room is not None and room > 0:
+                    on_cap = pretrade(holdings, cash, symbol, room, cap=cap)
+                    where = (name, cash, symbol, cap, "room", room)
+                    assert on_cap.weight_after_pct == pytest.approx(cap, abs=1e-6), where
+                    assert on_cap.room_after_krw == pytest.approx(0.0, abs=1e-6), where
+                    assert status_of(on_cap, "position_cap") != "over", where
+
+    @staticmethod
+    def numbers_are_sane(r, where) -> None:
+        for f in dataclasses.fields(r):
+            value = getattr(r, f.name)
+            if isinstance(value, float):
+                assert math.isfinite(value), (f.name, value, where)
+        for name in (
+            "weight_before_pct",
+            "weight_after_pct",
+            "crypto_before_pct",
+            "crypto_after_pct",
+            "usd_before_pct",
+            "usd_after_pct",
+            "buy_pct_equity",
+        ):
+            assert -1e-9 <= getattr(r, name) <= 100 + 1e-9, (name, getattr(r, name), where)
+        after = [c.after_pct for c in r.classes if c.after_pct is not None]
+        assert all(-1e-9 <= x <= 100 + 1e-9 for x in after), where
+        assert sum(after) == pytest.approx(100.0, abs=1e-9), where
+        assert r.equity_after_krw == pytest.approx(r.equity_before_krw + r.new_money_krw), where
+        assert r.invested_after_krw == pytest.approx(r.invested_before_krw + r.buy_krw), where
+
+    @staticmethod
+    def status_is_the_worst_check(r, where) -> None:
+        worst = max((c.status for c in r.checks), key=STATUS_RANK.__getitem__)
+        assert r.status == worst, where
+        # What the buy did can never read worse than the state it leaves behind.
+        assert r.status_from_buy in ("ok", "warn", "over"), where
+        assert STATUS_RANK[r.status_from_buy] <= STATUS_RANK[r.status], where
+        assert 0 <= r.already_outside <= len(r.checks), where
+        for c in r.checks:
+            assert c.status_before in STATUS_RANK, (c, where)
+            assert c.effect in ("worse", "same", "better", "unknown"), (c, where)
+            if c.status == "unknown":
+                assert (c.status_before, c.effect) == ("unknown", "unknown"), (c, where)
+                continue
+            assert "unknown" not in (c.status_before, c.effect), (c, where)
+            if c.effect == "worse" or STATUS_RANK[c.status] > STATUS_RANK[c.status_before]:
+                assert STATUS_RANK[r.status_from_buy] >= STATUS_RANK[c.status], (c, where)
+
+    @staticmethod
+    def statuses_are_not_lenient(r, cap, where) -> None:
+        margin = 1e-6
+        if r.weight_after_pct > cap + margin:
+            assert status_of(r, "position_cap") == "over", where
+        if r.crypto_after_pct > r.crypto_cap_pct + margin:
+            assert status_of(r, "crypto_cap") == "over", where
+        risk_after = r.total_risk_after_pct
+        if risk_after is not None and risk_after > r.total_risk_cap_pct + margin:
+            assert status_of(r, "total_risk") == "over", where
+        if r.cash_before_krw is not None and r.buy_krw > r.cash_before_krw + margin:
+            assert status_of(r, "cash") == "over", where
+        for row in r.classes:
+            if row.drift_pt is None:
+                continue
+            status = status_of(r, "class_drift", row.asset_class)
+            away = abs(row.after_pct - row.target_pct)
+            was = abs(row.before_pct - row.target_pct)
+            if away > r.band_pt + margin:
+                assert status in ("warn", "over"), (row, where)
+                if status == "warn":
+                    assert away < was, (row, where)
+            elif away < r.band_pt - margin:
+                assert status == "ok", (row, where)
+
+    @staticmethod
+    def room_is_the_largest_buy_under_the_cap(r, cap, buy, where) -> None:
+        if r.room_krw is None:
+            assert cap == 100.0, where
+            return
+        assert r.room_after_krw == pytest.approx(r.room_krw - buy), where
+        if buy < r.room_krw * (1 - 1e-9):
+            assert r.weight_after_pct <= cap + 1e-9, where
+        if buy > r.room_krw * (1 + 1e-9):
+            assert r.weight_after_pct >= cap - 1e-9, where
+
+    @pytest.mark.parametrize("cash", [None, 0.0, 50_000.0, 1_000_000.0])
+    def test_buying_exactly_the_coin_room_lands_on_the_coin_cap(self, cash):
+        for name in ("three", "stocks_only", "coin_only", "ten_trillion"):
+            holdings = PROPERTY_BOOKS[name]
+            room = pretrade(holdings, cash, "CCC", 1.0).crypto_room_krw
+            if room is None or room <= 0:
+                continue
+            r = pretrade(holdings, cash, "CCC", room, cap=100.0)
+            assert r.crypto_after_pct == pytest.approx(30.0, abs=1e-6), (name, cash, room)
+            assert r.crypto_room_after_krw == pytest.approx(0.0, abs=1e-6), (name, cash)
+            assert status_of(r, "crypto_cap") == "warn", (name, cash)
+
+
+def recomputed(values: dict[str, float], cash, symbol, buy, cap, cut, risk, policy) -> dict:
+    """The before-buy figures written again from the docstring of `pretrade_check`, with no
+    tolerance: the random inputs below never sit exactly on a limit. CCC is the only coin."""
+    held, coins = sum(values.values()), values.get("CCC", 0.0)
+    recorded = cash or 0.0
+    equity = held + recorded
+    equity_after = max(equity, held + buy)  # cash first; what is missing is new money
+    is_coin = symbol == "CCC"
+    coins_after = coins + (buy if is_coin else 0.0)
+    stock_after = held - coins + (0.0 if is_coin else buy)
+    position = values.get(symbol, 0.0)
+
+    def pct(amount: float, base: float) -> float:
+        return amount / base * 100 if base > 0 else 0.0
+
+    def room(bucket: float, limit_pct: float) -> float | None:
+        if limit_pct >= 100:
+            return None
+        c = limit_pct / 100
+        from_cash = c * equity - bucket
+        return from_cash if from_cash <= recorded else (c * held - bucket) / (1 - c)
+
+    def against(value: float, limit: float) -> str:
+        return "over" if value > limit else "warn" if value > 0.9 * limit else "ok"
+
+    def moved(was: float, now: float) -> str:
+        # "same" within 1e-9 percentage points, as the docstring of PretradeItem says
+        return "worse" if now > was + 1e-9 else "better" if now < was - 1e-9 else "same"
+
+    weight_before, weight_after = pct(position, equity), pct(position + buy, equity_after)
+    coins_before_pct, coins_after_pct = pct(coins, equity), pct(coins_after, equity_after)
+    coin_cap = policy.max_crypto_weight_pct
+    statuses = [against(weight_after, cap), against(coins_after_pct, coin_cap)]
+    befores = [against(weight_before, cap), against(coins_before_pct, coin_cap)]
+    effects = [moved(weight_before, weight_after), moved(coins_before_pct, coins_after_pct)]
+    outside = [(b == "over", s == "over") for b, s in zip(befores, statuses, strict=True)]
+    if cash is None:
+        invested_target = policy.target_stock_pct + policy.target_crypto_pct
+        targets = {
+            "stock": policy.target_stock_pct / invested_target * 100,
+            "crypto": policy.target_crypto_pct / invested_target * 100,
+        }
+    else:
+        targets = {
+            "stock": policy.target_stock_pct,
+            "crypto": policy.target_crypto_pct,
+            "cash": policy.target_cash_pct,
+        }
+    before = {
+        "stock": pct(held - coins, equity),
+        "crypto": pct(coins, equity),
+        "cash": pct(recorded, equity),
+    }
+    after = {
+        "stock": pct(stock_after, equity_after),
+        "crypto": coins_after_pct,
+        "cash": pct(max(recorded - buy, 0.0), equity_after),
+    }
+    for asset_class, target in targets.items():
+        away, was = abs(after[asset_class] - target), abs(before[asset_class] - target)
+        inside, inside_before = away <= policy.rebalance_band_pt, was <= policy.rebalance_band_pt
+        statuses.append("ok" if inside else "warn" if away < was else "over")
+        befores.append("ok" if inside_before else "over")
+        effects.append(moved(was, away))
+        outside.append((not inside_before, not inside))
+    risk_after = None
+    if risk is None and held > 0:
+        statuses.append("unknown")
+        befores.append("unknown")
+        effects.append("unknown")
+        outside.append((False, False))
+    else:
+        risk_before = risk or 0.0
+        risk_after = (risk_before / 100 * held + buy * cut / 100) / (held + buy) * 100
+        statuses.append(against(risk_after, policy.max_total_risk_pct))
+        befores.append(against(risk_before, policy.max_total_risk_pct))
+        effects.append(moved(risk_before, risk_after))
+        outside.append((befores[-1] == "over", statuses[-1] == "over"))
+    statuses.append("unknown" if cash is None else "over" if buy > recorded else "ok")
+    befores.append("unknown" if cash is None else "ok")
+    effects.append("unknown" if cash is None else "worse" if buy > recorded else "same")
+    outside.append((False, False))
+    from_buy = [
+        s
+        for s, b, e in zip(statuses, befores, effects, strict=True)
+        if s != "unknown" and (e == "worse" or STATUS_RANK[s] > STATUS_RANK[b])
+    ]
+    already = sum(
+        1
+        for (was_out, is_out), e in zip(outside, effects, strict=True)
+        if was_out and is_out and e != "worse"
+    )
+    position_room, coin_room = room(position, cap), room(coins, policy.max_crypto_weight_pct)
+    return {
+        "equity_after_krw": equity_after,
+        "weight_before_pct": weight_before,
+        "weight_after_pct": weight_after,
+        "crypto_before_pct": coins_before_pct,
+        "crypto_after_pct": coins_after_pct,
+        "usd_after_pct": pct(held - coins + (0.0 if is_coin else buy), equity_after),
+        "room_krw": position_room,
+        "room_after_krw": None if position_room is None else position_room - buy,
+        "crypto_room_krw": coin_room,
+        "crypto_room_after_krw": coin_room - buy if is_coin and coin_room is not None else None,
+        "total_risk_after_pct": risk_after,
+        "cash_after_krw": None if cash is None else max(recorded - buy, 0.0),
+        "cash_shortfall_krw": None if cash is None else max(buy - recorded, 0.0),
+        "classes": [x for c in targets for x in (after[c], targets[c])],
+        "statuses": statuses,
+        "status": max(statuses, key=STATUS_RANK.__getitem__),
+        "statuses_before": befores,
+        "effects": effects,
+        "status_from_buy": max(from_buy, key=STATUS_RANK.__getitem__, default="ok"),
+        "already_outside": already,
+    }
+
+
+class TestPretradeAgainstARecomputation:
+    def test_400_seeded_random_books_and_buys(self):
+        rng = np.random.default_rng(39)
+        policies = [PRE_POLICY, CALM_POLICY, Policy()]  # the last one: 80/20/0, defaults
+
+        def amount(lo: float, hi: float) -> float:
+            return float(10 ** rng.uniform(lo, hi))
+
+        for case in range(400):
+            values = {s: amount(3, 8) for s in KIND if rng.random() < 0.8}
+            cash = None if rng.random() < 0.4 else amount(3, 8)
+            symbol = str(rng.choice(list(KIND)))
+            buy = amount(2, 8)
+            cap = 100.0 if rng.random() < 0.1 else float(rng.uniform(1, 99))
+            cut = float(rng.uniform(1, 50))
+            risk = None if rng.random() < 0.2 else float(rng.uniform(0, 12))
+            policy = policies[case % 3]
+            holdings = book(values.get("AAA"), values.get("BBB"), values.get("CCC"))
+            r = pretrade(holdings, cash, symbol, buy, cap=cap, cut=cut, risk=risk, policy=policy)
+            want = recomputed(values, cash, symbol, buy, cap, cut, risk, policy)
+            where = (case, values, cash, symbol, buy, cap, cut, risk)
+            judged = (
+                "classes",
+                "statuses",
+                "status",
+                "statuses_before",
+                "effects",
+                "status_from_buy",
+                "already_outside",
+            )
+            for name, expected in want.items():
+                if name in judged:
+                    continue
+                got = getattr(r, name)
+                if expected is None:
+                    assert got is None, (name, got, where)
+                else:
+                    assert got == pytest.approx(expected, rel=1e-9, abs=1e-6), (name, where)
+            compared = [c for c in r.classes if c.target_pct is not None]
+            rows = [x for c in compared for x in (c.after_pct, c.target_pct)]
+            assert rows == pytest.approx(want["classes"], rel=1e-9, abs=1e-9), where
+            assert [c.status for c in r.checks] == want["statuses"], where
+            assert r.status == want["status"], where
+            assert [c.status_before for c in r.checks] == want["statuses_before"], where
+            assert [c.effect for c in r.checks] == want["effects"], where
+            assert r.status_from_buy == want["status_from_buy"], where
+            assert r.already_outside == want["already_outside"], where
+
+
+class TestPretradeFailsClosed:
+    @pytest.mark.parametrize(
+        "change,match",
+        [
+            ({"buy": 0}, "buy_krw"),
+            ({"buy": -1}, "buy_krw"),
+            ({"buy": float("nan")}, "buy_krw"),
+            ({"buy": float("inf")}, "buy_krw"),
+            ({"cash": -1.0}, "cash_krw"),
+            ({"cash": float("nan")}, "cash_krw"),
+            ({"cash": float("inf")}, "cash_krw"),
+            ({"cap": -0.1}, "cap_pct_of"),
+            ({"cap": 100.1}, "cap_pct_of"),
+            ({"cap": float("nan")}, "cap_pct_of"),
+            ({"cut": -1}, "cut_loss_pct"),
+            ({"cut": float("nan")}, "cut_loss_pct"),
+            ({"cut": float("inf")}, "cut_loss_pct"),
+            ({"risk": -0.1}, "total_risk_pct_equity"),
+            ({"risk": float("nan")}, "total_risk_pct_equity"),
+            ({"risk": float("inf")}, "total_risk_pct_equity"),
+            ({"asset_class": "cash"}, "asset_class"),
+            ({"currency": "EUR"}, "currency"),
+            ({"currency": "KRW"}, "USD only"),  # BBB is a stock
+            ({"symbol": "AAA", "asset_class": "crypto"}, "held as stock"),
+            ({"symbol": "CCC", "currency": "USD"}, "held in KRW"),
+            ({"symbol": ""}, "symbol"),
+            ({"symbol": "   "}, "symbol"),
+            ({"near": 0.0}, "near"),
+            ({"near": 1.5}, "near"),
+            ({"near": float("nan")}, "near"),
+        ],
+    )
+    def test_each_documented_refusal(self, change, match):
+        # A valid call (BBB, 10,000 from 250,000 of cash) with one thing changed.
+        symbol = change.get("symbol", "BBB")
+        asset_class, currency = KIND.get(symbol, KIND["BBB"])
+        args = {
+            "cash": 250_000.0,
+            "cap": 20.0,
+            "symbol": symbol,
+            "asset_class": asset_class,
+            "currency": currency,
+            "buy_krw": change.get("buy", 10_000.0),
+            "cut_loss_pct": change.get("cut", 10.0),
+            "total_risk_pct_equity": change.get("risk", 5.0),
+        }
+        args.update({k: v for k, v in change.items() if k not in ("buy", "cut", "risk")})
+        cash, cap = args.pop("cash"), args.pop("cap")
+        with pytest.raises(ValueError, match=match):
+            pretrade_check(book(), cash, PRE_POLICY, lambda s: cap, **args)
+
+    @pytest.mark.parametrize("symbol", [" AAA", "AAA ", "\tAAA", "aaa", "Aaa", "bbb", "ccc"])
+    def test_a_symbol_that_is_not_in_its_resolved_form_is_refused(self, symbol):
+        # "aaa" against a held AAA (48% of equity, cap 20) used to pass as a new symbol with
+        # a weight of 0 and an "ok" cap line: reported, now refused.
+        asset_class, currency = KIND[symbol.strip().upper()]
+        with pytest.raises(ValueError, match="symbol"):
+            pretrade_check(
+                book(),
+                250_000,
+                PRE_POLICY,
+                lambda s: 20.0,
+                symbol=symbol,
+                asset_class=asset_class,
+                currency=currency,
+                buy_krw=10_000,
+                cut_loss_pct=10,
+                total_risk_pct_equity=5,
+            )
+
+    def test_a_lower_case_symbol_that_matches_no_holding_is_a_new_symbol(self):
+        # Only whitespace and case-only matches of a held symbol are refused: with CCC not
+        # held, "ccc" is simply a symbol the book does not have.
+        r = pretrade_check(
+            book(600_000, 400_000, None),
+            None,
+            PRE_POLICY,
+            lambda s: 20.0,
+            symbol="ccc",
+            asset_class="crypto",
+            currency="KRW",
+            buy_krw=100_000,
+            cut_loss_pct=20,
+            total_risk_pct_equity=5,
+        )
+        assert r.is_new_symbol and r.symbol == "ccc" and r.holdings_after == 3
+        assert r.weight_after_pct == pytest.approx(100 / 11)  # 100,000/1,100,000
+
+    def test_the_same_symbol_twice_in_the_holdings(self):
+        with pytest.raises(ValueError):
+            pretrade([*book(), holding("BBB", value=1.0)], None, "BBB", 10_000)
+
+    @pytest.mark.parametrize("cut", [0, 100, 150])
+    def test_a_stop_distance_of_0_or_100_is_refused_too(self, cut):
+        # The open interval (0, 100): 0 and 100 are refused too (the docstring now says so).
+        with pytest.raises(ValueError, match="cut_loss_pct"):
+            pretrade(book(), None, "BBB", 10_000, cut=cut)
+
+    def test_nothing_is_changed_in_the_holdings(self):
+        holdings = book()
+        before = [dataclasses.astuple(h) for h in holdings]
+        pretrade(holdings, 250_000, "BBB", 10_000)
+        assert [dataclasses.astuple(h) for h in holdings] == before
+
+
+class TestD039Wording:
+    """D-039 §5: the coach's banned words stay out and no ▲▼. The pattern is the one the
+    learn tests import (`app.learn.model.BANNED_PATTERN`); it starts with the coach's five
+    words (추천·사세요·파세요·오를·예상 수익) and adds the stronger ones."""
+
+    def texts(self) -> list[str]:
+        results = [
+            pretrade(book(), 250_000, "BBB", 10_000),  # cash ok, class over and warn
+            pretrade(book(), 250_000, "BBB", 10_000, policy=CALM_POLICY),  # all ok
+            pretrade(book(), None, "CCC", 250_000, cut=20, risk=6),  # cash unknown, over
+            pretrade(book(), 30_000, "BBB", 50_000),  # cash short
+            pretrade(book(), 250_000, "BBB", 10_000, risk=None),  # stop lines unknown
+            pretrade(book(600_000, 400_000, None), None, "CCC", 100_000),  # new symbol
+            pretrade(book(), 250_000, "AAA", 10_000),  # above the cap already
+            pretrade(book(), None, "AAA", 10_000, cap=100.0),  # no room line
+            pretrade([], None, "AAA", 100_000, risk=None),  # nothing held
+            pretrade(book(), 250_000, "AAA", 100_000),  # outside already and worse; pushed out
+            pretrade(book(), 250_000, "CCC", 50_000),  # outside already and nearer
+            pretrade(book(), 250_000, "BBB", 50_001, policy=CALM_POLICY),  # pushed over
+            pretrade(book(), 250_000, "BBB", 50_000.4, policy=CALM_POLICY),  # under one won
+            pretrade(book(), 10_000, "BBB", 10_000.4),  # short by under one won
+            pretrade(book(), None, "BBB", 10_000, risk=100.0),  # stop lines over, coming down
+            pretrade(book(), None, "BBB", 10_000, stop_basis=None),  # held, no stop basis
+            held_buy(  # held and already under its stop line (section 14)
+                (held("AAA", "stock", "USD", 10, 80.0, USD_KRW), holding("BBB", value=880_000)),
+                "AAA",
+                "stock",
+                "USD",
+                1_120_000,
+                15,
+                3.0,
+                stop_basis(10, 100.0, 80.0, 100.0, trail=20.0, fx=USD_KRW),
+            ),
+        ]
+        out = [s for r in results for s in pretrade_texts(r)]
+        out += coach.PRETRADE_LABELS_KO.values()
+        out += coach.PRETRADE_STATUS_LABELS_KO.values()
+        out += coach.PRETRADE_EFFECT_LABELS_KO.values()
+        out += ORIGIN_TAILS
+        out += [coach.PRETRADE_SUB_WON_KO, coach.PRETRADE_CASH_SHORT_SUB_WON_KO]
+        out += [coach.FLAT_WINDOW_KO, coach.WHAT_IF_CASH_NOTE_KO, coach.PRETRADE_HEADLINE_KO]
+        # reasons of the contribution windows: flat, short, low coverage, nothing held
+        frame = short_history_frame()
+        windows = [
+            contributions(pd.DataFrame({"AAA": zero_returns()}), {"AAA": 100}),
+            contributions(frame.iloc[:60], {"AAA": 50, "BBB": 50}),
+            contributions(frame[["AAA", "CCC"]], {"AAA": 40, "CCC": 60}),
+            contributions(frame, {"AAA": 0}),
+        ]
+        out += [w.reason for w in windows]
+        # the what-if refusals written in Korean
+        for weights_pct in ({"AAA": 50, "DDD": 10}, {"AAA": 60, "BBB": 41}, {"AAA": 0}):
+            with pytest.raises(ValueError) as caught:
+                what_if_weights(weights_pct, ["AAA", "BBB"])
+            out.append(str(caught.value))
+        return out
+
+    def test_no_banned_word_and_no_arrows(self):
+        texts = self.texts()
+        assert len(texts) > 100 and all(isinstance(s, str) and s for s in texts)
+        for s in texts:
+            assert not BANNED_PATTERN.search(s), s
+            assert "▲" not in s and "▼" not in s, s
+
+    def test_the_headline_says_what_it_is_not(self):
+        r = pretrade(book(), 250_000, "BBB", 10_000)
+        assert r.headline_ko == coach.PRETRADE_HEADLINE_KO
+        assert "예측이 아니고" in r.headline_ko and "주문은 내지 않습니다" in r.headline_ko
+        assert r.caveats[-1] == coach.DISCLAIMER_KO
+        assert set(coach.PRETRADE_STATUS_LABELS_KO) == set(STATUS_RANK)
+        assert set(coach.PRETRADE_EFFECT_LABELS_KO) == {"worse", "same", "better", "unknown"}
+
+    def test_every_origin_tail_is_reached_by_the_cases_above(self):
+        # so the banned-word check really reads each of the new sentences in a full line
+        details = [s for s in self.texts() if " · " in s]
+        for tail in ORIGIN_TAILS:
+            assert any(s.endswith(tail) for s in details), tail
+        assert any(coach.PRETRADE_SUB_WON_KO in s for s in details)
+
+
+# --- 14. the stop-line loss a buy adds to a held position (V-1) ----------------------------------
+#
+# The rule check's stop for a position is s = max(a(1 − c), H(1 − t)) with a the average cost,
+# H the trailing high (never below the price p), c the stop-loss distance and t the trailing
+# drop; the position's loss at the stop line is max(p − s, 0)·q. Buying Δq = buy / (p·fx) more
+# units at p moves the average to a′ = (a·q + p·Δq) / (q + Δq); H does not move. The added
+# loss is [max(p − s′, 0)·(q + Δq) − max(p − s, 0)·q]·fx. Every figure below is worked out
+# from those lines by hand; `rules.evaluate` is called only as a second, separate witness.
+
+USD_KRW = 1_400.0
+WIDE_RISK = Policy(max_total_risk_pct=60)  # 80/20/0, caps 20/30: only the risk figure matters
+
+
+def held(symbol: str, asset_class: str, currency: str, q: float, p: float, fx: float):
+    """A position of q units at price p (trade currency), worth q·p·fx won."""
+    return HoldingView(symbol, asset_class, currency, q, p, p * fx, q * p * fx, q * p * fx)
+
+
+def stop_basis(q: float, a: float, p: float, high: float, trail: float, fx: float):
+    return coach.StopBasis(
+        quantity=q, avg_cost=a, price=p, trailing_high=high, trailing_drop_pct=trail, fx_krw=fx
+    )
+
+
+def held_buy(holdings, symbol, asset_class, currency, buy, cut, risk, basis=None):
+    return pretrade_check(
+        holdings,
+        None,
+        WIDE_RISK,
+        lambda s: 100.0,
+        symbol=symbol,
+        asset_class=asset_class,
+        currency=currency,
+        buy_krw=buy,
+        cut_loss_pct=cut,
+        total_risk_pct_equity=risk,
+        stop_basis=basis,
+    )
+
+
+def rule_check_risk(symbol, asset_class, q, a, p, high, cut, trail) -> float:
+    """`levels.risk_amount` (trade currency) of the rule check for q units at average a, with
+    one past close at `high` and today's close at p, so its trailing high is max(high, p)."""
+    bars = pd.DataFrame({"date": [date(2026, 3, 2), date(2026, 3, 3)], "close": [high, p]})
+    rules = RuleSettings(cut_loss_pct=cut, trailing_drop_pct=trail)
+    if asset_class == "crypto":  # the coin layer must not override the distances under test
+        rules = dataclasses.replace(rules, crypto=AssetClassRule())
+    position = PositionView(symbol, asset_class, q, a, p, 10.0)
+    return evaluate(position, bars, rules, LimitState()).levels.risk_amount
+
+
+class TestHeldBuyTrailingStopInProfit:
+    """(a) AAA, a USD stock at 1,400 won: 20 units at an average of 50, price 80 = the high.
+    c = 10, t = 25 → stops 50·0.9 = 45 and 80·0.75 = 60: the trailing stop binds.
+    Before: (80 − 60)·20 = 400 USD = 560,000 won. BBB 760,000 won carries no stop risk, so the
+    holdings are 2,240,000 + 760,000 = 3,000,000 and the rule check's total is 56/3 %.
+
+    Buy 1,120,000 won = 10 units (1,120,000 / (80 × 1,400)). a′ = (50·20 + 80·10)/30 = 60,
+    a′·0.9 = 54 < 60: the trailing stop still binds. After: 20·30 = 600 USD. Added: 200 USD =
+    280,000 won. The old buy × cut was 1,120,000 × 10% = 112,000 won: 2.5 times too low."""
+
+    HOLDINGS = (held("AAA", "stock", "USD", 20, 80.0, USD_KRW), holding("BBB", value=760_000))
+    BASIS = stop_basis(20, 50.0, 80.0, 80.0, trail=25.0, fx=USD_KRW)
+    RISK = 560_000 / 3_000_000 * 100
+
+    def check(self, basis=BASIS):
+        return held_buy(self.HOLDINGS, "AAA", "stock", "USD", 1_120_000, 10, self.RISK, basis)
+
+    def test_the_added_loss_is_280000_not_the_old_112000(self):
+        r = self.check()
+        assert r.buy_risk_basis == "rule_check" and r.below_stop_before is False
+        assert r.buy_risk_krw == pytest.approx(280_000.0, abs=1e-6)
+        old = 1_120_000 * 10 / 100
+        assert old == pytest.approx(112_000.0) and old < r.buy_risk_krw
+        assert (r.stop_price_before, r.stop_price_after) == pytest.approx((60.0, 60.0))
+        # (560,000 + 280,000) / (3,000,000 + 1,120,000) = 840,000 / 4,120,000 = 20.388%
+        assert r.total_risk_after_pct == pytest.approx(84_000 / 4_120, abs=1e-9)
+        assert r.total_risk_after_pct == pytest.approx(20.3883, abs=1e-4)
+        total = line(r, "total_risk")
+        assert "280,000원" in total.detail_ko and "약" not in total.detail_ko
+
+    def test_the_rule_check_itself_says_400_then_600_usd(self):
+        before = rule_check_risk("AAA", "stock", 20, 50.0, 80.0, 80.0, 10, 25)
+        after = rule_check_risk("AAA", "stock", 30, 60.0, 80.0, 80.0, 10, 25)
+        assert (before, after) == pytest.approx((400.0, 600.0), abs=1e-9)
+        assert self.check().buy_risk_krw == pytest.approx((after - before) * USD_KRW, abs=1e-6)
+
+    def test_without_the_basis_no_figure_is_given(self):
+        # (f) held without a basis. buy × cut would say 112,000 won and a total of
+        # (560,000 + 112,000) / 4,120,000 = 16.31%, against the 20.39% the rule check will
+        # show: buy × cut is no bound for a held symbol, so nothing is shown at all.
+        r = self.check(basis=None)
+        assert r.buy_risk_basis == "no_stop_basis" and r.below_stop_before is False
+        assert r.buy_risk_krw is None and r.total_risk_after_pct is None
+        assert r.stop_price_before is None and r.stop_price_after is None
+        assert r.total_risk_before_pct == pytest.approx(56 / 3)
+        assert trio(r, "total_risk") == ("unknown", "unknown", "unknown")
+        total = line(r, "total_risk")
+        assert total.value is None and total.limit == 60.0
+        # the current total (56/3 = 18.7%) and the cap are still told
+        assert total.detail_ko == coach.PRETRADE_RISK_NO_BASIS_KO + " (지금 18.7% · 한도 60%)"
+        # an unknown line does not make the buy look bad, but it does keep `status` off "ok"
+        assert r.status != "ok"
+
+    def test_without_the_basis_and_without_a_current_total(self):
+        r = held_buy(self.HOLDINGS, "AAA", "stock", "USD", 1_120_000, 10, None, None)
+        assert r.buy_risk_krw is None and r.total_risk_after_pct is None
+        assert line(r, "total_risk").detail_ko == coach.PRETRADE_RISK_NO_BASIS_KO
+
+
+class TestHeldBuyAverageCostStop:
+    """(b) XXX, a won coin (fx 1): 4 units at an average of 1,000,000, price 1,050,000 = the
+    high, c = 25, t = 30 → stops 750,000 and 735,000: the average-cost stop binds.
+    Before: (1,050,000 − 750,000)·4 = 1,200,000 won. With BBB 800,000 the holdings are
+    5,000,000 and the total is 24%. On the average-cost stop before and after, the added loss
+    is (p − (1−c)a′)(q+Δq) − (p − (1−c)a)q = p·Δq − (1−c)·p·Δq = c·p·Δq = c × buy exactly."""
+
+    HOLDINGS = (held("XXX", "crypto", "KRW", 4, 1_050_000.0, 1.0), holding("BBB", value=800_000))
+    BASIS = stop_basis(4, 1_000_000.0, 1_050_000.0, 1_050_000.0, trail=30.0, fx=1.0)
+
+    @pytest.mark.parametrize(
+        "buy,units,stop_after,added",
+        [
+            # Δq = 2: a′ = (4,000,000 + 2,100,000)/6 = 1,016,666.67 → stop 762,500 (> 735,000)
+            # after (1,050,000 − 762,500)·6 = 1,725,000 → added 525,000 = 2,100,000 × 25%
+            (2_100_000.0, 2, 762_500.0, 525_000.0),
+            # Δq = 1: a′ = 5,050,000/5 = 1,010,000 → stop 757,500
+            # after 292,500·5 = 1,462,500 → added 262,500 = 1,050,000 × 25%
+            (1_050_000.0, 1, 757_500.0, 262_500.0),
+        ],
+    )
+    def test_exactly_buy_times_cut(self, buy, units, stop_after, added):
+        r = held_buy(self.HOLDINGS, "XXX", "crypto", "KRW", buy, 25, 24.0, self.BASIS)
+        assert buy / 1_050_000 == units
+        assert r.buy_risk_basis == "rule_check"
+        assert r.buy_risk_krw == pytest.approx(added, abs=1e-6)
+        assert r.buy_risk_krw == pytest.approx(buy * 0.25, abs=1e-6)
+        assert r.stop_price_before == pytest.approx(750_000.0)
+        assert r.stop_price_after == pytest.approx(stop_after)
+        assert r.total_risk_after_pct == pytest.approx(
+            (1_200_000 + added) / (5_000_000 + buy) * 100, abs=1e-9
+        )
+
+    def test_the_rule_check_agrees(self):
+        before = rule_check_risk("XXX", "crypto", 4, 1_000_000.0, 1_050_000.0, 1_050_000.0, 25, 30)
+        after = rule_check_risk("XXX", "crypto", 6, 6_100_000 / 6, 1_050_000.0, 1_050_000.0, 25, 30)
+        assert (before, after) == pytest.approx((1_200_000.0, 1_725_000.0), abs=1e-6)
+
+
+class TestHeldBuySwitchesToTheAverageCostStop:
+    """(c) AAA, a USD stock at 1,400 won: 10 units at an average of 40, price 100 = the high,
+    c = 20, t = 30 → stops 32 and 70: the trailing stop binds; before (100 − 70)·10 = 300 USD
+    = 420,000 won on holdings of 1,400,000 + 600,000 = 2,000,000 (21%).
+    The average-cost stop reaches 70 when a′ = 87.5: (400 + 100Δq)/(10 + Δq) = 87.5 →
+    12.5·Δq = 475 → Δq = 38. Below that the trailing stop binds, above it the buy lifts the
+    average-cost stop over it."""
+
+    HOLDINGS = (held("AAA", "stock", "USD", 10, 100.0, USD_KRW), holding("BBB", value=600_000))
+    BASIS = stop_basis(10, 40.0, 100.0, 100.0, trail=30.0, fx=USD_KRW)
+
+    @pytest.mark.parametrize(
+        "units,stop_after,added_usd",
+        [
+            # a′ = 4,000/46 = 86.957 → 69.565 < 70: trailing; 36 new units × 30 = 1,080 USD
+            (36, 70.0, 1_080.0),
+            # a′ = 4,200/48 = 87.5 → 70.0 = 70: the two stops meet; 38 × 30 = 1,140 USD
+            (38, 70.0, 1_140.0),
+            # a′ = 4,400/50 = 88 → 70.4 > 70: the average-cost stop binds now;
+            # after (100 − 70.4)·50 = 1,480 → added 1,180 USD (1,200 if it had stayed at 70)
+            (40, 70.4, 1_180.0),
+        ],
+    )
+    def test_the_added_loss_on_either_side_of_the_switch(self, units, stop_after, added_usd):
+        buy = units * 100 * USD_KRW
+        r = held_buy(self.HOLDINGS, "AAA", "stock", "USD", buy, 20, 21.0, self.BASIS)
+        assert r.stop_price_before == pytest.approx(70.0)
+        assert r.stop_price_after == pytest.approx(stop_after, abs=1e-9)
+        assert r.buy_risk_krw == pytest.approx(added_usd * USD_KRW, abs=1e-6)
+        # always above the old buy × 20% (each new unit risks 29.6 to 30 USD, not 20)
+        assert r.buy_risk_krw > buy * 0.20
+
+    def test_forty_units_against_the_rule_check(self):
+        before = rule_check_risk("AAA", "stock", 10, 40.0, 100.0, 100.0, 20, 30)
+        after = rule_check_risk("AAA", "stock", 50, 88.0, 100.0, 100.0, 20, 30)
+        assert (before, after) == pytest.approx((300.0, 1_480.0), abs=1e-9)
+        r = held_buy(self.HOLDINGS, "AAA", "stock", "USD", 5_600_000, 20, 21.0, self.BASIS)
+        assert r.buy_risk_krw == pytest.approx(1_652_000.0, abs=1e-6)  # 1,180 × 1,400
+        # (420,000 + 1,652,000) / (2,000,000 + 5,600,000) = 27.263%
+        assert r.total_risk_after_pct == pytest.approx(2_072_000 / 76_000, abs=1e-9)
+
+
+class TestHeldBuyAlreadyUnderItsStop:
+    """A held price at or under its stop: the rule check counts that position's loss as 0
+    (max(p − s, 0)). Two cases:
+    - The price stays at or under the stop after the buy: the added loss really is 0, and
+      "늘어나는 손실 0원" would read as "no risk", so no added figure is handed out
+      (`buy_risk_krw` None) and the `total_risk` line ends with `PRETRADE_RISK_NOT_COUNTED_KO`.
+    - The buy lowers the average cost and so the stop under the price: the rule check counts
+      the whole position again, all of it from this buy, so the amount is handed out and both
+      lines say the stop moved (`PRETRADE_RISK_STOP_MOVED_KO` / `_TAIL_KO`).
+    Either way the total after is the rule check's own after-figure, the `total_risk` line
+    keeps the status its own figures give, and being under the stop is its own line,
+    "below_stop" (warn / warn / worse, no value or limit, right after `total_risk` and before
+    `cash`), which makes `status_from_buy` at least "warn" and is never counted as outside
+    already. AAA is a USD stock at 1,400 won with BBB 880,000 / 824,000 won beside it so the
+    holdings are 2,000,000; the other holdings' loss at their stops is 3% of that."""
+
+    def check(self, aaa: HoldingView, bbb: float, basis, buy: float, cut: float, risk):
+        holdings = (aaa, holding("BBB", value=bbb))
+        return held_buy(holdings, "AAA", "stock", "USD", buy, cut, risk, basis)
+
+    @staticmethod
+    def assert_below_line(
+        r, price: str, stop: str, *, stop_after: str | None = None, added: str | None = None
+    ) -> None:
+        """`stop_after` and `added` (won texts) when the buy moves the stop under the price."""
+        codes = [c.code for c in r.checks]
+        i = codes.index("total_risk")
+        assert codes[i + 1 : i + 3] == ["below_stop", "cash"], codes
+        below = line(r, "below_stop")
+        assert (below.status, below.status_before, below.effect) == ("warn", "warn", "worse")
+        assert (below.value, below.limit, below.subject) == (None, None, "AAA")
+        assert below.label_ko == "이미 손절선 아래"
+        if added is None:
+            want = coach.PRETRADE_RISK_BELOW_STOP_KO.format(price=price, stop=stop)
+            note = coach.PRETRADE_RISK_NOT_COUNTED_KO
+        else:
+            want = coach.PRETRADE_RISK_STOP_MOVED_KO.format(
+                price=price, stop=stop, stop_after=stop_after, added=added
+            )
+            note = coach.PRETRADE_RISK_STOP_MOVED_TAIL_KO.format(added=added)
+        assert below.detail_ko == want
+        assert STATUS_RANK[r.status_from_buy] >= STATUS_RANK["warn"]
+        # The note closes the total line's own sentence; a line that ends outside the policy
+        # still gets the usual origin tail after it (see test_over_stays_over).
+        total = line(r, "total_risk")
+        if total.status == "over":
+            assert note in total.detail_ko
+        elif added is None:
+            assert total.detail_ko.endswith(note)
+        else:
+            assert total.detail_ko.endswith(f"{note})")
+        # `already_outside` from the other lines alone: over (class_drift: outside its band,
+        # so warn or over) before and after, and not made worse by the buy
+        others = [c for c in r.checks if c.code != "below_stop"]
+        out_after = [
+            c.status == "over" or (c.code == "class_drift" and c.status == "warn") for c in others
+        ]
+        expected = sum(
+            1
+            for c, after in zip(others, out_after, strict=True)
+            if c.status_before == "over" and after and c.effect != "worse"
+        )
+        assert r.already_outside == expected
+
+    def test_under_the_stop_before_and_after(self):
+        # 10 units at an average of 100, price 80, high 100; c = 15, t = 20 → stops 85 and 80:
+        # s = 85 > 80, so the price is under it. Buy 1,120,000 won = 10 units at 80:
+        # a′ = (1,000 + 800)/20 = 90 → 76.5; trailing 80 → s′ = 80 = p → still 0 after.
+        aaa = held("AAA", "stock", "USD", 10, 80.0, USD_KRW)  # 1,120,000 won
+        basis = stop_basis(10, 100.0, 80.0, 100.0, trail=20.0, fx=USD_KRW)
+        r = self.check(aaa, 880_000, basis, 1_120_000, 15, 3.0)
+        assert r.below_stop_before is True and r.buy_risk_basis == "rule_check"
+        assert r.buy_risk_krw is None
+        assert (r.stop_price_before, r.stop_price_after) == pytest.approx((85.0, 80.0))
+        # (3% × 2,000,000 + 0) / 3,120,000 = 60,000 / 3,120,000 = 1.923%
+        assert r.total_risk_after_pct == pytest.approx(60_000 / 3_120_000 * 100, abs=1e-9)
+        # 1.923% of a 60% cap: "ok" from its own figures (3% → 1.923%, better)
+        assert trio(r, "total_risk") == ("ok", "ok", "better")
+        self.assert_below_line(r, "112,000원", "119,000원")  # 80 × 1,400 and 85 × 1,400
+        assert rule_check_risk("AAA", "stock", 10, 100.0, 80.0, 100.0, 15, 20) == 0.0
+        assert rule_check_risk("AAA", "stock", 20, 90.0, 80.0, 100.0, 15, 20) == 0.0
+
+    def test_under_the_stop_before_and_above_it_after(self):
+        # 10 units at 100, price 84 = the high; c = 15, t = 20 → stops 85 and 67.2: s = 85 >
+        # 84. Buy 1,176,000 won = 10 units at 84: a′ = 92 → 78.2 > 67.2, so s′ = 78.2 < 84
+        # and the rule check after the buy counts (84 − 78.2)·20 = 116 USD = 162,400 won.
+        aaa = held("AAA", "stock", "USD", 10, 84.0, USD_KRW)  # 1,176,000 won
+        basis = stop_basis(10, 100.0, 84.0, 84.0, trail=20.0, fx=USD_KRW)
+        r = self.check(aaa, 824_000, basis, 1_176_000, 15, 3.0)
+        assert r.below_stop_before is True
+        # the stop moved under the price: the whole 116 USD is from this buy and is shown
+        assert r.buy_risk_krw == pytest.approx(162_400.0, abs=1e-6)
+        assert r.stop_price_before == pytest.approx(85.0)
+        assert r.stop_price_after == pytest.approx(78.2, abs=1e-9)
+        # (60,000 + 162,400) / 3,176,000 = 7.0025%
+        assert r.total_risk_after_pct == pytest.approx(222_400 / 3_176_000 * 100, abs=1e-9)
+        assert trio(r, "total_risk") == ("ok", "ok", "worse")  # 3% → 7.0% of a 60% cap
+        after = rule_check_risk("AAA", "stock", 20, 92.0, 84.0, 84.0, 15, 20)
+        assert after == pytest.approx(116.0, abs=1e-9)
+        # 84 × 1,400 = 117,600; 85 × 1,400 = 119,000; 78.2 × 1,400 = 109,480
+        self.assert_below_line(
+            r, "117,600원", "119,000원", stop_after="109,480원", added="162,400원"
+        )
+
+    def test_exactly_on_the_stop_counts_as_under_it(self):
+        # 10 units at 100, price 80 = the high; c = 20, t = 20 → stops 100·0.8 = 80 and 64:
+        # s = 80 = p exactly ("at or under"). Buy 1,120,000 won = 10 units: a′ = 90 → 72, so
+        # the rule check after counts (80 − 72)·20 = 160 USD = 224,000 won.
+        aaa = held("AAA", "stock", "USD", 10, 80.0, USD_KRW)
+        basis = stop_basis(10, 100.0, 80.0, 80.0, trail=20.0, fx=USD_KRW)
+        assert 100.0 * (1 - 20 / 100) == 80.0  # no float slack on the boundary
+        r = self.check(aaa, 880_000, basis, 1_120_000, 20, 3.0)
+        assert r.below_stop_before is True
+        assert r.buy_risk_krw == pytest.approx(224_000.0, abs=1e-6)  # 160 USD × 1,400
+        assert r.stop_price_before == 80.0
+        assert r.stop_price_after == pytest.approx(72.0, abs=1e-9)
+        # (60,000 + 224,000) / 3,120,000 = 9.103%
+        assert r.total_risk_after_pct == pytest.approx(284_000 / 3_120_000 * 100, abs=1e-9)
+        assert trio(r, "total_risk") == ("ok", "ok", "worse")
+        # the price is the stop: 80 × 1,400 = 112,000; the new stop 72 × 1,400 = 100,800
+        self.assert_below_line(
+            r, "112,000원", "112,000원", stop_after="100,800원", added="224,000원"
+        )
+        assert rule_check_risk("AAA", "stock", 20, 90.0, 80.0, 80.0, 20, 20) == pytest.approx(160.0)
+
+    def test_over_stays_over(self):
+        # The same position on a book already at 95%: (1,900,000 + 224,000) / 3,120,000 =
+        # 68.08% > 60%: "over", not lowered to "warn"; over before and after and brought
+        # down by the buy, so the total line counts as outside already (the below line not).
+        aaa = held("AAA", "stock", "USD", 10, 80.0, USD_KRW)
+        basis = stop_basis(10, 100.0, 80.0, 80.0, trail=20.0, fx=USD_KRW)
+        r = self.check(aaa, 880_000, basis, 1_120_000, 20, 95.0)
+        assert r.total_risk_after_pct == pytest.approx(2_124_000 / 3_120_000 * 100, abs=1e-9)
+        assert trio(r, "total_risk") == ("over", "over", "better")
+        assert r.buy_risk_krw == pytest.approx(224_000.0, abs=1e-6)
+        self.assert_below_line(
+            r, "112,000원", "112,000원", stop_after="100,800원", added="224,000원"
+        )
+        moved = coach.PRETRADE_RISK_STOP_MOVED_TAIL_KO.format(added="224,000원")
+        assert line(r, "total_risk").detail_ko.endswith(
+            f"{moved}) · {coach.PRETRADE_ALREADY_OUT_BETTER_KO}"
+        )
+        assert r.status == "over"
+
+    def test_with_no_current_total(self):
+        aaa = held("AAA", "stock", "USD", 10, 80.0, USD_KRW)
+        basis = stop_basis(10, 100.0, 80.0, 100.0, trail=20.0, fx=USD_KRW)
+        r = self.check(aaa, 880_000, basis, 1_120_000, 15, None)
+        assert r.total_risk_after_pct is None and r.buy_risk_krw is None
+        assert trio(r, "total_risk") == ("unknown", "unknown", "unknown")
+        total = line(r, "total_risk")
+        assert total.detail_ko == (
+            coach.PRETRADE_RISK_UNKNOWN_KO + " · " + coach.PRETRADE_RISK_NOT_COUNTED_KO
+        )
+        self.assert_below_line(r, "112,000원", "119,000원")
+
+
+class TestNewSymbolIsAnUpperBound:
+    """(e) DDD is not held: buy × cut, whatever its recent high, and never below what the rule
+    check shows for the new position. Buy 1,400,000 won at 100 USD × 1,400 = 10 units with an
+    average of 100; c = 15, t = 20."""
+
+    HOLDINGS = (holding("BBB", value=1_000_000),)
+
+    def test_buy_times_cut_and_no_stop_prices(self):
+        r = held_buy(self.HOLDINGS, "DDD", "stock", "USD", 1_400_000, 15, 0.0)
+        assert r.is_new_symbol and r.buy_risk_basis == "new_lot"
+        assert r.below_stop_before is False
+        assert r.buy_risk_krw == pytest.approx(210_000.0)  # 1,400,000 × 15%
+        assert r.stop_price_before is None and r.stop_price_after is None
+        assert r.total_risk_after_pct == pytest.approx(210_000 / 2_400_000 * 100)  # 8.75%
+
+    @pytest.mark.parametrize(
+        "high,rule_risk_usd",
+        [
+            (100.0, 150.0),  # stops 85 and 80: 85 binds → 15 × 10 = 150 USD = 210,000 won
+            (110.0, 120.0),  # stops 85 and 88: 88 binds → 12 × 10 = 120 USD = 168,000 won
+            (130.0, 0.0),  # trailing stop 104 above the price: the rule check counts 0
+        ],
+    )
+    def test_the_rule_check_after_the_buy_is_at_most_that(self, high, rule_risk_usd):
+        got = rule_check_risk("DDD", "stock", 10, 100.0, 100.0, high, 15, 20)
+        assert got == pytest.approx(rule_risk_usd, abs=1e-9)
+        r = held_buy(self.HOLDINGS, "DDD", "stock", "USD", 1_400_000, 15, 0.0)
+        assert got * USD_KRW <= r.buy_risk_krw + 1e-6
+
+
+# --- 15. "이 종목을 지금 알기": price_facts -----------------------------------------------------
+
+FACTS_DAY = date(2026, 10, 16)  # a Friday; the one-year window is (2025-10-16, 2026-10-16]
+
+
+def session_rows(values, end: date = FACTS_DAY) -> list[tuple[date, float]]:
+    """One row per weekday (a stock's sessions, holidays ignored), the last on `end`."""
+    days = pd.bdate_range(end=end, periods=len(values))
+    return [(d.date(), float(v)) for d, v in zip(days, values, strict=True)]
+
+
+def calendar_rows(values, end: date = FACTS_DAY) -> list[tuple[date, float]]:
+    """One row per calendar day (a coin), the last on `end`."""
+    n = len(values)
+    return [(end - timedelta(days=n - 1 - i), float(v)) for i, v in enumerate(values)]
+
+
+# 262 sessions from Thu 2025-10-16 to Fri 2026-10-16. Row 0 is the window's start date and so
+# outside the window (rows dated after today − 365 days count): the window is rows 1..261.
+#   row 0: 500 (outside: must not be the high)  rows 1..59: 100   row 60: 160 (the high)
+#   rows 61..119: 120   row 120: 88 (the trough)  rows 121..240: 110   row 241: 100
+#   rows 242..260: 105  row 261 (today): 120
+YEAR_VALUES = (
+    [500.0] + [100.0] * 59 + [160.0] + [120.0] * 59 + [88.0] + [110.0] * 120 + [100.0]
+) + ([105.0] * 19 + [120.0])
+
+
+class TestPriceFactsOnAYearOfSessions:
+    def rows(self):
+        rows = session_rows(YEAR_VALUES)
+        assert len(rows) == 262 and rows[0][0] == date(2025, 10, 16)
+        assert rows[1][0] == date(2025, 10, 17) and rows[-1][0] == FACTS_DAY
+        return rows
+
+    def test_every_figure_by_hand(self):
+        rows = self.rows()
+        f = price_facts(rows, 1_000_000, today=FACTS_DAY)
+        assert f.usable and f.reason_ko is None
+        assert f.rows == 261 and f.full_year is True and f.change_rows == 20
+        assert (f.first_date, f.as_of) == (date(2025, 10, 17), FACTS_DAY)
+        assert f.last_close_krw == 120.0
+        # 20 rows back from row 261 is row 241 (100): 120/100 − 1 = +20% > 15% → flagged
+        assert f.change_pct == pytest.approx(20.0, abs=1e-9)
+        assert f.chasing is True and f.chasing_threshold_pct == 15.0
+        # the high of the window is 160 (row 60), not the 500 of row 0: 1 − 120/160 = 25%
+        assert (f.high_52w_krw, f.high_52w_date) == (160.0, rows[60][0])
+        assert f.below_high_pct == pytest.approx(25.0, abs=1e-9)
+        # running high 160, lowest later close 88: 1 − 88/160 = 45%
+        assert f.worst_drop_pct == pytest.approx(45.0, abs=1e-9)
+        assert (f.worst_drop_peak_date, f.worst_drop_trough_date) == (rows[60][0], rows[120][0])
+        assert f.worst_value_krw == pytest.approx(550_000.0, abs=1e-6)  # 1,000,000 × 0.55
+        change, high, drop, term = f.sentences_ko
+        assert "20거래일" in change and "20.0%" in change and "올랐어요" in change
+        assert "지난 1년" in high and "25.0%" in high
+        assert "100만원" in drop and "55만원" in drop and "45.0%" in drop
+        # the term line names the rule (20 days, 15%) and does not repeat the 20.0%
+        assert "급등 뒤 매수" in term and "15%" in term and "20.0%" not in term
+        assert f.caveats_ko == (coach.PRICE_FACTS_CAVEAT_KO,)
+
+    def test_without_the_row_on_the_window_start_it_is_not_a_full_year(self):
+        rows = self.rows()[1:]  # first row 2025-10-17, after today − 365
+        f = price_facts(rows, 1_000_000, today=FACTS_DAY)
+        assert f.rows == 261 and f.full_year is False
+        assert f.worst_drop_pct == pytest.approx(45.0) and f.high_52w_krw == 160.0
+        assert all("지난 1년" not in s for s in f.sentences_ko)
+        assert "2025-10-17" in f.caveats_ko[0] and f.caveats_ko[-1] == coach.PRICE_FACTS_CAVEAT_KO
+
+    @pytest.mark.parametrize("amount,left", [(1_000_000, 550_000.0), (3_000_000, 1_650_000.0)])
+    def test_the_worst_value_scales_with_the_amount(self, amount, left):
+        f = price_facts(self.rows(), amount, today=FACTS_DAY)
+        assert f.worst_value_krw == pytest.approx(left, abs=1e-6)
+
+
+class TestPriceFactsChasingBoundary:
+    """`chasing` is True only when the 20-row change is strictly above 15% (the coach's habit
+    check flags "more than", so exactly +15% is not flagged)."""
+
+    @pytest.mark.parametrize(
+        "last,flag",
+        [(114.99, False), (115.0, False), (115.01, True)],
+    )
+    def test_around_15_percent(self, last, flag):
+        f = price_facts(session_rows([100.0] * 30 + [last]), 1_000_000, today=FACTS_DAY)
+        # 20 rows back is 100: the change is last − 100 percent
+        assert f.change_pct == pytest.approx(last - 100.0, abs=1e-9)
+        assert f.chasing is flag
+        assert len(f.sentences_ko) == (4 if flag else 3)
+        assert f"{last - 100:.1f}%" in f.sentences_ko[0]
+
+    def test_the_card_shows_the_number_it_flags(self):
+        # One window for the change line and the flag: whatever the 20-row change, the flag
+        # is exactly "change > 15". 21 rows back (95) no longer enters at all.
+        values = [95.0] * 11 + [100.0] * 20 + [114.0]
+        f = price_facts(session_rows(values), 1_000_000, today=FACTS_DAY)
+        assert f.change_pct == pytest.approx(14.0, abs=1e-9)
+        assert f.chasing is False and "14.0%" in f.sentences_ko[0]
+
+    def test_a_flat_change_and_a_fall_read_as_such(self):
+        flat = price_facts(session_rows([100.0] * 20 + [100.04]), 1_000_000, today=FACTS_DAY)
+        assert flat.change_pct == pytest.approx(0.04, abs=1e-9)  # under 0.05: "거의 그대로"
+        assert "거의 그대로" in flat.sentences_ko[0] and "%" not in flat.sentences_ko[0]
+        down = price_facts(session_rows([100.0] * 20 + [80.0]), 1_000_000, today=FACTS_DAY)
+        assert down.change_pct == pytest.approx(-20.0) and down.chasing is False
+        assert "20.0%" in down.sentences_ko[0] and "내렸어요" in down.sentences_ko[0]
+
+
+class TestPriceFactsTradeCurrencyBasis:
+    """With `closes_trade` the change, the flag and the distance from the high are of the
+    trade-currency closes (the habit check's series); the won closes give only the amounts
+    (last close, the high's won close, the worst drop and what the typed amount became)."""
+
+    def test_a_14_percent_dollar_rise_with_a_1_5_percent_rate_rise(self):
+        # USD: 100 for 20 sessions, then 114 → +14.0% over 20 closes (not above 15%).
+        # Rate: 1,400 for 20 sessions, then 1,421 (+1.5%). Won: 140,000 then 114 × 1,421 =
+        # 161,994 → 1.14 × 1.015 − 1 = +15.71% in won, which alone would be flagged.
+        usd = session_rows([100.0] * 20 + [114.0])
+        won = session_rows([140_000.0] * 20 + [161_994.0])
+        assert 114 * 1_421 == 161_994
+        f = price_facts(won, 1_000_000, today=FACTS_DAY, closes_trade=usd)
+        assert f.price_basis == "trade"
+        assert f.change_pct == pytest.approx(14.0, abs=1e-9) and f.chasing is False
+        assert len(f.sentences_ko) == 3 and "14.0%" in f.sentences_ko[0]
+        assert f.last_close_krw == 161_994.0 and f.high_52w_krw == 161_994.0
+        assert f.below_high_pct == 0.0 and f.high_52w_date == FACTS_DAY
+        assert coach.PRICE_FACTS_BASIS_KO in f.caveats_ko
+        assert f.caveats_ko[-1] == coach.PRICE_FACTS_CAVEAT_KO
+        won_only = price_facts(won, 1_000_000, today=FACTS_DAY)
+        assert won_only.price_basis == "krw"
+        assert won_only.change_pct == pytest.approx((1.14 * 1.015 - 1) * 100, abs=1e-9)
+        assert won_only.change_pct == pytest.approx(15.71, abs=1e-9)
+        assert won_only.chasing is True and len(won_only.sentences_ko) == 4
+        assert coach.PRICE_FACTS_BASIS_KO not in won_only.caveats_ko
+
+    def test_the_high_from_dollars_and_the_drop_from_won(self):
+        # USD: 100 for 20 sessions, then 95. Rate: 1,400, except 1,330 on session 10 and
+        # 1,470 on the last. Won: 140,000 (133,000 on session 10), last 95 × 1,470 = 139,650.
+        # Dollars: change 95/100 − 1 = −5%, 5% below the high 100 (first on session 0).
+        # Won: the deepest fall 140,000 → 133,000 = 5%, so 1,000,000 → 950,000; the last won
+        # close is only 0.25% under 140,000, but the card's "below the high" is the dollar 5%.
+        usd_values = [100.0] * 20 + [95.0]
+        rate = [1_400.0] * 21
+        rate[10], rate[20] = 1_330.0, 1_470.0
+        won_values = [u * x for u, x in zip(usd_values, rate, strict=True)]
+        assert won_values[10] == 133_000.0 and won_values[20] == 139_650.0
+        usd, won = session_rows(usd_values), session_rows(won_values)
+        f = price_facts(won, 1_000_000, today=FACTS_DAY, closes_trade=usd)
+        assert f.change_pct == pytest.approx(-5.0, abs=1e-9) and f.chasing is False
+        assert f.below_high_pct == pytest.approx(5.0, abs=1e-9)
+        assert f.high_52w_date == usd[0][0] and f.high_52w_krw == 140_000.0
+        assert f.last_close_krw == 139_650.0
+        assert f.worst_drop_pct == pytest.approx(5.0, abs=1e-9)
+        assert f.worst_drop_trough_date == won[10][0]
+        assert f.worst_value_krw == pytest.approx(950_000.0, abs=1e-6)
+
+
+class TestPriceFactsRowsNeeded:
+    """lookback + 1 = 21 rows in the window, for stocks and coins alike."""
+
+    @pytest.mark.parametrize("rows_of", [session_rows, calendar_rows])
+    def test_21_rows_are_needed(self, rows_of):
+        short = price_facts(rows_of([100.0] * 20), 1_000_000, today=FACTS_DAY)
+        assert short.usable is False and short.rows == 20 and short.change_rows == 20
+        assert short.change_pct is None and short.worst_value_krw is None
+        assert short.chasing is False and short.sentences_ko == ()
+        assert "20" in short.reason_ko and "21" in short.reason_ko
+        ok = price_facts(rows_of([100.0] * 20 + [120.0]), 1_000_000, today=FACTS_DAY)
+        assert ok.usable and ok.change_pct == pytest.approx(20.0) and ok.chasing is True
+
+    def test_a_coin_year_on_the_same_20_rows(self):
+        # 400 calendar days at 1,000, except 800 twenty rows (days) before today. The window
+        # is the last 365 days. Change (20 rows back = 800): 1,000/800 − 1 = +25% → flagged.
+        # Worst drop 1,000 → 800 = 20%, so 1,000,000 → 800,000.
+        values = [1_000.0] * 400
+        values[-21] = 800.0
+        f = price_facts(calendar_rows(values), 1_000_000, today=FACTS_DAY)
+        assert f.rows == 365 and f.full_year is True
+        assert f.first_date == FACTS_DAY - timedelta(days=364)
+        assert f.change_pct == pytest.approx(25.0, abs=1e-9) and f.chasing is True
+        assert f.worst_drop_pct == pytest.approx(20.0, abs=1e-9)
+        # The high of 1,000 was reached on every day before the dip; the module dates the
+        # peak on the first of them (the window's first day), not the day before the dip.
+        # The docstring does not say which; see the report.
+        assert f.worst_drop_peak_date == FACTS_DAY - timedelta(days=364)
+        assert f.worst_drop_trough_date == FACTS_DAY - timedelta(days=20)
+        assert f.worst_value_krw == pytest.approx(800_000.0, abs=1e-6)
+        assert f.high_52w_krw == 1_000.0 and f.below_high_pct == 0.0
+        # The same dip ten days earlier (30 rows back) is outside the 20-row change: 0%,
+        # though the year's drop is the same 20%.
+        values = [1_000.0] * 400
+        values[-31] = 800.0
+        g = price_facts(calendar_rows(values), 1_000_000, today=FACTS_DAY)
+        assert g.change_pct == 0.0 and g.chasing is False
+        assert g.worst_drop_pct == pytest.approx(20.0, abs=1e-9)
+
+
+# --- 16. the three presets of "내 기준" --------------------------------------------------------
+
+# The shipped defaults, copied by hand from app/config.py (AM_RISK_*, AM_COACH_*,
+# AM_STRATEGY_BUDGET_*, AM_RULES_*), not read from the module.
+SHIPPED_POLICY = {
+    "drawdown_tolerance_pct": 20.0,
+    "max_position_weight_pct": 20.0,
+    "max_crypto_weight_pct": 30.0,
+    "max_total_risk_pct": 8.0,
+    "rebalance_band_pt": 5.0,
+    "target_crypto_pct": 20.0,
+}
+SHIPPED_RULES = {
+    "cut_loss_pct": 15.0,
+    "trailing_drop_pct": 20.0,
+    "add_step_pct": 5.0,
+    "add_max_steps": 2,
+    "max_risk_pct": 2.0,
+    "crypto_cut_loss_pct": 25.0,
+    "crypto_trailing_drop_pct": 30.0,
+    "crypto_add_step_pct": 8.0,
+}
+
+
+@pytest.fixture
+def shipped(monkeypatch) -> Settings:
+    """Settings with the shipped defaults only: no backend/.env, no AM_ variables."""
+    for key in list(os.environ):
+        if key.upper().startswith("AM_"):
+            monkeypatch.delenv(key)
+    get_settings.cache_clear()
+    yield Settings(_env_file=None)
+    get_settings.cache_clear()
+
+
+class TestPresets:
+    def test_normal_is_the_shipped_defaults(self, shipped):
+        normal = coach.PRESETS["normal"]
+        for name, value in {**SHIPPED_POLICY, **SHIPPED_RULES}.items():
+            assert getattr(normal, name) == value, name
+        assert coach.resolved_preset("normal", shipped) == normal
+        policy = coach.preset_policy("normal", shipped)
+        assert policy == Policy.from_config(shipped) == Policy()  # 80/20/0 and the caps
+        rules = coach.preset_rule_settings("normal", shipped)
+        assert rules == RuleSettings.from_config(shipped) == RuleSettings()
+        assert coach.DEFAULT_PRESET == "normal"
+
+    @pytest.mark.parametrize("name", ["careful", "normal", "bold"])
+    def test_every_preset_builds_a_valid_policy_and_rule_settings(self, shipped, name):
+        p = coach.PRESETS[name]
+        # Built directly from the preset's numbers: the constructors validate.
+        Policy(
+            **{f: getattr(p, f) for f in coach.PRESET_POLICY_FIELDS},
+            target_stock_pct=100 - p.target_crypto_pct,
+            target_crypto_pct=p.target_crypto_pct,
+            target_cash_pct=0,
+        )
+        rules = RuleSettings(
+            **{f: getattr(p, f) for f in coach.PRESET_RULE_FIELDS},
+            crypto=AssetClassRule(
+                p.crypto_cut_loss_pct, p.crypto_trailing_drop_pct, p.crypto_add_step_pct
+            ),
+        )
+        # careful 5×1 ≤ 10 and 8×1 ≤ 20; normal 5×2 ≤ 15 and 8×2 ≤ 25; bold 8×3 ≤ 25 and
+        # 10×3 ≤ 35: no buy-more step below the stop line.
+        assert rules.validate_notes() == ()
+        assert p.target_crypto_pct <= p.max_crypto_weight_pct
+        assert p.max_position_weight_pct <= 20.0  # never above AM_RISK_MAX_POSITION_WEIGHT
+        coach.preset_policy(name, shipped)
+        coach.preset_rule_settings(name, shipped)
+
+    @pytest.mark.parametrize(
+        "cash,name,crypto,stock",
+        [
+            # coin target = min(preset target, preset coin cap, 100 − cash); stocks the rest
+            (25.0, "careful", 10.0, 65.0),  # min(10, 10, 75)
+            (25.0, "normal", 20.0, 55.0),  # min(20, 30, 75)
+            (25.0, "bold", 30.0, 45.0),  # min(30, 40, 75)
+            (80.0, "careful", 10.0, 10.0),  # min(10, 10, 20)
+            (80.0, "normal", 20.0, 0.0),  # min(20, 30, 20)
+            (80.0, "bold", 20.0, 0.0),  # min(30, 40, 20)
+            (95.0, "careful", 5.0, 0.0),  # min(10, 10, 5)
+            (95.0, "bold", 5.0, 0.0),  # min(30, 40, 5)
+        ],
+    )
+    def test_preset_policy_keeps_goal_contribution_and_cash(
+        self, shipped, cash, name, crypto, stock
+    ):
+        current = Policy(
+            goal_krw=50_000_000,
+            goal_date=date(2030, 1, 1),
+            monthly_contribution_krw=300_000,
+            target_stock_pct=100 - cash - min(cash, 100 - cash, 5.0),
+            target_crypto_pct=min(cash, 100 - cash, 5.0),
+            target_cash_pct=cash,
+            drawdown_tolerance_pct=12.0,
+            max_total_risk_pct=3.0,
+        )
+        got = coach.preset_policy(name, shipped, current)
+        assert (got.goal_krw, got.goal_date) == (50_000_000, date(2030, 1, 1))
+        assert got.monthly_contribution_krw == 300_000
+        assert got.target_cash_pct == cash
+        assert got.target_crypto_pct == pytest.approx(crypto)
+        assert got.target_stock_pct == pytest.approx(stock)
+        p = coach.PRESETS[name]
+        for f in coach.PRESET_POLICY_FIELDS:
+            assert getattr(got, f) == getattr(p, f), f
+
+    @pytest.mark.parametrize("name", ["careful", "normal", "bold"])
+    def test_matching_preset_round_trips(self, shipped, name):
+        policy = coach.preset_policy(name, shipped)
+        rules = coach.preset_rule_settings(name, shipped)
+        assert coach.matching_preset(policy, rules, shipped) == name
+        # fields a preset does not set keep the match
+        own = dataclasses.replace(policy, goal_krw=10_000_000, monthly_contribution_krw=1)
+        assert coach.matching_preset(own, dataclasses.replace(rules, ma_long=90), shipped) == name
+        # one preset number changed by hand is no preset any more
+        coin = dataclasses.replace(rules.crypto, cut_loss_pct=rules.crypto.cut_loss_pct + 1)
+        hand = dataclasses.replace(rules, crypto=coin)
+        assert coach.matching_preset(policy, hand, shipped) is None
+        band = dataclasses.replace(policy, rebalance_band_pt=policy.rebalance_band_pt + 1)
+        assert coach.matching_preset(band, rules, shipped) is None
+
+    def test_a_policy_of_one_preset_with_the_rules_of_another_matches_none(self, shipped):
+        policy = coach.preset_policy("careful", shipped)
+        rules = coach.preset_rule_settings("bold", shipped)
+        assert coach.matching_preset(policy, rules, shipped) is None
+        assert coach.matching_preset(Policy.from_config(shipped), RuleSettings(), shipped) == (
+            "normal"
+        )

@@ -6,6 +6,7 @@ their positions. The forecaster enters only as a reference probability.
 
 from datetime import date, datetime
 from decimal import Decimal
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -159,8 +160,9 @@ class RuleCheckOut(BaseModel):
     # Currency of `price`, `avg_cost` and every level: USD, or KRW for coins held on Upbit.
     currency: Currency
     status: str  # cut | add | hold
-    # What the review is, by what fired (손절 검토 / 이익 보전 검토 / 추세 이탈 · 매도 검토 /
-    # 추매 검토 / 관망); `chip_ko` is the short form for the holdings list.
+    # What the review is, by what fired (손절선 아래 / 고점에서 내려옴 / 60일 평균 아래 /
+    # 더 살지 볼 때 / 그대로 두기); `chip_ko` is the short form for the holdings list
+    # (팔지 다시 볼 때 / 더 살지 볼 때 / 그대로 두기).
     label_ko: str
     chip_ko: str
     triggers: list[RuleTriggerOut]
@@ -181,8 +183,21 @@ class RuleCheckOut(BaseModel):
     add_cap_krw: float | None
     # Loss at the stop as a share of total equity, in percent.
     risk_pct_equity: float | None
-    # Weight the symbol may still add before its cap, in percentage points.
+    # Weight the symbol may still add before its cap, in percentage points (0 when over).
     weight_room_pt: float | None
+    # How far the weight is above its cap, in percentage points (0 when at or under it).
+    over_cap_pt: float = 0.0
+    # Both in words (`strategy/rules.weight_room_ko`): "최대 비중까지 N%포인트 남았어요",
+    # "최대 비중보다 N%포인트 많아요" or "최대 비중에 딱 닿아 있어요"; None when unknown.
+    weight_room_ko: str | None = None
+    # True when the price is at or under the one stop line (`levels.cut_price`, whichever basis
+    # set it) and below the average cost. The amber "손절선 아래" chip and every count of it
+    # (home, /learn, the asset page) read only this.
+    below_stop: bool = False
+    # Which basis set `levels.cut_price`; "trailing" only when the recent-high stop is higher.
+    stop_basis: Literal["avg_cost", "trailing"] = "avg_cost"
+    # That basis in words (`strategy/rules.STOP_BASIS_LABELS_KO`): "평균단가 기준" / "고점 기준".
+    stop_basis_ko: str = "평균단가 기준"
     notes: list[str]
     # Date of the last final bar the bar-based conditions used.
     as_of: date

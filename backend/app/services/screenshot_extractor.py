@@ -118,7 +118,9 @@ price from them to cross-check avg_price_usd.
 amount or a total into a per-unit dollar field.
 - Infer the US ticker from Korean or English company names (애플 -> AAPL, 엔비디아 -> NVDA). \
 For ETFs use the exchange-traded ticker, never a mutual fund share class \
-(Vanguard S&P 500 ETF -> VOO, not VFINX). Set ticker_shown to false whenever you inferred the \
+(Vanguard S&P 500 ETF -> VOO, not VFINX). A fund that changed its ticker goes under the \
+current one: SPLG became SPYM on 2025-10-31, so write SPYM for either. \
+Set ticker_shown to false whenever you inferred the \
 ticker rather than read it. Coins are only BTC, ETH, XRP or SOL; use those symbols.
 - Set confidence to "low" whenever a value is partly hidden, cut off, or ambiguous between \
 columns.

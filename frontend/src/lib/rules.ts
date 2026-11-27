@@ -6,19 +6,158 @@
  * from `/api/rules/check` as they are. This module only turns them into sentences and turns the
  * settings form into the request body.
  */
-import type { RuleCheck, RuleSettings, RuleSettingsInput } from '../api/client'
+import type { RuleCheck, RuleCheckAll, RuleSettings, RuleSettingsInput } from '../api/client'
 import { formatKrw, formatPct, formatUsd } from './format'
 
 export type RuleStatus = 'cut' | 'add' | 'hold'
 
 /**
- * Chip tone by status. Korean convention: selling is blue (`text-loss`), buying red
- * (`text-gain`); the text always carries the meaning, so colour is never the only cue.
+ * The trigger the backend raises when the price is at or under the average-cost stop line
+ * (평균단가 −X%). Only a fallback now: `below_stop` decides the amber chip. Which triggers fired
+ * is the backend's verdict; nothing here re-checks a price.
  */
-export function chipTone(status: string): { className: string; description: string } {
-  if (status === 'cut') return { className: 'bg-loss/10 text-loss', description: '매도 검토' }
-  if (status === 'add') return { className: 'bg-gain/10 text-gain', description: '추매 검토' }
-  return { className: 'bg-fill text-ink-2', description: '관망' }
+export const STOP_LINE_CODE = 'cut_loss'
+
+/**
+ * What a rule check amounts to on a chip:
+ * - `stop`: the server's `below_stop` — the price is at or under the one stop line shown
+ *   (`levels.cut_price`, whichever basis set it) and below the average cost: the one that is a
+ *   warning;
+ * - `trend`: any other sell review (off its recent high while in profit, under the 60-day
+ *   average);
+ * - `add`: a buy-more review; `hold`: nothing fired.
+ */
+export type RuleChipKind = 'stop' | 'trend' | 'add' | 'hold'
+
+/** The fields of a check a chip reads. Only `status` is certain; the rest may be absent in old fixtures. */
+export type RuleChipInput = {
+  status: string
+  chip_ko?: string
+  label_ko?: string
+  triggers?: { code: string }[]
+  below_stop?: boolean
+}
+
+/**
+ * `below_stop` is the server's verdict and the only thing that makes a chip (and every count of
+ * them: home, coach checklist, /learn) "손절선 아래". A check without the field (a fixture from
+ * before it existed) falls back to the stop-line trigger, which implies it.
+ */
+export function ruleChipKind(check: Pick<RuleChipInput, 'status' | 'triggers' | 'below_stop'>): RuleChipKind {
+  const belowStop =
+    check.below_stop ?? (check.status === 'cut' && (check.triggers ?? []).some((t) => t.code === STOP_LINE_CODE))
+  if (belowStop) return 'stop'
+  if (check.status === 'cut') return 'trend'
+  return check.status === 'add' ? 'add' : 'hold'
+}
+
+/**
+ * Only the stop line is amber. A trend review is a quiet gray like hold: nine identical amber
+ * chips said nothing, and the words tell the two grays apart. A buy-more review is the accent
+ * (a 10% tint rather than `accent-soft`, which misses 4.5:1 in the dark theme). Red and blue are
+ * left to gains and losses, which a rule check is not.
+ */
+const CHIP_TONE: Record<RuleChipKind, string> = {
+  stop: 'bg-warn-soft text-warn',
+  trend: 'bg-fill text-ink-2',
+  add: 'bg-accent/10 text-accent',
+  hold: 'bg-fill text-ink-2',
+}
+
+/**
+ * Chip words when a check carries none of its own. The backend's `label_ko` names the fact that
+ * fired (`strategy/rules.py`: 손절선 아래 / 고점에서 내려옴 / 60일 평균 아래); without it a trend
+ * review falls back to the backend's one-size sell words (`SELL_CHIP_KO`), which are true for both.
+ */
+const CHIP_FALLBACK: Record<RuleChipKind, string> = {
+  stop: '손절선 아래',
+  trend: '팔지 다시 볼 때',
+  add: '더 살지 볼 때',
+  hold: '그대로 두기',
+}
+
+/** `A · B` → `A`: the backend's own words, cut at the first separator (older labels had one). */
+function shortLabel(label: string | undefined): string | undefined {
+  return label?.split(' · ')[0].trim() || undefined
+}
+
+/**
+ * The chip for one check, the same in the holdings list, the asset page and the rules page.
+ * A sell review is worded by the backend's `label_ko` (손절선 아래 / 고점에서 내려옴 / 60일 평균
+ * 아래), not by its one-size `chip_ko` (팔지 다시 볼 때); buy-more and hold keep `chip_ko`. The text
+ * carries the meaning, so colour is never the only cue. Only the stop line is amber (D-037).
+ */
+export function ruleChip(check: RuleChipInput): { kind: RuleChipKind; label: string; className: string } {
+  const kind = ruleChipKind(check)
+  const words = kind === 'stop' || kind === 'trend' ? shortLabel(check.label_ko) : check.chip_ko?.trim() || undefined
+  return { kind, label: words ?? CHIP_FALLBACK[kind], className: CHIP_TONE[kind] }
+}
+
+/** Holdings under one kind of review, named by the words their chips carry. */
+export type ReviewGroup = { kind: Exclude<RuleChipKind, 'hold'>; label: string; count: number }
+
+/**
+ * The holdings under review, counted by the words on their chips, most pressing first: past
+ * the stop line (손절선 아래), then the trend-only reviews as the chips word them (고점에서
+ * 내려옴, 60일 평균 아래), then buy-more (더 살지 볼 때). Holdings nothing fired for are
+ * left out. This is the one place a screen counts reviews from: the home row and the coach
+ * checklist both read it, so "손절선 아래 N종목" is the same number wherever it is written and a
+ * count always carries the same words as the chips it adds up (ISSUE-064).
+ * Within the trend reviews the larger group comes first, then by name, so the order is stable.
+ */
+export function reviewGroups(checks: RuleChipInput[]): ReviewGroup[] {
+  const kinds: ReviewGroup['kind'][] = ['stop', 'trend', 'add']
+  return kinds.flatMap((kind) => {
+    const groups: ReviewGroup[] = []
+    for (const check of checks) {
+      const chip = ruleChip(check)
+      if (chip.kind !== kind) continue
+      const group = groups.find((g) => g.label === chip.label)
+      if (group) group.count += 1
+      else groups.push({ kind, label: chip.label, count: 1 })
+    }
+    return groups.sort((a, b) => b.count - a.count || a.label.localeCompare(b.label, 'ko'))
+  })
+}
+
+/** `손절선 아래 3종목`: one group as the screens write it. */
+export function reviewGroupPhrase(group: Pick<ReviewGroup, 'label' | 'count'>): string {
+  return `${group.label} ${group.count}종목`
+}
+
+/**
+ * `total_risk_pct_equity` as a sentence. The backend takes, for each holding,
+ * max(price − stop price, 0) × quantity (`risk_amount`, strategy/rules.py) and adds up the
+ * shares of equity (services/rules.py): what would still be lost between today's price and each
+ * stop. A holding already at or under its stop adds nothing, so this is the further loss from
+ * here, not the loss since purchase; the sentence says "더" so it is not read as a total.
+ */
+export function stopDistancePhrase(pct: number): string {
+  return `손절선까지 다 내리면 총자산의 ${pct.toFixed(1)}%를 더 잃어요`
+}
+
+/** The long form of what `stopDistancePhrase` counts, for where there is room (the rules page). */
+export const STOP_DISTANCE_NOTE_KO =
+  '지금 가격에서 각 종목의 손절선까지 내려갈 때의 손실만 더한 값이에요. 이미 손절선 아래인 종목은 0으로 셉니다.'
+
+/** The names of the two stop levels on a holding: the stop line, and the one from the recent high. */
+export const STOP_LINE_KO = '손절선'
+/** Named after the chip's "고점에서 내려옴" so the card has one name for it. */
+export const TRAILING_STOP_LINE_KO = '고점 기준 손절선'
+/** `20일 평균 가격`: a moving average in everyday words. */
+export const maPriceKo = (days: number) => `${days}일 평균 가격`
+/** "추매" spelled out for the beginner's asset page. */
+export const NEXT_ADD_PRICE_KO = '다음 추가 매수 가격'
+/** `추가 매수 1/2번째 · 평균단가보다 5% 낮을 때 · 20일 평균 가격 위일 때만`, or the count when all are used. */
+export function addStepPhrase(
+  check: Pick<RuleCheck, 'levels' | 'rule' | 'add_steps_done'>,
+): string {
+  const { levels, rule } = check
+  const head =
+    levels.next_add_step !== null
+      ? `추가 매수 ${levels.next_add_step}/${rule.add_max_steps}번째 · 평균단가보다 ${Number((rule.add_step_pct * levels.next_add_step).toFixed(2))}% 낮을 때`
+      : `추가 매수 ${check.add_steps_done}번 했어요`
+  return rule.add_requires_above_ma_short ? `${head} · ${maPriceKo(rule.ma_short)} 위일 때만` : head
 }
 
 /** Amount in the position's own currency: dollars for stocks, won for coins held on Upbit. */
@@ -27,7 +166,7 @@ export function formatInCurrency(v: number, currency: string): string {
 }
 
 /**
- * `손절 검토 가격까지 −8.2%`. The backend's distance is `(level / price − 1) × 100`, so a value
+ * `손절선까지 −8.2%`. The backend's distance is `(level / price − 1) × 100`, so a value
  * at or above zero means the price is already at or under the level.
  */
 export function distancePhrase(target: string, pct: number | null | undefined): string | undefined {
@@ -39,8 +178,8 @@ export function distancePhrase(target: string, pct: number | null | undefined): 
 /** Why a step-add price is missing: no steps configured, or all of them used. */
 export function addPricePhrase(check: Pick<RuleCheck, 'levels' | 'rule' | 'add_steps_done'>): string | undefined {
   if (check.levels.add_price !== null) return undefined
-  if (check.rule.add_max_steps === 0) return '분할매수 규칙 없음'
-  return `분할매수 ${check.rule.add_max_steps}회 모두 사용`
+  if (check.rule.add_max_steps === 0) return '추가 매수 규칙 없음'
+  return `추가 매수 ${check.rule.add_max_steps}번 모두 했어요`
 }
 
 const FORECAST_UNAVAILABLE: Record<string, string> = {
@@ -51,51 +190,131 @@ const FORECAST_UNAVAILABLE: Record<string, string> = {
   invalid_quantiles: '예측 범위가 올바르지 않아 계산하지 않았습니다',
 }
 
+/** Ends a server sentence with exactly one full stop. */
+const sentence = (s: string) => (/[.!?。]$/.test(s.trim()) ? s.trim() : `${s.trim()}.`)
+
 /**
- * The reference probability as a sentence: the backend's rounded text verbatim (never a raw
- * number) plus its caveat, or the reason there is none.
+ * The reference probability as a sentence: the backend's own interval sentence verbatim
+ * ("1개월 뒤 손절선 아래로 끝날 가능성: 낮은 편(10번 중 1~3번)", `strategy/rules.prob_below_label`,
+ * never a bare number) and the backend's caveat, or the reason there is none. Nothing is added
+ * here: no multiplier ("대략 두 배") and no number of the client's own.
  */
 export function probPhrase(
   check: Pick<RuleCheck, 'cut_prob_1m_label' | 'forecast_status'>,
   caveat: string,
 ): { text: string; available: boolean } {
   if (check.cut_prob_1m_label) {
-    return {
-      text: `1개월 뒤 손절 검토 가격 아래로 끝날 확률 ${check.cut_prob_1m_label} (범위 예측 기준, 참고). ${caveat}.`,
-      available: true,
-    }
+    const parts = [sentence(`${check.cut_prob_1m_label} (범위 예측 기준, 참고)`)]
+    if (caveat.trim()) parts.push(sentence(caveat))
+    return { text: parts.join(' '), available: true }
   }
   const reason =
     FORECAST_UNAVAILABLE[check.forecast_status] ??
     (check.forecast_status.startsWith('error:') ? '예측 계산에 실패해 계산하지 않았습니다' : FORECAST_UNAVAILABLE.unavailable)
-  return { text: `1개월 뒤 손절 검토 가격 아래로 끝날 확률: ${reason}`, available: false }
+  return { text: `1개월 뒤 손절선 아래로 끝날 가능성: ${reason}`, available: false }
 }
 
-/** `추매 보류: 종목 비중 상한, 킬스위치 발동 중` or nothing. */
+/**
+ * The room under the one-stock cap in words: the backend's own sentence (`weight_room_ko`,
+ * `strategy/rules.weight_room_ko`), which says how far over the cap a holding is
+ * ("최대 비중보다 3.0%포인트 많아요") rather than "0.0%포인트". Nothing is worded here from the
+ * numbers; undefined when the backend has none.
+ */
+export function weightRoomPhrase(check: { weight_room_ko?: string | null }): string | undefined {
+  return check.weight_room_ko?.trim() || undefined
+}
+
+/** The loss row when the price is already at or under the stop: the backend's `risk_amount` is 0 there. */
+export const ALREADY_BELOW_STOP_KO = '이미 손절선 아래예요'
+
+/**
+ * The loss row and the stop line's note for a holding in profit that is at or under the stop
+ * from its recent high: the chip calls that "고점에서 내려옴" (grey), so the card does too, never
+ * "손절선 아래" (ISSUE-073).
+ */
+export const OFF_HIGH_IN_PROFIT_KO = '고점에서 내려옴 · 아직 평균단가보다 위예요'
+/** The stop line's note in that case: the chip's own words. */
+export const OFF_HIGH_KO = '고점에서 내려옴'
+
+/**
+ * Whether the card may say "이미 손절선 아래": only the server's `below_stop` (price at or under
+ * the stop line in use and below the average cost, `strategy/rules.py`) decides it, the same
+ * field as the amber chip. Nothing is recomputed from the distance here.
+ */
+export function alreadyBelowStop(check: Pick<RuleCheck, 'below_stop'>): boolean {
+  return check.below_stop === true
+}
+
+/**
+ * At or under the stop from the recent high while still in profit: the backend's distance says
+ * the price is at or under the line in use (`cut_distance_pct` ≥ 0) but `below_stop` is false.
+ * The chip for it is the grey "고점에서 내려옴".
+ */
+export function offHighInProfit(check: Pick<RuleCheck, 'below_stop' | 'cut_distance_pct'>): boolean {
+  return check.below_stop !== true && Number.isFinite(check.cut_distance_pct) && check.cut_distance_pct >= 0
+}
+
+/**
+ * Which of the two stop levels the backend uses: `levels.cut_price` is the higher of the stop
+ * line (평균단가 기준) and the one from the recent high (`strategy/rules.py`), so the one equal to it
+ * is in use. A tie is the stop line. Nothing is recomputed: it only names the server's choice.
+ */
+export function stopInUse(levels: Pick<RuleCheck['levels'], 'cut_price' | 'cut_loss_price' | 'trailing_stop_price'>): 'cost' | 'high' {
+  return levels.trailing_stop_price > levels.cut_loss_price && levels.cut_price === levels.trailing_stop_price ? 'high' : 'cost'
+}
+
+/** `추가 매수 보류: 종목 비중 상한, 킬스위치 발동 중` or nothing. */
 export function blockedPhrase(labels: string[]): string | undefined {
-  return labels.length ? `추매 보류: ${labels.join(', ')}` : undefined
+  return labels.length ? `추가 매수 보류: ${labels.join(', ')}` : undefined
 }
 
-/** Count of reviews by status for the home banner. */
-export function countByStatus(checks: Pick<RuleCheck, 'status'>[]): { cut: number; add: number } {
+/** Always shown with the count: a rule check is the user's own rule, not a signal (D-027). */
+export const RULES_ROW_CAPTION_KO = '내가 정한 규칙의 점검 결과예요'
+
+export type RulesAttention = {
+  name: string
+  count: number
+  unit: string
+  caption: string
+  note?: string
+  /** True only when a holding is past the stop line: the row is amber then, neutral otherwise. */
+  warn: boolean
+}
+
+/**
+ * The parts of the home row "지금 확인할 것 › 규칙", from `reviewGroups`. It leads with the most
+ * pressing group: `손절선 아래` · `3종목` (past the stop line, amber), else the largest trend group
+ * (`60일 평균 아래` · `5종목`, neutral), else `더 살지 볼 때` · `1종목` (neutral). Every other group is
+ * named in the caption line, in the chips' own words, before the fixed caption
+ * (`60일 평균 아래 5종목 · 고점에서 내려옴 1종목 · 내가 정한 규칙의 점검 결과예요`), and the backend's
+ * `total_risk_pct_equity` follows as a sentence. Undefined while loading and when nothing is
+ * under review, so the row is not drawn.
+ */
+export function rulesAttention(
+  data: { checks: RuleChipInput[]; total_risk_pct_equity?: RuleCheckAll['total_risk_pct_equity'] } | undefined,
+): RulesAttention | undefined {
+  if (!data) return undefined
+  const [lead, ...others] = reviewGroups(data.checks)
+  if (!lead) return undefined
+  const total = data.total_risk_pct_equity
   return {
-    cut: checks.filter((c) => c.status === 'cut').length,
-    add: checks.filter((c) => c.status === 'add').length,
+    name: lead.label,
+    count: lead.count,
+    unit: '종목',
+    warn: lead.kind === 'stop',
+    caption: [...others.map(reviewGroupPhrase), RULES_ROW_CAPTION_KO].join(' · '),
+    note: typeof total === 'number' ? stopDistancePhrase(total) : undefined,
   }
 }
 
-/** `매도 검토 2종목 · 추매 검토 1종목`, or undefined when there is nothing to review. */
-export function bannerTitle(counts: { cut: number; add: number }): string | undefined {
-  const parts: string[] = []
-  if (counts.cut > 0) parts.push(`매도 검토 ${counts.cut}종목`)
-  if (counts.add > 0) parts.push(`추매 검토 ${counts.add}종목`)
-  return parts.length ? parts.join(' · ') : undefined
-}
-
+/**
+ * Under the asset page's rule card. The "not advice" line is the app frame's footer, once per
+ * screen, so it is not repeated here.
+ */
 export const RULES_FOOTNOTE_KO =
-  "규칙 점검은 예측이 아니라 내가 정한 규칙의 결과입니다. 예측 모델의 매매 신호는 현재 '우위 없음'입니다. " +
-  "손절가는 '검토 시작' 기준이며 그 가격에 팔 수 있다는 뜻이 아닙니다. 갭·장중 변동·환율로 실제 체결가는 다를 수 있습니다. " +
-  '손절·추매가는 현재가, 이동평균 조건은 확정 종가 기준입니다. 투자 조언이 아닙니다.'
+  "규칙 점검은 예측이 아니라 내가 정한 규칙의 결과예요. 예측 모델의 매매 신호는 지금 '우위 없음'이에요. " +
+  "손절선은 '다시 볼 때'를 알려 주는 기준이지 그 가격에 팔린다는 뜻이 아니에요. 장이 열릴 때 가격이 크게 움직이거나 환율이 바뀌면 실제로 팔리는 가격은 달라질 수 있어요. " +
+  '손절선과 추가 매수 가격은 지금 가격, 평균 가격 조건은 마감된 종가 기준이에요.'
 
 export const PRICE_BASIS_KO = '손절·추매가는 현재가, 이동평균 조건은 확정 종가 기준입니다.'
 
@@ -118,12 +337,12 @@ export type SymbolForm = Record<SymbolPctKey, string> & { add_max_steps: string 
 export type RuleForm = { global: GlobalForm; crypto: CryptoForm; targets: Record<string, SymbolForm> }
 
 export const GLOBAL_LABELS: Record<GlobalPctKey | GlobalIntKey | 'add_requires_above_ma_short', string> = {
-  cut_loss_pct: '손절 검토 (평균단가 대비 −%)',
-  trailing_lookback_days: '추적 손절 고점 기간 (봉 수)',
-  trailing_drop_pct: '추적 손절 (고점 대비 −%)',
-  below_ma_days: '장기선 아래 연속 봉 수',
-  ma_long: '장기 이동평균 (봉 수)',
-  ma_short: '단기 이동평균 (봉 수)',
+  cut_loss_pct: '손절선 (평균단가 대비 −%)',
+  trailing_lookback_days: '고점을 찾는 기간 (거래일 수)',
+  trailing_drop_pct: '고점 대비 하락 손절선 (고점 대비 −%)',
+  below_ma_days: '장기선 아래 연속 거래일 수',
+  ma_long: '장기 이동평균 (거래일 수)',
+  ma_short: '단기 이동평균 (거래일 수)',
   add_step_pct: '추매 단계 (평균단가 대비 −%마다)',
   add_max_steps: '추매 최대 횟수',
   add_requires_above_ma_short: '추매는 단기선 위에서만',
@@ -132,15 +351,15 @@ export const GLOBAL_LABELS: Record<GlobalPctKey | GlobalIntKey | 'add_requires_a
 }
 
 export const CRYPTO_LABELS: Record<CryptoKey, string> = {
-  cut_loss_pct: '손절 검토 −%',
-  trailing_drop_pct: '추적 손절 −%',
+  cut_loss_pct: '손절선 −%',
+  trailing_drop_pct: '고점 대비 하락 −%',
   add_step_pct: '추매 단계 −%',
 }
 
 export const SYMBOL_LABELS: Record<SymbolPctKey | 'add_max_steps', string> = {
   target_weight_pct: '목표 비중 %',
-  cut_loss_pct: '손절 −%',
-  trailing_drop_pct: '추적 손절 −%',
+  cut_loss_pct: '손절선 −%',
+  trailing_drop_pct: '고점 대비 하락 −%',
   add_step_pct: '추매 단계 −%',
   add_max_steps: '최대 횟수',
 }

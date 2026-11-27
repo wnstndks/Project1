@@ -8,6 +8,15 @@ import pytest
 
 from app.deps import get_extractor
 
+from .clocks import pin_service_clocks
+from .conftest import TODAY
+
+
+@pytest.fixture(autouse=True)
+def _fixed_clock(client, tmp_path):
+    """Every clocked service (transactions, portfolio, …) on the provider's `today`."""
+    pin_service_clocks(client.app, TODAY, tmp_path)
+
 
 def quote(client, symbol):
     return client.get(f"/api/market/{symbol}/quote").json()["price"]

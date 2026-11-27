@@ -1,4 +1,4 @@
-# 개발용 백엔드 서버를 8001번 포트에서 (재)시작한다.
+﻿# 개발용 백엔드 서버를 8001번 포트에서 (재)시작한다.
 # 이미 8001번을 듣고 있는 프로세스가 있으면 먼저 끝낸다. 로그는 backend/.dev-backend.log 에 쌓인다.
 # 사용: 프로젝트 루트에서  .\scripts\dev-backend.ps1
 $ErrorActionPreference = 'Stop'

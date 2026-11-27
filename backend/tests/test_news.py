@@ -3,10 +3,14 @@ from datetime import UTC, date, datetime, timedelta
 import httpx2 as httpx
 import pandas as pd
 import pytest
+from fastapi import Depends
+from sqlalchemy.orm import Session
 
 from app.data.news_sources import Article, FinnhubClient, GdeltClient, NewsDataError
-from app.deps import get_finnhub, get_gdelt, get_scorer
-from app.ml.sentiment import KeywordScorer
+from app.data.provider import MarketDataProvider
+from app.db.session import get_db
+from app.deps import get_finnhub, get_gdelt, get_news_service, get_provider, get_scorer
+from app.ml.sentiment import KeywordScorer, SentimentScorer
 from app.services.news import NewsService, article_feature_date, gdelt_query
 from tests.conftest import TODAY
 from tests.fakes import FakeFinnhub, FakeGdelt
@@ -142,7 +146,21 @@ def test_crypto_daily_features_use_same_utc_day(service):
     assert f.loc["2026-10-16", "finbert_score"] > 0
 
 
+def _news_as_of_now(
+    db: Session = Depends(get_db),
+    provider: MarketDataProvider = Depends(get_provider),
+    gdelt: GdeltClient = Depends(get_gdelt),
+    finnhub: FinnhubClient | None = Depends(get_finnhub),
+    scorer: SentimentScorer | None = Depends(get_scorer),
+) -> NewsService:
+    """`get_news_service` with its clock on the fixtures' NOW. The fixture headlines are dated
+    2026-10-15/16 and the endpoint reads the 30 days before "now": on the real clock they
+    drop out of the window a month later and the list comes back empty (ISSUE-062)."""
+    return NewsService(db, provider, gdelt, finnhub, scorer, now=lambda: NOW)
+
+
 def test_news_endpoint(client, gdelt, finnhub):
+    client.app.dependency_overrides[get_news_service] = _news_as_of_now
     client.app.dependency_overrides[get_gdelt] = lambda: gdelt
     client.app.dependency_overrides[get_finnhub] = lambda: finnhub
     client.app.dependency_overrides[get_scorer] = lambda: KeywordScorer()

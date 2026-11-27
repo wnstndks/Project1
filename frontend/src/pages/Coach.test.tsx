@@ -10,6 +10,7 @@ import type {
   CoachRebalance,
   CoachReview,
   RuleCheckAll,
+  WhatIfInput,
 } from '../api/client'
 import { CurrencyProvider } from '../lib/currency'
 import { Coach } from './Coach'
@@ -89,11 +90,22 @@ const diagnosis: CoachDiagnosis = {
         name: '1y', grid: 'stock', periods_per_year: 252, rows: 250, start: '2025-10-16', end: '2026-10-16',
         annual_vol_pct: 25, swing_1sigma_krw: 10_000_000, max_drawdown_pct: 12.5, drawdown_peak: null, drawdown_trough: null,
         coverage_pct: 100, included: ['AAA', 'BBB-USD'], excluded: [], method: 'ledoit_wolf', usable: true, reason: null, peak_at_window_start: false,
+        contributions: {
+          usable: true, reason: null, rows: 250, start: '2025-10-16', end: '2026-10-16', annual_vol_pct: 25, coverage_pct: 100, excluded: [],
+          items: [
+            { symbol: 'BBB-USD', weight_pct: 30, invested_weight_pct: 30, standalone_vol_pct: 60, contribution_pct: 55, vol_contribution_pct: 13.75 },
+            { symbol: 'AAA', weight_pct: 70, invested_weight_pct: 70, standalone_vol_pct: 22, contribution_pct: 45, vol_contribution_pct: 11.25 },
+          ],
+        },
       },
       {
         name: '3y', grid: 'stock', periods_per_year: 252, rows: 740, start: '2023-10-16', end: '2026-10-16',
         annual_vol_pct: 27, swing_1sigma_krw: 10_800_000, max_drawdown_pct: 31.4, drawdown_peak: null, drawdown_trough: null,
         coverage_pct: 100, included: ['AAA', 'BBB-USD'], excluded: [], method: 'ledoit_wolf', usable: true, reason: null, peak_at_window_start: false,
+        contributions: {
+          usable: false, reason: '겹치는 날이 80일로 120일보다 적습니다', rows: 0, start: null, end: null, annual_vol_pct: 0, coverage_pct: 0,
+          items: [], excluded: [],
+        },
       },
     ],
     actual: {
@@ -106,8 +118,9 @@ const diagnosis: CoachDiagnosis = {
   betas: [{ symbol: 'AAA', benchmark: 'SPY', window: '1y', beta: 1.1, r2: 0.5, rows: 250, reason: null }],
   total_risk_pct_equity: 6.5,
   violations: [
-    { code: 'position_over_cap', severity: 'warn', label_ko: '종목 비중 상한 초과', detail: 'AAA 비중 70.0%가 상한 20%를 넘음', value: 70, limit: 20, subject: 'AAA' },
-    { code: 'cash_missing', severity: 'info', label_ko: '현금 미입력', detail: '현금을 적지 않아 투자금 기준으로 계산했습니다', value: null, limit: null, subject: null },
+    { code: 'position_over_cap', severity: 'warn', label_ko: '한 종목 최대 비중 넘음', detail: 'AAA 비중 70.0%가 한 종목 최대 비중 20%를 넘어요', value: 70, limit: 20, subject: 'AAA' },
+    { code: 'cash_missing', severity: 'info', label_ko: '현금을 적지 않음', detail: '현금을 적지 않아 투자금 기준으로 계산했습니다', value: null, limit: null, subject: null },
+    { code: 'targets_scaled', severity: 'info', label_ko: '종목 목표 줄여 적용', detail: '주식 종목 목표의 합이 주식 전체 목표를 넘어 비례로 줄여 적용했어요', value: null, limit: null, subject: 'stock' },
   ],
   caveats: ['과거 데이터로 추정한 값이며, 과거는 미래를 보장하지 않습니다.'],
 }
@@ -145,10 +158,11 @@ const patterns: CoachPatterns = {
   window_end: '2026-10-16',
   trades_considered: 5,
   trades_without_bars: 0,
+  trades_date_estimated: 0,
   patterns: [
     {
-      code: 'chasing_buy', label_ko: '급등 뒤 매수', count: 1, detail: '매수 전 20봉 동안 15% 넘게 오른 뒤 산 거래', months: [],
-      trades: [{ code: 'chasing_buy', label_ko: '급등 뒤 매수', trade_id: 7, symbol: 'AAA', date: '2026-03-03', detail: '매수 전 20봉 동안 +17.9% 오른 뒤 샀습니다', value: 17.9 }],
+      code: 'chasing_buy', label_ko: '급등 뒤 매수', count: 1, detail: '매수 전 20거래일 동안 15% 넘게 오른 뒤 산 거래', months: [],
+      trades: [{ code: 'chasing_buy', label_ko: '급등 뒤 매수', trade_id: 7, symbol: 'AAA', date: '2026-03-03', detail: '매수 전 20거래일 동안 +17.9% 오른 뒤 샀습니다', value: 17.9 }],
     },
     { code: 'averaging_down_below_cut', label_ko: '손절선 아래 물타기', count: 0, detail: '평균단가 기준 손절선 아래에서 추가로 산 거래', trades: [], months: [] },
     { code: 'quick_rebuy_after_loss', label_ko: '손실 매도 뒤 재매수', count: 0, detail: '손실로 판 뒤 10일 안에 같은 종목을 다시 산 거래', trades: [], months: [] },
@@ -201,6 +215,7 @@ const state: {
   patterns: Q<CoachPatterns>
   review: Q<CoachReview>
   reviewMonth?: string
+  whatIfInput?: WhatIfInput
 } = { policy: unset, check: undefined, diagnosis: {}, rebalance: {}, patterns: {}, review: {} }
 const save = vi.fn(async (body: CoachPolicyInput) => body)
 const reset = vi.fn()
@@ -216,6 +231,11 @@ vi.mock('../api/hooks', () => ({
   useCoachReview: (month?: string) => {
     state.reviewMonth = month
     return state.review
+  },
+  // Asked only after "다시 계산"; the page test checks that nothing is asked before that.
+  useWhatIf: (input?: WhatIfInput) => {
+    state.whatIfInput = input
+    return { data: undefined, error: null, isPlaceholderData: false, refetch: vi.fn() }
   },
 }))
 
@@ -241,6 +261,7 @@ function resetState() {
   state.rebalance = { data: { ...rebalance, empty: true } }
   state.patterns = { data: { ...patterns, empty: true } }
   state.review = { data: { ...review, empty: true } }
+  state.whatIfInput = undefined
 }
 
 describe('Coach page: policy form', () => {
@@ -250,15 +271,17 @@ describe('Coach page: policy form', () => {
   it('shows the defaults with the intro, the "not saved yet" note, the cash note and the disclaimer', () => {
     renderPage()
     expect(screen.getByRole('heading', { name: '포트폴리오 코치' })).toBeInTheDocument()
-    expect(screen.getByText(/예측·종목 추천·투자 조언이 아니며/)).toBeInTheDocument()
+    expect(screen.getByText(/예측이나 종목 추천이 아니며/)).toBeInTheDocument()
     expect(screen.getByRole('status')).toHaveTextContent('기본값을 보여 줍니다')
-    expect(field('종목 하나의 비중 상한 (%)')).toHaveValue('20')
+    expect(field('한 종목 최대 비중 (%)')).toHaveValue('20')
     expect(field('주식 목표 비중 (%)')).toHaveValue('80')
     expect(field('목표 금액 (만원)')).toHaveValue('')
     expect(screen.getByText(/합 100%/)).toBeInTheDocument()
     expect(screen.getByText(/현금은 이 앱이 알 수 없어 직접 적습니다/)).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '규칙 페이지에서' })).toHaveAttribute('href', '/rules')
-    expect(screen.getByText('투자 조언이 아닙니다. 수수료·세금 미포함.')).toBeInTheDocument()
+    // "Not advice" is the frame footer's, once per screen (ISSUE-077); the page keeps its fee note.
+    expect(screen.getByText('금액은 수수료·세금을 빼고 계산했어요.')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('투자 조언')
     // Real trading is shown read-only, and off.
     expect(screen.getByText('실매매 꺼짐')).toBeInTheDocument()
     expect(screen.getByText('킬스위치 꺼짐')).toBeInTheDocument()
@@ -278,7 +301,7 @@ describe('Coach page: policy form', () => {
     type('목표 금액 (만원)', '1000')
     type('목표일', '2030-01-01')
     type('월 적립 (만원)', '30.5')
-    type('견딜 수 있는 최대 낙폭 (%)', '15')
+    type('견딜 수 있는 하락 (%)', '15')
     type('주식 목표 비중 (%)', '60')
     type('현금 목표 비중 (%)', '20')
     type('원화 현금 (원)', '1500000')
@@ -314,11 +337,11 @@ describe('Coach page: policy form', () => {
     }
     renderPage()
     expect(screen.queryByText(/기본값을 보여 줍니다/)).not.toBeInTheDocument()
-    expect(field('종목 하나의 비중 상한 (%)')).toHaveValue('12.5')
+    expect(field('한 종목 최대 비중 (%)')).toHaveValue('12.5')
     expect(field('목표 금액 (만원)')).toHaveValue('5000')
     expect(screen.getByText(/현금 기준일이 30일 넘게 지났습니다/)).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: '기본값으로 되돌리기' }))
-    expect(field('종목 하나의 비중 상한 (%)')).toHaveValue('20')
+    expect(field('한 종목 최대 비중 (%)')).toHaveValue('20')
     expect(field('목표 금액 (만원)')).toHaveValue('')
     // The cash record is the user's data and stays.
     expect(field('원화 현금 (원)')).toHaveValue('100')
@@ -386,7 +409,15 @@ describe('Coach page: checks', () => {
 
   it('renders the diagnosis tiles, violations, past-window phrases, checklists and the missing-cash note', () => {
     state.diagnosis = { data: diagnosis }
-    state.check = { kill_switch: killOff, live_trading: false, checks: [{ status: 'cut' }] } as unknown as RuleCheckAll
+    // One holding past its stop line and one flagged by the trend only, as the backend marks them.
+    state.check = {
+      kill_switch: killOff,
+      live_trading: false,
+      checks: [
+        { status: 'cut', chip_ko: '팔지 다시 볼 때', label_ko: '손절선 아래', below_stop: true, triggers: [{ code: 'cut_loss' }] },
+        { status: 'cut', chip_ko: '팔지 다시 볼 때', label_ko: '60일 평균 아래', below_stop: false, triggers: [{ code: 'below_ma' }] },
+      ],
+    } as unknown as RuleCheckAll
     renderPage()
     expect(screen.getByText('총자산')).toBeInTheDocument()
     expect(screen.getByText(/현금 미입력 · 투자금만/)).toBeInTheDocument()
@@ -396,23 +427,60 @@ describe('Coach page: checks', () => {
     expect(screen.getByText('−31.4%')).toBeInTheDocument()
     expect(screen.getByText(/견딜 수 있다고 적은 값은 −20%이고, 그보다 깊어요/)).toBeInTheDocument()
     expect(screen.getByText('정책 위반 1건')).toBeInTheDocument()
-    expect(screen.getByText(/AAA 비중 70.0%가 상한 20%를 넘음/)).toBeInTheDocument()
-    expect(screen.getByText(/참고 · 현금 미입력/)).toBeInTheDocument()
+    expect(screen.getByText(/AAA 비중 70.0%가 한 종목 최대 비중 20%를 넘어요/)).toBeInTheDocument()
+    // Violations in the shared status words: past my line, could not check, or a plain note.
+    expect(screen.getByText('기준 넘음 · 한 종목 최대 비중 넘음')).toHaveClass('bg-warn-soft')
+    expect(screen.getByText('확인 못 함 · 현금을 적지 않음')).toHaveClass('border-dashed')
+    const note = screen.getByText('종목 목표 줄여 적용')
+    expect(note).toHaveClass('bg-fill')
+    expect(note.textContent).not.toMatch(/기준|확인 못 함/)
     // Past-window figures carry no arrow.
     expect(screen.getByText('−31.4%').textContent).not.toMatch(/[▲▼]/)
-    expect(screen.getByText(/과거는 미래를 보장하지 않습니다/)).toBeInTheDocument()
+    // Under the swing shares and again in the diagnosis caveats.
+    expect(screen.getAllByText(/과거는 미래를 보장하지 않습니다/)).toHaveLength(2)
     // Correlation table with the number in every cell, beta sentence, actual drawdown.
     const table = screen.getByRole('table', { name: '종목 간 상관' })
     expect(within(table).getAllByText('0.42')).toHaveLength(2) // symmetric, a number in every cell
     expect(screen.getByText(/SPY가 1% 움직일 때 평균 1.10% 움직였어요/)).toBeInTheDocument()
     expect(screen.getByText('−9.1%')).toBeInTheDocument()
-    expect(screen.getByText(/지금 고점 대비 −2.2% · 허용 −20%/)).toBeInTheDocument()
+    expect(screen.getByText(/지금 고점 대비 −2.2% · 견딜 수 있는 하락 −20%/)).toBeInTheDocument()
     // Checklists built from the diagnosis and the rule check.
     expect(screen.getByText('사기 전에')).toBeInTheDocument()
     expect(screen.getByText('손실 중일 때')).toBeInTheDocument()
-    expect(screen.getByText(/손절 검토 1종목/)).toBeInTheDocument()
+    // Counted as the home row and the chips count: the stop line and the trend apart (ISSUE-064).
+    expect(screen.getByText(/손절선 아래 1종목 · 60일 평균 아래 1종목 — 규칙 페이지에서 확인하세요/)).toBeInTheDocument()
+    expect(screen.queryByText(/손절선 아래 2종목/)).toBeNull()
     expect(screen.getByText(/판단 크기를 줄이는 것은 일반 원칙입니다/)).toBeInTheDocument()
     expect(screen.getByText(/현금을 적지 않아 확인할 수 없어요/)).toBeInTheDocument()
+    // Checklist lines in the same four words; the reminder line has none.
+    expect(screen.getByText('확인 못 함 · 현금 여유')).toBeInTheDocument()
+    expect(screen.getByText('기준 넘음 · 발동한 내 규칙')).toBeInTheDocument()
+    expect(screen.getByText('판단 크기 줄이기')).toHaveClass('bg-fill')
+  })
+
+  it('puts the swing shares and the what-if form right after the tiles, and asks nothing until 다시 계산', () => {
+    state.diagnosis = { data: diagnosis }
+    state.check = { kill_switch: killOff, live_trading: false, checks: [] } as unknown as RuleCheckAll
+    renderPage()
+    const share = screen.getByRole('region', { name: '어느 종목이 흔들림을 만드나' })
+    // After the swing tile and before the violations: the block explains the tile above it.
+    const tile = screen.getByText('±1,000만원')
+    const violations = screen.getByText('정책 위반 1건')
+    expect(tile.compareDocumentPosition(share) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(share.compareDocumentPosition(violations) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(within(share).getByText('BBB는 비중은 30%인데 흔들림의 55%를 만들어요.')).toBeInTheDocument()
+    expect(within(share).getByText('비중 70.0% · 흔들림 몫 45.0%')).toBeInTheDocument()
+    expect(share.innerHTML).not.toMatch(/text-(gain|loss)|[▲▼]/)
+
+    // The form starts from today's weights and nothing is requested while typing.
+    expect(screen.getByText('비중을 바꿔 보면')).toBeInTheDocument()
+    const aaa = field('AAA 바꾼 비중 (%)')
+    expect(aaa).toHaveValue('70')
+    fireEvent.change(aaa, { target: { value: '40' } })
+    expect(screen.getByText('합계 70% · 나머지 30%는 현금으로 계산')).toBeInTheDocument()
+    expect(state.whatIfInput).toBeUndefined()
+    fireEvent.click(screen.getByRole('button', { name: '다시 계산' }))
+    expect(state.whatIfInput).toEqual({ symbols: ['AAA', 'BBB-USD'], weights: [40, 30] })
   })
 
   it('shows the server reason, as a note, when the real curve was not computed', () => {
@@ -422,7 +490,7 @@ describe('Coach page: checks', () => {
     renderPage()
     // Once in the "실제 추이의 낙폭" disclosure, once in the in-loss checklist.
     expect(screen.getAllByText(reason)).toHaveLength(2)
-    expect(screen.getByText(/참고 · 낙폭 vs 허용 낙폭/)).toBeInTheDocument()
+    expect(screen.getByText('확인 못 함 · 고점 대비 하락 vs 견딜 수 있는 하락')).toBeInTheDocument()
     expect(screen.queryByText(/지금 고점 대비/)).not.toBeInTheDocument()
     expect(screen.queryByText('−9.1%')).not.toBeInTheDocument()
   })
@@ -439,7 +507,9 @@ describe('Coach page: checks', () => {
     expect(screen.getByText('상한 적용')).toBeInTheDocument()
     expect(screen.getByText(/현금 기록이 없어 매도 대금 범위에서만/)).toBeInTheDocument()
     expect(screen.getByText(/남는 매도 대금 2,400만원/)).toBeInTheDocument()
-    expect(screen.getAllByText('투자 조언이 아닙니다. 수수료·세금 미포함.').length).toBeGreaterThanOrEqual(2)
+    // The server's disclaimer without its "not advice" sentence, which is the frame footer's (ISSUE-077).
+    expect(screen.getByText('수수료·세금 미포함.')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('투자 조언')
     expect(document.body.textContent).not.toMatch(/사세요|파세요|추천해/)
   })
 
@@ -453,7 +523,7 @@ describe('Coach page: checks', () => {
     expect(screen.getByText('거래 횟수 급증 1건')).toBeInTheDocument()
     expect(screen.getByText('2026년 3월')).toBeInTheDocument()
     expect(screen.getByText(/가장 많이 거래한 달은 2026년 3월 7건/)).toBeInTheDocument()
-    expect(screen.getByText(/매수 전 20봉 동안 \+17.9% 오른 뒤 샀습니다/)).toBeInTheDocument()
+    expect(screen.getByText(/매수 전 20거래일 동안 \+17.9% 오른 뒤 샀습니다/)).toBeInTheDocument()
     expect(screen.getByText('손절선 아래 보유 지속 0종목')).toBeInTheDocument()
   })
 
@@ -462,15 +532,16 @@ describe('Coach page: checks', () => {
       data: {
         ...patterns,
         rule_lag: [
-          { symbol: 'AAA', currency: 'USD', cut_price: 120, days: 12, since: '2026-09-01', last_close: 100, since_window_start: false },
-          { symbol: 'BBB-USD', currency: 'KRW', cut_price: 60_000_000, days: 282, since: '2025-09-01', last_close: 50_000_000, since_window_start: true },
+          { symbol: 'AAA', currency: 'USD', cut_price: 120, days: 12, since: '2026-09-01', last_close: 100, since_window_start: false, day_unit_ko: '거래일' },
+          { symbol: 'BBB-USD', currency: 'KRW', cut_price: 60_000_000, days: 282, since: '2025-09-01', last_close: 50_000_000, since_window_start: true, day_unit_ko: '일' },
         ],
       },
     }
     renderPage()
     expect(screen.getByText('손절선 아래 보유 지속 2종목')).toBeInTheDocument()
-    expect(screen.getByText('AAA: 2026년 9월 1일부터 12봉째 손절 검토 가격 아래 ($120.00)')).toBeInTheDocument()
-    expect(screen.getByText('BBB: 2025년 9월 1일부터 282봉 이상 (조회 범위 처음부터) 손절 검토 가격 아래 (60,000,000원)')).toBeInTheDocument()
+    expect(screen.getByText('AAA: 2026년 9월 1일부터 12거래일째 손절선 아래 ($120.00)')).toBeInTheDocument()
+    // A coin trades every day: days, not trading days (ISSUE-075).
+    expect(screen.getByText('BBB: 2025년 9월 1일부터 282일 이상 (조회 범위 처음부터) 손절선 아래 (60,000,000원)')).toBeInTheDocument()
   })
 
   it('renders the monthly review with a month picker and coloured realized figures only', () => {

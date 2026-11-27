@@ -83,6 +83,31 @@ describe('wording rules', () => {
     expect(AUTH_TEXT.tooManyRequests).toBe('요청이 많아요. 잠시 뒤 다시 시도해 주세요')
   })
 
+  it('tells a guest where things happen, in words a guest can act on', () => {
+    expect(AUTH_TEXT.guestRoomNotice).toBe('체험용 방이에요. 여기에 넣은 종목은 이 방을 연 사람의 PC에 저장돼요.')
+    expect(AUTH_TEXT.guestReaderLine).toBe('사진은 이 방을 연 사람의 PC에서 읽고, 저장하지 않아요.')
+    expect(AUTH_TEXT.guestReaderUnavailable).toBe(
+      "지금은 사진 읽기를 쓸 수 없어요. '직접 입력'에서 종목과 수량을 넣어 주세요.",
+    )
+    expect(AUTH_TEXT.guestNoTraining).toBe(
+      '체험방에서는 예측 모델 학습을 시작할 수 없어요. 이 방을 연 사람이 학습해 두면 여기에 보여요.',
+    )
+    const guest = [
+      AUTH_TEXT.guestRoomNotice,
+      AUTH_TEXT.guestReaderLine,
+      AUTH_TEXT.guestReaderUnavailable,
+      AUTH_TEXT.guestNoTraining,
+    ]
+    for (const s of guest) {
+      // Not the owner's point of view, and nothing only the owner could do.
+      expect(s, s).not.toMatch(/내 PC|내 컴퓨터|컴퓨터 밖|backend|\.env|터미널|Ollama|ollama|다시 시작|AM_|API/)
+      // A room is not the demo: nothing here says saving is off.
+      expect(s, s).not.toMatch(/데모|막혀|저장·수정할 수 없/)
+    }
+    // The photo is said to leave the phone: read on the room owner's PC, not "never leaves".
+    expect(AUTH_TEXT.guestReaderLine).toContain('이 방을 연 사람의 PC에서')
+  })
+
   it('never uses the banned words or a gain/loss cue', () => {
     for (const s of sentences) {
       expect(s).not.toMatch(/추천|사세요|파세요|오를|예상 수익/)

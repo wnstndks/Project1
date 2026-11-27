@@ -25,6 +25,7 @@ from app.services.corporate_actions import CorporateActionService
 from app.services.events import EventService
 from app.services.forecasts import ForecastService, ForecastTraining
 from app.services.fundamentals import FundamentalsService
+from app.services.glossary import GlossaryService
 from app.services.guru_compare import GuruCompareService
 from app.services.gurus import GuruService
 from app.services.learn import LearnService
@@ -41,6 +42,7 @@ from app.services.screenshot_extractor import (
     OllamaExtractor,
 )
 from app.services.statement_import import StatementImportService
+from app.services.stress import StressService
 from app.services.transactions import TransactionService
 
 
@@ -259,6 +261,16 @@ def get_coach_service(
     return CoachService(db, market, portfolio, rules, benchmarks, settings)
 
 
+def get_stress_service(
+    db: Session = Depends(get_db),
+    market: MarketDataService = Depends(get_market_service),
+    coach: CoachService = Depends(get_coach_service),
+) -> StressService:
+    """Past crashes applied to today's holdings (plan M-B), on the coach's holding values
+    and policy."""
+    return StressService(db, market, coach)
+
+
 def get_learn_service(
     db: Session = Depends(get_db),
     market: MarketDataService = Depends(get_market_service),
@@ -275,6 +287,17 @@ def get_learn_service(
     source = "fake" if settings.market_provider == "fake" else "yfinance"
     events = EventService(db, provider, source=source)
     return LearnService(db, coach, rules, events=events, settings=settings)
+
+
+def get_glossary_service(
+    portfolio: PortfolioService = Depends(get_portfolio_service),
+    benchmarks: BenchmarkService = Depends(get_benchmark_service),
+    coach: CoachService = Depends(get_coach_service),
+    stress: StressService = Depends(get_stress_service),
+) -> GlossaryService:
+    """The glossary cards and their "내 돈으로 보면" lines (plan L-2), built from the same
+    portfolio, benchmark, coach and stress services as their own pages."""
+    return GlossaryService(portfolio, benchmarks, coach, stress)
 
 
 def get_fundamentals_service(

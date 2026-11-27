@@ -170,11 +170,9 @@ export function PortfolioForecastCard({ usdKrw }: { usdKrw: number }) {
         </div>
       </div>
 
-      {/* Always visible, not only inside the fold: the model's standing and the disclaimer. */}
-      <p className="text-xs text-muted">
-        {status.data && `${modelStatusSentence(status.data.live ?? null)} `}
-        투자 조언이 아닙니다.
-      </p>
+      {/* Always visible, not only inside the fold: the model's standing. "Not advice" is the
+          frame footer's, once per screen (ISSUE-077). */}
+      {status.data && <p className="text-xs text-muted">{modelStatusSentence(status.data.live ?? null)}</p>}
 
       <Disclosure summary="기간별 예상 자세히">
         <div className="space-y-3">

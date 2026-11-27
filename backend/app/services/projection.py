@@ -11,6 +11,7 @@ Model
 - Everything is in KRW at today's USD/KRW rate (currency risk is not simulated).
 """
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 
@@ -148,14 +149,22 @@ def simulate(
 
 
 class ProjectionService:
-    def __init__(self, market: MarketDataService, portfolio: PortfolioService) -> None:
+    def __init__(
+        self,
+        market: MarketDataService,
+        portfolio: PortfolioService,
+        today: Callable[[], date] = date.today,
+    ) -> None:
+        """`today` is the day the price history is counted back from (tests pin it to the
+        day their fake prices end)."""
         self.market = market
         self.portfolio = portfolio
+        self.today = today
 
     def assumptions(self) -> Assumptions:
         holdings = self.portfolio.holdings()
         usd_krw = self.market.usd_krw().price
-        start = date.today() - timedelta(days=365 * LOOKBACK_YEARS)
+        start = self.today() - timedelta(days=365 * LOOKBACK_YEARS)
 
         class_returns: dict[AssetType, pd.Series] = {}
         stats: dict[AssetType, ClassStats] = {}

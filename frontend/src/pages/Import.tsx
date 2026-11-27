@@ -1,5 +1,5 @@
-import { useState, type DragEvent, type FormEvent, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import { useEffect, useRef, useState, type DragEvent, type FormEvent, type ReactNode } from 'react'
+import { useLocation, useNavigate } from 'react-router-dom'
 
 import type { AssetType, Currency, ImportPreview, ImportPreviewRow, ImportStatus } from '../api/client'
 import {
@@ -9,10 +9,23 @@ import {
   usePreviewScreenshots,
   useSupportedCrypto,
 } from '../api/hooks'
-import { Card, ErrorBox, Muted, SegmentedControl } from '../components/ui'
+import { Card, CARD_BLEED, CARD_PX, ErrorBox, Muted, SegmentedControl } from '../components/ui'
 import { AUTH_TEXT } from '../lib/auth'
 import { displaySymbol, formatKrw, formatQty, isoDate } from '../lib/format'
-import { useDemoMode } from '../lib/session'
+import {
+  DATE_ESTIMATES,
+  DATE_GROUP_ORDER,
+  dateQuestion,
+  datePickReason,
+  estimatedDate,
+  IMPORT_DATE_TEXT,
+  isEstimate,
+  type DateEstimate,
+  type DateGroup,
+} from '../lib/importDates'
+import { IMPORT_TEXT } from '../lib/importPage'
+import { useDemoMode, useGuestRoom } from '../lib/session'
+import { WELCOME_PATH } from '../lib/welcome'
 
 const MAX_FILES = 5
 
@@ -53,6 +66,21 @@ function toEditable(r: ImportPreviewRow): EditableRow {
 }
 
 /**
+ * The won purchase amount to send with a row, so the server can keep it exact on a past date:
+ * only for a dollar row whose price the preview derived from that amount at today's rate (a
+ * Toss-style screen), with no rate of its own, recorded as the whole row (not the extra units of
+ * a symbol already held), and with the quantity and price left as previewed. Anything the user
+ * changed is sent as typed. The server re-derives price and rate at the trade date (ISSUE-069).
+ */
+function wonCostToKeep(r: EditableRow): string | null {
+  const s = r.source
+  if (r.currency !== 'USD' || !s.price_estimated || s.cost_krw == null || s.implied_fx != null) return null
+  if (r.fx_rate.trim() !== '' || s.diff === 'different') return null
+  if (r.quantity !== String(s.quantity ?? '') || r.price !== String(s.avg_price ?? '')) return null
+  return String(s.cost_krw)
+}
+
+/**
  * Rows are keyed by the resolved symbol: adding a symbol again, or recognizing a screenshot that
  * shows one already typed in, replaces the earlier row instead of listing it twice. Rows whose
  * ticker could not be resolved have no key and are appended.
@@ -75,10 +103,24 @@ export function Import() {
   const commit = useCommitImport()
   // The read-only demo neither reads screenshots nor records anything.
   const demo = useDemoMode()
+  // A guest room (D-038) works like the owner's instance; only two sentences differ, because the
+  // guest's photo is read on the room owner's PC and the guest cannot set the reader up.
+  const guest = useGuestRoom()
+  const navigate = useNavigate()
+  const { hash } = useLocation()
+  const manualRef = useRef<HTMLDivElement>(null)
+  // The router does not scroll to a hash itself; `#manual` comes from the home start card.
+  useEffect(() => {
+    if (hash === '#manual') manualRef.current?.scrollIntoView({ block: 'start' })
+  }, [hash])
   const [rows, setRows] = useState<EditableRow[]>([])
   const [today] = useState(() => isoDate(new Date()))
-  const [tradeDate, setTradeDate] = useState(today)
+  // "대략 언제 샀어요?", asked per group (stocks, coins). No default: "모름(오늘)" is picked like
+  // any other answer, and 기록하기 waits until every group in the batch has one.
+  const [dates, setDates] = useState<Record<DateGroup, DatePick>>({ stock: NO_PICK, crypto: NO_PICK })
   const [created, setCreated] = useState<number | null>(null)
+
+  const setPick = (group: DateGroup, pick: DatePick) => setDates((d) => ({ ...d, [group]: pick }))
 
   const addFiles = (list: FileList | null) => {
     if (!list) return
@@ -125,38 +167,59 @@ export function Import() {
     setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)))
 
   const selected = rows.filter((r) => r.include)
-  const submit = () =>
+  // The groups asked about: those with a ticked row (or, before any is ticked, any row).
+  const asked = DATE_GROUP_ORDER.filter((g) => (selected.length > 0 ? selected : rows).some((r) => r.asset_type === g))
+  const mixed = asked.length > 1
+  const missing = asked.filter((g) => dates[g].date === '')
+  const reason = selected.length > 0 ? datePickReason(missing, mixed) : undefined
+
+  /**
+   * One request, all or nothing: every row carries its own group's date and whether it was a rough
+   * pick (the server takes a date per row). The request-level date is only the server's fallback
+   * for a row without one; every row here has its own. On an error nothing was written and every
+   * row stays on screen.
+   */
+  const submit = () => {
+    const first = dates[asked[0]]
     commit.mutate(
       {
-        trade_date: tradeDate,
-        rows: selected.map((r) => ({
-          asset_type: r.asset_type,
-          symbol: r.symbol,
-          quantity: r.quantity,
-          currency: r.currency,
-          price: r.price,
-          fx_rate: r.currency === 'KRW' ? null : r.fx_rate || null,
-        })),
+        trade_date: first.date,
+        date_estimated: isEstimate(first.estimate),
+        rows: selected.map((r) => {
+          const pick = dates[r.asset_type as DateGroup]
+          return {
+            asset_type: r.asset_type,
+            symbol: r.symbol,
+            quantity: r.quantity,
+            currency: r.currency,
+            price: r.price,
+            fx_rate: r.currency === 'KRW' ? null : r.fx_rate || null,
+            cost_krw: wonCostToKeep(r),
+            trade_date: pick.date,
+            date_estimated: isEstimate(pick.estimate),
+          }
+        }),
       },
       {
         onSuccess: (res) => {
+          setRows((rs) => rs.filter((r) => !selected.includes(r)))
           setCreated(res.created)
-          setRows([])
           clearFiles()
+          // Straight to the summary of what was just put in, instead of staying on this form.
+          navigate(WELCOME_PATH)
         },
       },
     )
+  }
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold">보유 종목 가져오기</h1>
-        <p className="mt-1 text-sm text-ink-2">
-          증권사·거래소 앱의 해외주식/코인 잔고 화면을 캡처해 올리거나, 종목과 수량을 직접 입력하세요. 두 방법
-          모두 아래 확인 표에 모이고, 고친 뒤 한 번에 가져옵니다. 토스증권처럼 평균단가가 없는 화면은 평가금액과
-          평가손익으로 단가를 계산하고, 직접 입력에서 평균단가를 비우면 현재가로 채웁니다. 매수일은 화면에 없으니
-          아래 날짜를 실제 매수일로 바꿔 주세요.
+        <h1 className="text-2xl font-semibold">{IMPORT_TEXT.title}</h1>
+        <p className="mt-2 text-[15px] leading-6 font-semibold text-ink" data-testid="import-trust">
+          {IMPORT_TEXT.trust}
         </p>
+        <p className="mt-1 text-[14px] leading-6 text-ink-2">{IMPORT_TEXT.intro}</p>
         {demo && (
           <p role="status" className="mt-2 text-sm font-medium text-ink">
             {AUTH_TEXT.demoReadOnly}
@@ -164,18 +227,15 @@ export function Import() {
         )}
       </div>
 
-      {created !== null && (
-        <div className="rounded-lg border border-line bg-surface px-4 py-3 text-sm">
-          {created}개 종목을 가져왔습니다.{' '}
-          <Link to="/" className="text-accent underline">홈</Link>에서 확인하거나{' '}
-          <Link to="/projection" className="text-accent underline">장기 시뮬레이션</Link>을 돌려 보세요.
-        </div>
-      )}
-
       <div className="grid gap-6 lg:grid-cols-2">
         <Card title="1. 스크린샷 선택">
           {status.data && !status.data.configured ? (
-            <SetupNeeded status={status.data} />
+            guest ? (
+              // No setup steps and no server message: they are about a PC the guest cannot reach.
+              <p className="text-sm text-ink-2">{AUTH_TEXT.guestReaderUnavailable}</p>
+            ) : (
+              <SetupNeeded status={status.data} />
+            )
           ) : (
             <>
               <label
@@ -183,8 +243,8 @@ export function Import() {
                 onDrop={onDrop}
                 className="flex cursor-pointer flex-col items-center justify-center rounded-xl border-2 border-dashed border-line px-6 py-10 text-center hover:bg-hover focus-within:ring-2 focus-within:ring-accent"
               >
-                <span className="text-sm font-medium">이미지를 끌어다 놓거나 클릭해서 선택</span>
-                <span className="mt-1 text-xs text-muted">PNG·JPEG, 한 번에 최대 {MAX_FILES}장, 장당 10MB 이하</span>
+                <span className="text-[15px] font-medium">{IMPORT_TEXT.pick}</span>
+                <span className="mt-1 text-[13px] text-muted">{IMPORT_TEXT.pickHint}</span>
                 <input
                   type="file"
                   accept="image/png,image/jpeg,image/webp"
@@ -215,12 +275,16 @@ export function Import() {
                 >
                   {preview.isPending ? '읽는 중… (처음엔 30초 정도)' : '보유 종목 읽기'}
                 </button>
-                <span className="text-xs text-muted">
+                {/* Who reads the picture, without a model name. The owner's line ("이 PC… 밖으로
+                    보내지 않아요") would be false for a guest: their photo travels to the room owner's PC. */}
+                <span className="text-[13px] text-muted">
                   {status.data?.engine === 'claude'
-                    ? '이미지는 인식을 위해 Anthropic API로 전송되며 이 앱에 저장되지 않습니다.'
+                    ? IMPORT_TEXT.readerClaude
                     : status.data?.engine === 'ollama'
-                      ? `내 PC의 AI(${status.data.model})가 읽습니다. 이미지는 컴퓨터 밖으로 나가지 않습니다.`
-                      : '데모 모드: 실제 이미지를 읽지 않고 예시 결과를 보여줍니다.'}
+                      ? guest
+                        ? AUTH_TEXT.guestReaderLine
+                        : IMPORT_TEXT.readerLocal
+                      : IMPORT_TEXT.readerDemo}
                 </span>
               </div>
               {preview.error && (
@@ -232,9 +296,12 @@ export function Import() {
           )}
         </Card>
 
-        <Card title="또는 직접 입력">
-          <ManualEntry onAdd={addManual} />
-        </Card>
+        {/* `#manual`: the home start card's "직접 입력" opens the page here. */}
+        <div id="manual" ref={manualRef} className="scroll-mt-4">
+          <Card title="또는 직접 입력">
+            <ManualEntry onAdd={addManual} />
+          </Card>
+        </div>
       </div>
 
       {preview.data && rows.length === 0 && created === null && !preview.isPending && (
@@ -245,104 +312,51 @@ export function Import() {
 
       {rows.length > 0 && (
         <Card
-          title={`2. 확인 및 수정${preview.data?.broker ? ` · ${preview.data.broker}` : ''}`}
+          title={`${IMPORT_TEXT.reviewTitle}${preview.data?.broker ? ` · ${preview.data.broker}` : ''}`}
         >
-          <div className="-mx-5 overflow-x-auto">
-            <table className="num w-full min-w-[880px] text-sm">
-              <thead>
-                <tr className="border-b border-line text-left text-xs text-muted">
-                  <th className="px-5 py-2 font-medium">가져오기</th>
-                  <th className="px-3 py-2 font-medium">이름</th>
-                  <th className="px-3 py-2 font-medium">티커</th>
-                  <th className="px-3 py-2 font-medium">수량</th>
-                  <th className="px-3 py-2 font-medium">평균단가</th>
-                  <th className="px-3 py-2 font-medium">매입 환율</th>
-                  <th className="px-5 py-2 font-medium">상태</th>
-                </tr>
-              </thead>
-              <tbody>
-                {rows.map((r, i) => (
-                  <tr key={i} className="border-b border-line align-top last:border-0">
-                    <td className="px-5 py-2">
-                      <input
-                        type="checkbox"
-                        aria-label={`${r.name} 가져오기`}
-                        checked={r.include}
-                        onChange={(e) => update(i, { include: e.target.checked })}
-                      />
-                    </td>
-                    <td className="px-3 py-2">
-                      <div>{r.name}</div>
-                      <div className="text-xs text-muted">
-                        {r.asset_type === 'crypto' ? '코인' : '주식'}
-                        {r.source.origin === 'manual' && ' · 직접 입력'}
-                      </div>
-                    </td>
-                    <td className="px-3 py-2">
-                      <CellInput value={r.symbol} onChange={(v) => update(i, { symbol: v.toUpperCase() })} width="w-24" />
-                      {r.source.ticker_guessed && r.source.symbol && (
-                        <div className="mt-1 text-[11px] text-muted">이름으로 추정 · 확인 필요</div>
-                      )}
-                    </td>
-                    <td className="px-3 py-2">
-                      <CellInput value={r.quantity} onChange={(v) => update(i, { quantity: v })} />
-                    </td>
-                    <td className="px-3 py-2">
-                      <CellInput value={r.price} onChange={(v) => update(i, { price: v })} />
-                      <div className="mt-1 text-[11px] text-muted">{r.currency}</div>
-                      {r.source.price_estimated && (
-                        // The backend says how it got the price (market value - P&L, cost / rate,
-                        // the current price for a typed-in row without one, ...).
-                        <div className="mt-1 max-w-56 text-[11px] text-muted">
-                          {r.source.message ?? '원화 매입금액÷오늘 환율로 추정'}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-3 py-2">
-                      {r.currency === 'KRW' ? (
-                        <span className="text-xs text-muted">원화 거래</span>
-                      ) : (
-                        <CellInput value={r.fx_rate} onChange={(v) => update(i, { fx_rate: v })} placeholder="자동" />
-                      )}
-                      {r.source.cost_krw != null && (
-                        <div className="mt-1 text-[11px] text-muted">매입 {formatKrw(r.source.cost_krw)}</div>
-                      )}
-                    </td>
-                    <td className="px-5 py-2 text-xs">
-                      <RowStatus row={r.source} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          {/* One card per row at every width: the fields wrap instead of a wide table that
+              scrolled sideways on a phone (persona review). */}
+          <ul className={`${CARD_BLEED} divide-y divide-line border-y border-line`} aria-label={IMPORT_TEXT.reviewTitle}>
+            {rows.map((r, i) => (
+              <ReviewRow key={i} row={r} onChange={(patch) => update(i, patch)} />
+            ))}
+          </ul>
+
+          {/* A screenshot has no buy date: asked per group, a mixed batch once for stocks and
+              once for coins. */}
+          <div className="mt-5 space-y-5">
+            {asked.map((group) => (
+              <DateQuestion
+                key={group}
+                group={group}
+                mixed={mixed}
+                today={today}
+                pick={dates[group]}
+                onPick={(pick) => setPick(group, pick)}
+              />
+            ))}
           </div>
 
-          <div className="mt-4 flex flex-wrap items-end gap-4">
-            <label className="block">
-              <span className="mb-1 block text-xs text-muted">매수일로 기록할 날짜</span>
-              <input
-                type="date"
-                max={today}
-                value={tradeDate}
-                onChange={(e) => setTradeDate(e.target.value)}
-                className="rounded-lg border border-line bg-surface px-3 py-2 text-sm"
-              />
-            </label>
+          <div className="mt-5 flex flex-wrap items-center gap-x-4 gap-y-2">
             <button
               type="button"
-              disabled={selected.length === 0 || commit.isPending || demo}
+              disabled={selected.length === 0 || commit.isPending || demo || missing.length > 0}
               title={demo ? AUTH_TEXT.demoReadOnly : undefined}
+              aria-describedby={reason ? 'import-commit-reason' : undefined}
               onClick={submit}
-              className="rounded-lg bg-ink px-4 py-2 text-sm font-medium text-surface disabled:opacity-50"
+              className="min-h-11 rounded-xl bg-ink px-5 text-[15px] font-semibold text-surface disabled:opacity-50"
             >
-              {selected.length}개 종목 가져오기
+              {IMPORT_TEXT.commit(selected.length)}
             </button>
+            {reason && (
+              <p id="import-commit-reason" className="text-[14px] text-ink-2">
+                {reason}
+              </p>
+            )}
           </div>
-          <p className="mt-2 text-xs text-muted">
-            스크린샷과 직접 입력에는 매수일이 없어 위 날짜가 모든 종목의 매수일로 기록됩니다. 실제 매수일로 바꿔야
-            자산 추이가 그려집니다(모르면 오늘로 두고 나중에 거래 내역에서 고치세요). 매입 환율이 있으면 원화
-            원금은 그 환율로, 없으면 위 날짜의 환율로 계산합니다. 가져온 내용은 거래 내역에서 수정·삭제할 수
-            있습니다.
+          <p className="mt-2 text-[13px] text-muted">
+            매입 환율이나 원화 매입금액이 있으면 원화 원금은 그 값을 그대로 지키고, 없으면 기록한 날짜의 환율로
+            계산합니다. 기록한 내용은 거래 내역에서 수정·삭제할 수 있습니다.
           </p>
           {commit.error && (
             <div className="mt-3">
@@ -490,7 +504,7 @@ function ManualEntry({ onAdd }: { onAdd: (rows: ImportPreviewRow[]) => void }) {
           />
         </Field>
       </div>
-      {!isCrypto && <p className="text-xs text-muted">주식은 달러(USD)로 기록합니다.</p>}
+      {!isCrypto && <p className="text-[13px] text-muted">주식은 달러(USD)로 기록합니다.</p>}
       {manual.error && <ErrorBox error={manual.error} />}
       <button
         type="submit"
@@ -507,19 +521,29 @@ function ManualEntry({ onAdd }: { onAdd: (rows: ImportPreviewRow[]) => void }) {
 function Field({ label, children }: { label: string; children: ReactNode }) {
   return (
     <label className="block">
-      <span className="mb-1 block text-xs text-muted">{label}</span>
+      <span className="mb-1 block text-[13px] text-muted">{label}</span>
       {children}
     </label>
   )
 }
 
-/** The screenshot reader is not configured: say how to set it up. Typing holdings in still works. */
+/**
+ * The screenshot reader is not configured: say how to set it up. Typing holdings in still works.
+ * Neither case shows the server's own message (`status.problem`): it names a settings variable or
+ * an address, which no screen shows (plan L §7, ISSUE-077). One plain line each, and the steps
+ * below say what to do.
+ */
+const SETUP_LINE_KO = {
+  ollama: '이 PC의 사진 읽기 프로그램에 아직 연결하지 못했어요.',
+  key: '사진을 읽을 Anthropic API 키가 아직 설정되지 않았어요.',
+} as const
+
 function SetupNeeded({ status }: { status: ImportStatus }) {
   const ollama = status.engine === 'ollama'
   return (
     <div className="space-y-2 text-sm text-ink-2">
       <p className="font-medium text-ink">스크린샷 읽기 준비 필요</p>
-      <p>{status.problem}</p>
+      <p>{ollama ? SETUP_LINE_KO.ollama : SETUP_LINE_KO.key}</p>
       {ollama ? (
         <ol className="list-decimal space-y-1 pl-5">
           <li>시작 메뉴에서 Ollama 앱을 실행합니다(무료, 내 PC에서 동작).</li>
@@ -533,24 +557,30 @@ function SetupNeeded({ status }: { status: ImportStatus }) {
       ) : (
         <ol className="list-decimal space-y-1 pl-5">
           <li>
-            <code className="rounded bg-hover px-1">backend/.env</code>의{' '}
-            <code className="rounded bg-hover px-1">AM_ANTHROPIC_API_KEY=</code> 뒤에 키를 붙여넣습니다.
+            <code className="rounded bg-hover px-1">backend/.env</code> 파일에 Anthropic API 키를 넣습니다(넣을 자리는{' '}
+            <code className="rounded bg-hover px-1">.env.example</code>에 적혀 있어요).
           </li>
           <li>백엔드 서버를 다시 시작합니다.</li>
         </ol>
       )}
-      <p className="text-xs text-muted">그동안은 오른쪽의 직접 입력으로 종목을 넣을 수 있습니다.</p>
+      <p className="text-[13px] text-muted">그동안은 '또는 직접 입력'에서 종목을 넣을 수 있습니다.</p>
     </div>
   )
 }
 
 function RowStatus({ row }: { row: ImportPreviewRow }) {
-  if (row.status !== 'ok') return <span className="text-danger">{row.message}</span>
+  // Something to check, in the amber of "단가 확인" (red is kept for gains only).
+  if (row.status !== 'ok')
+    return <span className="rounded-md bg-warn-soft px-1.5 py-0.5 text-warn" data-tone="warn">{row.message}</span>
   // `ok` rows can still carry a doubt (`warning`: two readings disagree) or a note (`message`:
   // how the price was derived). The derivation note sits by the price when it was estimated.
   const confidence = (
     <>
-      {row.warning && <div className="max-w-72 text-danger">확인 필요: {row.warning}</div>}
+      {row.warning && (
+        <div className="max-w-72 rounded-md bg-warn-soft px-1.5 py-0.5 text-warn" data-tone="warn">
+          확인 필요: {row.warning}
+        </div>
+      )}
       {row.message && !row.price_estimated && <div className="max-w-72 text-ink-2">{row.message}</div>}
       {row.confidence === 'low' && <div className="text-muted">인식 불확실 · 값을 확인하세요</div>}
     </>
@@ -583,19 +613,155 @@ function RowStatus({ row }: { row: ImportPreviewRow }) {
   )
 }
 
-function CellInput({ value, onChange, width = 'w-28', placeholder }: {
+/**
+ * One row of the review as a card: the tick and the name, then the fields under their names
+ * (two to a line on a phone, four from `lg`), then what the server said about it. The field
+ * names are visible text; each input's accessible name carries the row's name too
+ * (`AAPL 수량`), so the manual form's "티커"/"수량" stay unique.
+ */
+function ReviewRow({ row: r, onChange }: { row: EditableRow; onChange: (patch: Partial<EditableRow>) => void }) {
+  return (
+    <li className={`${CARD_PX} py-3`}>
+      <label className="flex min-h-9 items-start gap-3">
+        <input
+          type="checkbox"
+          aria-label={`${r.name} 가져오기`}
+          checked={r.include}
+          onChange={(e) => onChange({ include: e.target.checked })}
+          className="mt-1 size-4 shrink-0"
+        />
+        <span className="min-w-0">
+          <span className="block text-[15px] font-semibold break-words text-ink">{r.name}</span>
+          <span className="block text-[13px] text-ink-2">
+            {r.asset_type === 'crypto' ? '코인' : '주식'}
+            {r.source.origin === 'manual' && ' · 직접 입력'}
+          </span>
+        </span>
+      </label>
+      <div className="num mt-2 grid grid-cols-2 gap-x-3 gap-y-2 pl-7 lg:grid-cols-4">
+        <ReviewField name="티커" label={`${r.name} 티커`} value={r.symbol} onChange={(v) => onChange({ symbol: v.toUpperCase() })}>
+          {r.source.ticker_guessed && r.source.symbol && <FieldNote>이름으로 추정 · 확인 필요</FieldNote>}
+        </ReviewField>
+        <ReviewField name="수량" label={`${r.name} 수량`} value={r.quantity} onChange={(v) => onChange({ quantity: v })} />
+        <ReviewField
+          name={`평균단가 (${r.currency})`}
+          label={`${r.name} 평균단가`}
+          value={r.price}
+          onChange={(v) => onChange({ price: v })}
+        >
+          {r.source.price_estimated && (
+            // The backend says how it got the price (market value - P&L, cost / rate, the current
+            // price for a typed-in row without one, ...).
+            <FieldNote>{r.source.message ?? '원화 매입금액÷오늘 환율로 추정'}</FieldNote>
+          )}
+        </ReviewField>
+        {r.currency === 'KRW' ? (
+          <div className="min-w-0">
+            <span className="block text-[13px] text-ink-2">매입 환율</span>
+            <span className="block py-1.5 text-[13px] text-muted">원화 거래</span>
+            {r.source.cost_krw != null && <FieldNote>매입 {formatKrw(r.source.cost_krw)}</FieldNote>}
+          </div>
+        ) : (
+          <ReviewField
+            name="매입 환율"
+            label={`${r.name} 매입 환율`}
+            value={r.fx_rate}
+            placeholder="자동"
+            onChange={(v) => onChange({ fx_rate: v })}
+          >
+            {r.source.cost_krw != null && <FieldNote>매입 {formatKrw(r.source.cost_krw)}</FieldNote>}
+          </ReviewField>
+        )}
+      </div>
+      <div className="mt-2 pl-7 text-[13px] leading-5">
+        <span className="text-ink-2">확인 상태 · </span>
+        <RowStatus row={r.source} />
+      </div>
+    </li>
+  )
+}
+
+function ReviewField({ name, label, value, onChange, placeholder, children }: {
+  /** The visible field name. */
+  name: string
+  /** The input's accessible name, with the row's name. */
+  label: string
   value: string
   onChange: (v: string) => void
-  width?: string
   placeholder?: string
+  children?: ReactNode
 }) {
   return (
-    <input
-      value={value}
-      placeholder={placeholder}
-      onChange={(e) => onChange(e.target.value)}
-      className={`${width} rounded-md border border-line bg-surface px-2 py-1 text-sm outline-none focus:border-accent`}
-    />
+    <div className="min-w-0">
+      <span aria-hidden="true" className="block text-[13px] text-ink-2">
+        {name}
+      </span>
+      <input
+        aria-label={label}
+        value={value}
+        placeholder={placeholder}
+        onChange={(e) => onChange(e.target.value)}
+        className="w-full min-w-0 rounded-md border border-line bg-surface px-2 py-1.5 text-[15px] outline-none focus:border-accent"
+      />
+      {children}
+    </div>
+  )
+}
+
+function FieldNote({ children }: { children: ReactNode }) {
+  return <span className="mt-1 block text-[13px] leading-5 break-words text-muted">{children}</span>
+}
+
+/** A picked date: the rough pick (null once an exact date is typed) and the date it stands for. */
+type DatePick = { estimate: DateEstimate | null; date: string }
+const NO_PICK: DatePick = { estimate: null, date: '' }
+
+/**
+ * "대략 언제 샀어요?" for one group: five chips (none picked at first; "모름(오늘)" is one of
+ * them) and an exact date for whoever knows it.
+ */
+function DateQuestion({ group, mixed, today, pick, onPick }: {
+  group: DateGroup
+  mixed: boolean
+  today: string
+  pick: DatePick
+  onPick: (pick: DatePick) => void
+}) {
+  const id = `import-when-${group}`
+  return (
+    <div role="group" aria-labelledby={id}>
+      <h3 id={id} className="text-[15px] font-semibold text-ink">
+        {dateQuestion(group, mixed)}
+      </h3>
+      <div className="mt-2 flex flex-wrap gap-1.5">
+        {DATE_ESTIMATES.map((e) => (
+          <button
+            key={e.value}
+            type="button"
+            aria-pressed={pick.estimate === e.value}
+            onClick={() => onPick({ estimate: e.value, date: estimatedDate(e.value) })}
+            className={`min-h-10 rounded-full px-3.5 text-[14px] font-semibold focus-visible:outline-2 focus-visible:outline-accent ${
+              pick.estimate === e.value ? 'bg-ink text-surface' : 'bg-fill text-ink-2 hover:text-ink'
+            }`}
+          >
+            {e.label}
+          </button>
+        ))}
+      </div>
+      <p className="mt-2 text-[13px] text-ink-2">{IMPORT_DATE_TEXT.hint}</p>
+      <label className="mt-3 block">
+        <span className="mb-1 block text-[13px] text-ink-2">
+          {IMPORT_DATE_TEXT.exact} · {IMPORT_DATE_TEXT.exactHint}
+        </span>
+        <input
+          type="date"
+          max={today}
+          value={pick.estimate === null ? pick.date : ''}
+          onChange={(e) => onPick({ estimate: null, date: e.target.value })}
+          className="rounded-lg border border-line bg-surface px-3 py-2 text-[15px]"
+        />
+      </label>
+    </div>
   )
 }
 

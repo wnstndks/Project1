@@ -5,7 +5,7 @@ import { AUTH_TEXT } from '../lib/auth'
 import { formatQty, formatUsd } from '../lib/format'
 import { useDemoMode } from '../lib/session'
 import { splitShares } from '../lib/split'
-import { ErrorBox, Muted } from './ui'
+import { CARD_BLEED, CARD_PX, ErrorBox, Muted } from './ui'
 
 function describe(a: CorporateAction): string {
   if (a.kind === 'dividend') return `배당 주당 ${formatUsd(a.value)}`
@@ -123,25 +123,25 @@ export function CorporateActions() {
       {confirmAll.error && <ErrorBox error={confirmAll.error} />}
       {setStatus.error && <ErrorBox error={setStatus.error} />}
       {setWithholding.error && <ErrorBox error={setWithholding.error} />}
-      <div className="-mx-5 overflow-x-auto">
+      <div className={`${CARD_BLEED} overflow-x-auto`}>
         <table className="num w-full min-w-[720px] text-sm">
           <thead>
             <tr className="border-b border-line text-left text-xs text-muted">
-              <th className="px-5 py-2 font-medium">배당락일·적용일</th>
+              <th className={`${CARD_PX} py-2 font-medium`}>배당락일·적용일</th>
               <th className="px-3 py-2 font-medium">종목</th>
               <th className="px-3 py-2 font-medium">내용</th>
               <th className="px-3 py-2 text-right font-medium">영향</th>
-              <th className="px-5 py-2 text-right font-medium" aria-label="작업" />
+              <th className={`${CARD_PX} py-2 text-right font-medium`} aria-label="작업" />
             </tr>
           </thead>
           <tbody>
             {[...pending, ...done].map((a) => (
               <tr key={a.id} className="border-b border-line last:border-0">
-                <td className="px-5 py-2.5 text-ink-2">{a.ex_date}</td>
+                <td className={`${CARD_PX} py-2.5 text-ink-2`}>{a.ex_date}</td>
                 <td className="px-3 py-2.5 font-semibold">{a.symbol}</td>
                 <td className="px-3 py-2.5">{describe(a)}</td>
                 <td className="px-3 py-2.5 text-right text-ink-2">{effect(a)}</td>
-                <td className="px-5 py-2.5 text-right whitespace-nowrap">
+                <td className={`${CARD_PX} py-2.5 text-right whitespace-nowrap`}>
                   {a.status === 'detected' ? (
                     <>
                       <button

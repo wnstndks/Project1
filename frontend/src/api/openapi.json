@@ -2157,6 +2157,70 @@
         }
       }
     },
+    "/api/coach/presets": {
+      "get": {
+        "tags": [
+          "coach"
+        ],
+        "summary": "Get Presets",
+        "description": "The three \"\ub0b4 \uae30\uc900\" choices and which one is in use.",
+        "operationId": "get_presets_api_coach_presets_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresetsOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/coach/preset": {
+      "put": {
+        "tags": [
+          "coach"
+        ],
+        "summary": "Put Preset",
+        "description": "Choose one of the three: its limits go into the policy and the rule settings.",
+        "operationId": "put_preset_api_coach_preset_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PresetIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PresetsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/coach/diagnosis": {
       "get": {
         "tags": [
@@ -2220,6 +2284,148 @@
         }
       }
     },
+    "/api/coach/pretrade": {
+      "get": {
+        "tags": [
+          "coach"
+        ],
+        "summary": "Get Pretrade",
+        "description": "Before a buy (D-039): what this amount changes against the user's own policy. A read:\nnothing is placed or stored, so it also answers in the read-only demo (for the demo's\nown symbols; the `symbol` parameter goes through the demo guard).",
+        "operationId": "get_pretrade_api_coach_pretrade_get",
+        "parameters": [
+          {
+            "name": "symbol",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 20,
+              "description": "A US ticker or one of the coins",
+              "title": "Symbol"
+            },
+            "description": "A US ticker or one of the coins"
+          },
+          {
+            "name": "amount_krw",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "number",
+              "maximum": 100000000000.0,
+              "exclusiveMinimum": 0,
+              "description": "The buy, in won",
+              "title": "Amount Krw"
+            },
+            "description": "The buy, in won"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PretradeOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/coach/what-if": {
+      "get": {
+        "tags": [
+          "coach"
+        ],
+        "summary": "Get What If",
+        "description": "Today's weights against the ones given, over the diagnosis windows (D-039): how much\neach mix moved and its deepest fall, never a return. Held symbols only.",
+        "operationId": "get_what_if_api_coach_what_if_get",
+        "parameters": [
+          {
+            "name": "symbols",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000,
+              "description": "Comma-separated holdings",
+              "title": "Symbols"
+            },
+            "description": "Comma-separated holdings"
+          },
+          {
+            "name": "weights_pct",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 4000,
+              "description": "Comma-separated weights in percent, in the order of `symbols`",
+              "title": "Weights Pct"
+            },
+            "description": "Comma-separated weights in percent, in the order of `symbols`"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WhatIfOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/coach/stress": {
+      "get": {
+        "tags": [
+          "coach"
+        ],
+        "summary": "Get Stress",
+        "description": "Past crashes applied to the money held today (plan M-B): fixed past windows, never a\nforecast. A read: the first call may load long index histories into the price cache.",
+        "operationId": "get_stress_api_coach_stress_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StressOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/coach/review": {
       "get": {
         "tags": [
@@ -2255,6 +2461,71 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ReviewOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/learn/glossary": {
+      "get": {
+        "tags": [
+          "learn"
+        ],
+        "summary": "List Glossary",
+        "description": "Every word card (static content), in beginner reading order.",
+        "operationId": "list_glossary_api_learn_glossary_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/learn/glossary/{term_id}/mine": {
+      "get": {
+        "tags": [
+          "learn"
+        ],
+        "summary": "Get Glossary Mine",
+        "description": "The \"\ub0b4 \ub3c8\uc73c\ub85c \ubcf4\uba74\" line of one word, from my ledger (a year of closes for `drawdown`, the\nsame-day-same-money curve for `sp500`), so it runs off the event loop. 404 for an\nunknown id.",
+        "operationId": "get_glossary_mine_api_learn_glossary__term_id__mine_get",
+        "parameters": [
+          {
+            "name": "term_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Term Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GlossaryMineOut"
                 }
               }
             }
@@ -2412,6 +2683,52 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ProgressOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/fundamentals/kinds": {
+      "get": {
+        "tags": [
+          "fundamentals"
+        ],
+        "summary": "Asset Kinds",
+        "description": "Stock / ETF / coin and one plain line per symbol, in the order given.",
+        "operationId": "asset_kinds_api_fundamentals_kinds_get",
+        "parameters": [
+          {
+            "name": "symbols",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "description": "Comma-separated tickers, e.g. my holdings",
+              "default": "",
+              "title": "Symbols"
+            },
+            "description": "Comma-separated tickers, e.g. my holdings"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetKindsOut"
                 }
               }
             }
@@ -2706,6 +3023,111 @@
           "asset_type"
         ],
         "title": "AssetInfo"
+      },
+      "AssetKindOut": {
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "stock",
+              "etf",
+              "coin"
+            ],
+            "title": "Kind"
+          },
+          "label_ko": {
+            "type": "string",
+            "title": "Label Ko"
+          },
+          "one_line_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "One Line Ko"
+          },
+          "caution_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caution Ko"
+          },
+          "name_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name Ko"
+          },
+          "short_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Short Ko"
+          },
+          "sector_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sector Ko"
+          }
+        },
+        "type": "object",
+        "required": [
+          "symbol",
+          "kind",
+          "label_ko",
+          "one_line_ko",
+          "caution_ko",
+          "name_ko",
+          "short_ko",
+          "sector_ko"
+        ],
+        "title": "AssetKindOut",
+        "description": "What a holding is (plan L, part B): the badge and one plain line from the static ETF\nand sector catalog (`data.etf_catalog`). `one_line_ko` is None when nothing checked can be\nsaid (an ETF outside the catalog, a stock whose sector is unknown or failed to load).\n`caution_ko` is the daily-reset caution of a leveraged or inverse ETF and must be shown\nnext to it."
+      },
+      "AssetKindsOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AssetKindOut"
+            },
+            "type": "array",
+            "title": "Items"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "title": "AssetKindsOut"
       },
       "AssetType": {
         "type": "string",
@@ -3049,6 +3471,85 @@
         ],
         "title": "CashOut"
       },
+      "ClassAfterOut": {
+        "properties": {
+          "asset_class": {
+            "type": "string",
+            "title": "Asset Class"
+          },
+          "label_ko": {
+            "type": "string",
+            "title": "Label Ko"
+          },
+          "before_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before Pct"
+          },
+          "after_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After Pct"
+          },
+          "target_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Pct"
+          },
+          "drift_pt": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drift Pt"
+          },
+          "within_band": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Within Band"
+          }
+        },
+        "type": "object",
+        "required": [
+          "asset_class",
+          "label_ko",
+          "before_pct",
+          "after_pct",
+          "target_pct",
+          "drift_pt",
+          "within_band"
+        ],
+        "title": "ClassAfterOut",
+        "description": "One asset class before and after the buy against its target. The cash row is all\nNone while no cash is recorded."
+      },
       "ClassStatsOut": {
         "properties": {
           "value_krw": {
@@ -3128,6 +3629,11 @@
             "maxItems": 100,
             "minItems": 1,
             "title": "Rows"
+          },
+          "date_estimated": {
+            "type": "boolean",
+            "title": "Date Estimated",
+            "default": false
           }
         },
         "type": "object",
@@ -3204,6 +3710,44 @@
               }
             ],
             "title": "Fx Rate"
+          },
+          "cost_krw": {
+            "anyOf": [
+              {
+                "type": "number",
+                "exclusiveMinimum": 0.0
+              },
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Krw"
+          },
+          "trade_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trade Date"
+          },
+          "date_estimated": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Date Estimated"
           }
         },
         "type": "object",
@@ -4761,6 +5305,191 @@
         ],
         "title": "FundamentalsOut"
       },
+      "GlossaryLoadErrorOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "error": {
+            "type": "string",
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "error"
+        ],
+        "title": "GlossaryLoadErrorOut",
+        "description": "A term that failed the content contract at import; it is left out of the list."
+      },
+      "GlossaryMineOut": {
+        "properties": {
+          "term_id": {
+            "type": "string",
+            "title": "Term Id"
+          },
+          "example_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sp500",
+                  "concentration",
+                  "drawdown",
+                  "fx",
+                  "etf"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Example Kind"
+          },
+          "available": {
+            "type": "boolean",
+            "title": "Available"
+          },
+          "lines_ko": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lines Ko"
+          },
+          "caveat_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Caveat Ko"
+          },
+          "reason_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Ko"
+          }
+        },
+        "type": "object",
+        "required": [
+          "term_id",
+          "example_kind",
+          "available",
+          "lines_ko",
+          "caveat_ko",
+          "reason_ko"
+        ],
+        "title": "GlossaryMineOut",
+        "description": "\"\ub0b4 \ub3c8\uc73c\ub85c \ubcf4\uba74\" for one term, from my own ledger and past prices. Facts, not a signal or\na forecast: no colour or arrow is implied, and the past figures carry `caveat_ko`.\n`available=false` comes with `reason_ko` (no example for this word, nothing held, every\ntrade on one day, prices not to be had)."
+      },
+      "GlossaryOut": {
+        "properties": {
+          "terms": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryTermOut"
+            },
+            "type": "array",
+            "title": "Terms"
+          },
+          "load_errors": {
+            "items": {
+              "$ref": "#/components/schemas/GlossaryLoadErrorOut"
+            },
+            "type": "array",
+            "title": "Load Errors"
+          }
+        },
+        "type": "object",
+        "required": [
+          "terms",
+          "load_errors"
+        ],
+        "title": "GlossaryOut"
+      },
+      "GlossaryTermOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name_ko": {
+            "type": "string",
+            "title": "Name Ko"
+          },
+          "short_ko": {
+            "type": "string",
+            "title": "Short Ko"
+          },
+          "body_ko": {
+            "type": "string",
+            "title": "Body Ko"
+          },
+          "example_kind": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "sp500",
+                  "concentration",
+                  "drawdown",
+                  "fx",
+                  "etf"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Example Kind"
+          },
+          "lesson_ids": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Lesson Ids"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Aliases"
+          },
+          "references": {
+            "items": {
+              "$ref": "#/components/schemas/ReferenceOut"
+            },
+            "type": "array",
+            "title": "References"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name_ko",
+          "short_ko",
+          "body_ko",
+          "example_kind",
+          "lesson_ids",
+          "aliases",
+          "references"
+        ],
+        "title": "GlossaryTermOut",
+        "description": "One plain card per word the app uses (`app.learn.glossary`). `example_kind` says\nwhether `/glossary/{id}/mine` can show a \"\ub0b4 \ub3c8\uc73c\ub85c \ubcf4\uba74\" line for it (None: no example)."
+      },
       "GuruCompareOut": {
         "properties": {
           "guru": {
@@ -5578,6 +6307,11 @@
             "type": "boolean",
             "title": "Since Window Start",
             "default": false
+          },
+          "day_unit_ko": {
+            "type": "string",
+            "title": "Day Unit Ko",
+            "default": "\uac70\ub798\uc77c"
           }
         },
         "type": "object",
@@ -6194,6 +6928,10 @@
             "type": "integer",
             "title": "Trades Without Bars"
           },
+          "trades_date_estimated": {
+            "type": "integer",
+            "title": "Trades Date Estimated"
+          },
           "patterns": {
             "items": {
               "$ref": "#/components/schemas/PatternOut"
@@ -6230,6 +6968,7 @@
           "window_end",
           "trades_considered",
           "trades_without_bars",
+          "trades_date_estimated",
           "patterns",
           "monthly",
           "rule_lag",
@@ -6646,6 +7385,723 @@
         ],
         "title": "PortfolioHorizonOut"
       },
+      "PresetIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "careful",
+              "normal",
+              "bold"
+            ],
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "PresetIn"
+      },
+      "PresetOut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "enum": [
+              "careful",
+              "normal",
+              "bold"
+            ],
+            "title": "Name"
+          },
+          "label_ko": {
+            "type": "string",
+            "title": "Label Ko"
+          },
+          "blurb_ko": {
+            "type": "string",
+            "title": "Blurb Ko"
+          },
+          "summary_ko": {
+            "type": "string",
+            "title": "Summary Ko"
+          },
+          "crypto_summary_ko": {
+            "type": "string",
+            "title": "Crypto Summary Ko"
+          },
+          "max_position_weight_pct": {
+            "type": "number",
+            "title": "Max Position Weight Pct"
+          },
+          "cut_loss_pct": {
+            "type": "number",
+            "title": "Cut Loss Pct"
+          },
+          "max_crypto_weight_pct": {
+            "type": "number",
+            "title": "Max Crypto Weight Pct"
+          },
+          "crypto_cut_loss_pct": {
+            "type": "number",
+            "title": "Crypto Cut Loss Pct"
+          },
+          "drawdown_tolerance_pct": {
+            "type": "number",
+            "title": "Drawdown Tolerance Pct"
+          },
+          "notes_ko": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes Ko"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "label_ko",
+          "blurb_ko",
+          "summary_ko",
+          "crypto_summary_ko",
+          "max_position_weight_pct",
+          "cut_loss_pct",
+          "max_crypto_weight_pct",
+          "crypto_cut_loss_pct",
+          "drawdown_tolerance_pct",
+          "notes_ko"
+        ],
+        "title": "PresetOut",
+        "description": "One \"\ub0b4 \uae30\uc900\" choice: its name, a plain blurb, its two main numbers in won (and the\ncoin line), the numbers themselves, and what to know before choosing it."
+      },
+      "PresetsOut": {
+        "properties": {
+          "current": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "careful",
+                  "normal",
+                  "bold"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current"
+          },
+          "default": {
+            "type": "string",
+            "enum": [
+              "careful",
+              "normal",
+              "bold"
+            ],
+            "title": "Default"
+          },
+          "policy_set": {
+            "type": "boolean",
+            "title": "Policy Set"
+          },
+          "saved": {
+            "type": "boolean",
+            "title": "Saved"
+          },
+          "presets": {
+            "items": {
+              "$ref": "#/components/schemas/PresetOut"
+            },
+            "type": "array",
+            "title": "Presets"
+          },
+          "drawdown_tolerance_explain_ko": {
+            "type": "string",
+            "title": "Drawdown Tolerance Explain Ko"
+          }
+        },
+        "type": "object",
+        "required": [
+          "current",
+          "default",
+          "policy_set",
+          "saved",
+          "presets",
+          "drawdown_tolerance_explain_ko"
+        ],
+        "title": "PresetsOut"
+      },
+      "PretradeCountsOut": {
+        "properties": {
+          "over": {
+            "type": "integer",
+            "title": "Over"
+          },
+          "warn": {
+            "type": "integer",
+            "title": "Warn"
+          },
+          "unknown": {
+            "type": "integer",
+            "title": "Unknown"
+          },
+          "ok": {
+            "type": "integer",
+            "title": "Ok"
+          }
+        },
+        "type": "object",
+        "required": [
+          "over",
+          "warn",
+          "unknown",
+          "ok"
+        ],
+        "title": "PretradeCountsOut"
+      },
+      "PretradeItemOut": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "warn",
+              "over",
+              "unknown"
+            ],
+            "title": "Status"
+          },
+          "status_label_ko": {
+            "type": "string",
+            "title": "Status Label Ko"
+          },
+          "label_ko": {
+            "type": "string",
+            "title": "Label Ko"
+          },
+          "detail_ko": {
+            "type": "string",
+            "title": "Detail Ko"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Limit"
+          },
+          "status_before": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "warn",
+              "over",
+              "unknown"
+            ],
+            "title": "Status Before"
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "worse",
+              "same",
+              "better",
+              "unknown"
+            ],
+            "title": "Effect"
+          },
+          "effect_label_ko": {
+            "type": "string",
+            "title": "Effect Label Ko"
+          },
+          "already_outside": {
+            "type": "boolean",
+            "title": "Already Outside"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "subject",
+          "status",
+          "status_label_ko",
+          "label_ko",
+          "detail_ko",
+          "value",
+          "limit",
+          "status_before",
+          "effect",
+          "effect_label_ko",
+          "already_outside"
+        ],
+        "title": "PretradeItemOut",
+        "description": "One line of the check. `value` and `limit` share a unit: percent for the caps, class\nweights and the stop-line risk; won for `cash` (value = the buy, limit = the cash)."
+      },
+      "PretradeOut": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of"
+          },
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "asset_class": {
+            "type": "string",
+            "title": "Asset Class"
+          },
+          "currency": {
+            "type": "string",
+            "title": "Currency"
+          },
+          "buy_krw": {
+            "type": "number",
+            "title": "Buy Krw"
+          },
+          "price": {
+            "type": "number",
+            "title": "Price"
+          },
+          "price_krw": {
+            "type": "number",
+            "title": "Price Krw"
+          },
+          "approx_qty": {
+            "type": "number",
+            "title": "Approx Qty"
+          },
+          "usd_krw": {
+            "type": "number",
+            "title": "Usd Krw"
+          },
+          "is_new_symbol": {
+            "type": "boolean",
+            "title": "Is New Symbol"
+          },
+          "holdings_after": {
+            "type": "integer",
+            "title": "Holdings After"
+          },
+          "policy_set": {
+            "type": "boolean",
+            "title": "Policy Set"
+          },
+          "cash_known": {
+            "type": "boolean",
+            "title": "Cash Known"
+          },
+          "cash_as_of": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash As Of"
+          },
+          "cash_stale": {
+            "type": "boolean",
+            "title": "Cash Stale"
+          },
+          "equity_before_krw": {
+            "type": "number",
+            "title": "Equity Before Krw"
+          },
+          "equity_after_krw": {
+            "type": "number",
+            "title": "Equity After Krw"
+          },
+          "invested_before_krw": {
+            "type": "number",
+            "title": "Invested Before Krw"
+          },
+          "invested_after_krw": {
+            "type": "number",
+            "title": "Invested After Krw"
+          },
+          "new_money_krw": {
+            "type": "number",
+            "title": "New Money Krw"
+          },
+          "buy_pct_equity": {
+            "type": "number",
+            "title": "Buy Pct Equity"
+          },
+          "weight_before_pct": {
+            "type": "number",
+            "title": "Weight Before Pct"
+          },
+          "weight_after_pct": {
+            "type": "number",
+            "title": "Weight After Pct"
+          },
+          "cap_pct": {
+            "type": "number",
+            "title": "Cap Pct"
+          },
+          "room_krw": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Krw"
+          },
+          "room_after_krw": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room After Krw"
+          },
+          "crypto_before_pct": {
+            "type": "number",
+            "title": "Crypto Before Pct"
+          },
+          "crypto_after_pct": {
+            "type": "number",
+            "title": "Crypto After Pct"
+          },
+          "crypto_cap_pct": {
+            "type": "number",
+            "title": "Crypto Cap Pct"
+          },
+          "crypto_room_krw": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Crypto Room Krw"
+          },
+          "crypto_room_after_krw": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Crypto Room After Krw"
+          },
+          "usd_before_pct": {
+            "type": "number",
+            "title": "Usd Before Pct"
+          },
+          "usd_after_pct": {
+            "type": "number",
+            "title": "Usd After Pct"
+          },
+          "classes": {
+            "items": {
+              "$ref": "#/components/schemas/ClassAfterOut"
+            },
+            "type": "array",
+            "title": "Classes"
+          },
+          "band_pt": {
+            "type": "number",
+            "title": "Band Pt"
+          },
+          "cut_loss_pct": {
+            "type": "number",
+            "title": "Cut Loss Pct"
+          },
+          "buy_risk_krw": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Buy Risk Krw"
+          },
+          "buy_risk_basis": {
+            "type": "string",
+            "enum": [
+              "new_lot",
+              "rule_check",
+              "no_stop_basis"
+            ],
+            "title": "Buy Risk Basis"
+          },
+          "below_stop_before": {
+            "type": "boolean",
+            "title": "Below Stop Before"
+          },
+          "stop_price_before": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Price Before"
+          },
+          "stop_price_after": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stop Price After"
+          },
+          "total_risk_before_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Risk Before Pct"
+          },
+          "total_risk_after_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Total Risk After Pct"
+          },
+          "total_risk_cap_pct": {
+            "type": "number",
+            "title": "Total Risk Cap Pct"
+          },
+          "cash_before_krw": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash Before Krw"
+          },
+          "cash_after_krw": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash After Krw"
+          },
+          "cash_shortfall_krw": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cash Shortfall Krw"
+          },
+          "checks": {
+            "items": {
+              "$ref": "#/components/schemas/PretradeItemOut"
+            },
+            "type": "array",
+            "title": "Checks"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "warn",
+              "over",
+              "unknown"
+            ],
+            "title": "Status"
+          },
+          "status_label_ko": {
+            "type": "string",
+            "title": "Status Label Ko"
+          },
+          "counts": {
+            "$ref": "#/components/schemas/PretradeCountsOut"
+          },
+          "status_from_buy": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "warn",
+              "over",
+              "unknown"
+            ],
+            "title": "Status From Buy"
+          },
+          "status_from_buy_label_ko": {
+            "type": "string",
+            "title": "Status From Buy Label Ko"
+          },
+          "already_outside": {
+            "type": "integer",
+            "title": "Already Outside"
+          },
+          "headline_ko": {
+            "type": "string",
+            "title": "Headline Ko"
+          },
+          "caveats": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Caveats"
+          },
+          "line_notes_ko": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Line Notes Ko"
+          },
+          "price_facts": {
+            "$ref": "#/components/schemas/PriceFactsOut"
+          },
+          "disclaimer_ko": {
+            "type": "string",
+            "title": "Disclaimer Ko"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Checked At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "symbol",
+          "asset_class",
+          "currency",
+          "buy_krw",
+          "price",
+          "price_krw",
+          "approx_qty",
+          "usd_krw",
+          "is_new_symbol",
+          "holdings_after",
+          "policy_set",
+          "cash_known",
+          "cash_as_of",
+          "cash_stale",
+          "equity_before_krw",
+          "equity_after_krw",
+          "invested_before_krw",
+          "invested_after_krw",
+          "new_money_krw",
+          "buy_pct_equity",
+          "weight_before_pct",
+          "weight_after_pct",
+          "cap_pct",
+          "room_krw",
+          "room_after_krw",
+          "crypto_before_pct",
+          "crypto_after_pct",
+          "crypto_cap_pct",
+          "crypto_room_krw",
+          "crypto_room_after_krw",
+          "usd_before_pct",
+          "usd_after_pct",
+          "classes",
+          "band_pt",
+          "cut_loss_pct",
+          "buy_risk_krw",
+          "buy_risk_basis",
+          "below_stop_before",
+          "stop_price_before",
+          "stop_price_after",
+          "total_risk_before_pct",
+          "total_risk_after_pct",
+          "total_risk_cap_pct",
+          "cash_before_krw",
+          "cash_after_krw",
+          "cash_shortfall_krw",
+          "checks",
+          "status",
+          "status_label_ko",
+          "counts",
+          "status_from_buy",
+          "status_from_buy_label_ko",
+          "already_outside",
+          "headline_ko",
+          "caveats",
+          "line_notes_ko",
+          "price_facts",
+          "disclaimer_ko",
+          "checked_at"
+        ],
+        "title": "PretradeOut",
+        "description": "What changes against the user's own policy if this amount goes into this symbol at\ntoday's price. Arithmetic on the policy and today's values: not a forecast, not advice,\nnothing is placed or stored."
+      },
       "PreviewOut": {
         "properties": {
           "broker": {
@@ -6855,6 +8311,71 @@
           "origin"
         ],
         "title": "PreviewRowOut"
+      },
+      "PriceFactsOut": {
+        "properties": {
+          "usable": {
+            "type": "boolean",
+            "title": "Usable"
+          },
+          "reason_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason Ko"
+          },
+          "as_of": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "As Of"
+          },
+          "change_rows": {
+            "type": "integer",
+            "title": "Change Rows"
+          },
+          "chasing": {
+            "type": "boolean",
+            "title": "Chasing"
+          },
+          "sentences_ko": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Sentences Ko"
+          },
+          "caveats_ko": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Caveats Ko"
+          }
+        },
+        "type": "object",
+        "required": [
+          "usable",
+          "reason_ko",
+          "as_of",
+          "change_rows",
+          "chasing",
+          "sentences_ko",
+          "caveats_ko"
+        ],
+        "title": "PriceFactsOut",
+        "description": "The before-buy \"\uc774 \uc885\ubaa9\uc758 \uc9c0\ub09c \uac00\uaca9\": facts about the symbol's past closes in won\nfor this amount (the recent change, how far below its 1-year high, the deepest fall\nin the year and what this amount would have become at it). The sentences are the\nengine's and are shown as given. `usable=false` with `reason_ko` when there are too\nfew closes or none could be loaded."
       },
       "ProgressIn": {
         "properties": {
@@ -7664,6 +9185,128 @@
         ],
         "title": "ReviewOut"
       },
+      "RiskContributionOut": {
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "weight_pct": {
+            "type": "number",
+            "title": "Weight Pct"
+          },
+          "invested_weight_pct": {
+            "type": "number",
+            "title": "Invested Weight Pct"
+          },
+          "standalone_vol_pct": {
+            "type": "number",
+            "title": "Standalone Vol Pct"
+          },
+          "contribution_pct": {
+            "type": "number",
+            "title": "Contribution Pct"
+          },
+          "vol_contribution_pct": {
+            "type": "number",
+            "title": "Vol Contribution Pct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "symbol",
+          "weight_pct",
+          "invested_weight_pct",
+          "standalone_vol_pct",
+          "contribution_pct",
+          "vol_contribution_pct"
+        ],
+        "title": "RiskContributionOut",
+        "description": "One holding's part in the swing of the mix over a past window (D-039)."
+      },
+      "RiskContributionsOut": {
+        "properties": {
+          "usable": {
+            "type": "boolean",
+            "title": "Usable"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "annual_vol_pct": {
+            "type": "number",
+            "title": "Annual Vol Pct"
+          },
+          "coverage_pct": {
+            "type": "number",
+            "title": "Coverage Pct"
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RiskContributionOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "excluded": {
+            "items": {
+              "$ref": "#/components/schemas/ExcludedOut"
+            },
+            "type": "array",
+            "title": "Excluded"
+          }
+        },
+        "type": "object",
+        "required": [
+          "usable",
+          "reason",
+          "rows",
+          "start",
+          "end",
+          "annual_vol_pct",
+          "coverage_pct",
+          "items",
+          "excluded"
+        ],
+        "title": "RiskContributionsOut",
+        "description": "Which holdings made the swing of one window. Same rows, weights and covariance as the\nwindow itself, so `annual_vol_pct` equals the window's. `items` are sorted by\n`contribution_pct`, largest first; an excluded symbol has no item."
+      },
       "RiskOut": {
         "properties": {
           "windows": {
@@ -7821,6 +9464,9 @@
           "peak_at_window_start": {
             "type": "boolean",
             "title": "Peak At Window Start"
+          },
+          "contributions": {
+            "$ref": "#/components/schemas/RiskContributionsOut"
           }
         },
         "type": "object",
@@ -7842,7 +9488,8 @@
           "method",
           "usable",
           "reason",
-          "peak_at_window_start"
+          "peak_at_window_start",
+          "contributions"
         ],
         "title": "RiskWindowOut",
         "description": "Volatility and fixed-weight drawdown of today's mix over one past window. Not a\nforecast: the window and `usable` say what the number rests on."
@@ -8028,6 +9675,41 @@
               }
             ],
             "title": "Weight Room Pt"
+          },
+          "over_cap_pt": {
+            "type": "number",
+            "title": "Over Cap Pt",
+            "default": 0.0
+          },
+          "weight_room_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Weight Room Ko"
+          },
+          "below_stop": {
+            "type": "boolean",
+            "title": "Below Stop",
+            "default": false
+          },
+          "stop_basis": {
+            "type": "string",
+            "enum": [
+              "avg_cost",
+              "trailing"
+            ],
+            "title": "Stop Basis",
+            "default": "avg_cost"
+          },
+          "stop_basis_ko": {
+            "type": "string",
+            "title": "Stop Basis Ko",
+            "default": "\ud3c9\uade0\ub2e8\uac00 \uae30\uc900"
           },
           "notes": {
             "items": {
@@ -8605,13 +10287,18 @@
           "demo_mode": {
             "type": "boolean",
             "title": "Demo Mode"
+          },
+          "guest_room": {
+            "type": "boolean",
+            "title": "Guest Room"
           }
         },
         "type": "object",
         "required": [
           "auth_required",
           "authenticated",
-          "demo_mode"
+          "demo_mode",
+          "guest_room"
         ],
         "title": "SessionOut"
       },
@@ -8893,6 +10580,701 @@
         ],
         "title": "StatementRowOut",
         "description": "One period of the income statement, in whole units of the statement currency."
+      },
+      "StressCaveatOut": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "text_ko": {
+            "type": "string",
+            "title": "Text Ko"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "text_ko"
+        ],
+        "title": "StressCaveatOut"
+      },
+      "StressHoldingOut": {
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "name_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name Ko"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "stock",
+              "index_etf",
+              "leveraged_etf",
+              "coin"
+            ],
+            "title": "Kind"
+          },
+          "value_now_krw": {
+            "type": "number",
+            "title": "Value Now Krw"
+          },
+          "path": {
+            "type": "string",
+            "enum": [
+              "own",
+              "proxy",
+              "leveraged",
+              "missing"
+            ],
+            "title": "Path"
+          },
+          "path_label_ko": {
+            "type": "string",
+            "title": "Path Label Ko"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "source_name_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source Name Ko"
+          },
+          "multiple": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Multiple"
+          },
+          "missing_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "not_existed",
+                  "no_data",
+                  "no_fx",
+                  "no_proxy"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Reason"
+          },
+          "missing_label_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Missing Label Ko"
+          },
+          "fx_applied": {
+            "type": "boolean",
+            "title": "Fx Applied"
+          },
+          "ratio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ratio"
+          },
+          "value_trough_krw": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value Trough Krw"
+          },
+          "drop_krw": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drop Krw"
+          },
+          "drop_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drop Pct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "symbol",
+          "name_ko",
+          "kind",
+          "value_now_krw",
+          "path",
+          "path_label_ko",
+          "source",
+          "source_name_ko",
+          "multiple",
+          "missing_reason",
+          "missing_label_ko",
+          "fx_applied",
+          "ratio",
+          "value_trough_krw",
+          "drop_krw",
+          "drop_pct"
+        ],
+        "title": "StressHoldingOut",
+        "description": "One holding in one scenario. `ratio`, `value_trough_krw` and `drop_*` are null exactly\nwhen the holding was left out (`path == \"missing\"`, with `missing_reason`)."
+      },
+      "StressLabelsOut": {
+        "properties": {
+          "path_ko": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Path Ko"
+          },
+          "missing_ko": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Missing Ko"
+          },
+          "recovery_ko": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Recovery Ko"
+          },
+          "series_ko": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Series Ko"
+          },
+          "caveats_ko": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Caveats Ko"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path_ko",
+          "missing_ko",
+          "recovery_ko",
+          "series_ko",
+          "caveats_ko"
+        ],
+        "title": "StressLabelsOut",
+        "description": "Every label and caveat text by code, for legends and small print."
+      },
+      "StressOut": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of"
+          },
+          "title_ko": {
+            "type": "string",
+            "title": "Title Ko"
+          },
+          "intro_ko": {
+            "type": "string",
+            "title": "Intro Ko"
+          },
+          "past_ko": {
+            "type": "string",
+            "title": "Past Ko"
+          },
+          "not_forecast_ko": {
+            "type": "string",
+            "title": "Not Forecast Ko"
+          },
+          "cash_excluded_ko": {
+            "type": "string",
+            "title": "Cash Excluded Ko"
+          },
+          "labels": {
+            "$ref": "#/components/schemas/StressLabelsOut"
+          },
+          "tolerance_pct": {
+            "type": "number",
+            "title": "Tolerance Pct"
+          },
+          "policy_set": {
+            "type": "boolean",
+            "title": "Policy Set"
+          },
+          "saved": {
+            "type": "boolean",
+            "title": "Saved"
+          },
+          "fx_first": {
+            "type": "string",
+            "format": "date",
+            "title": "Fx First"
+          },
+          "empty": {
+            "type": "boolean",
+            "title": "Empty"
+          },
+          "empty_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Empty Ko"
+          },
+          "total_value_krw": {
+            "type": "number",
+            "title": "Total Value Krw"
+          },
+          "stale": {
+            "type": "boolean",
+            "title": "Stale"
+          },
+          "missing_series": {
+            "items": {
+              "$ref": "#/components/schemas/StressSeriesOut"
+            },
+            "type": "array",
+            "title": "Missing Series"
+          },
+          "error_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error Ko"
+          },
+          "unmapped": {
+            "items": {
+              "$ref": "#/components/schemas/StressUnmappedOut"
+            },
+            "type": "array",
+            "title": "Unmapped"
+          },
+          "scenarios": {
+            "items": {
+              "$ref": "#/components/schemas/StressScenarioOut"
+            },
+            "type": "array",
+            "title": "Scenarios"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "title_ko",
+          "intro_ko",
+          "past_ko",
+          "not_forecast_ko",
+          "cash_excluded_ko",
+          "labels",
+          "tolerance_pct",
+          "policy_set",
+          "saved",
+          "fx_first",
+          "empty",
+          "empty_ko",
+          "total_value_krw",
+          "stale",
+          "missing_series",
+          "error_ko",
+          "unmapped",
+          "scenarios"
+        ],
+        "title": "StressOut"
+      },
+      "StressRecoveryOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "recovered",
+              "not_yet",
+              "unknown"
+            ],
+            "title": "Status"
+          },
+          "label_ko": {
+            "type": "string",
+            "title": "Label Ko"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "peak_close": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Peak Close"
+          },
+          "trough_close": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Trough Close"
+          },
+          "recovery_date": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recovery Date"
+          },
+          "days_from_peak": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Days From Peak"
+          },
+          "days_from_trough": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Days From Trough"
+          },
+          "data_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Data End"
+          }
+        },
+        "type": "object",
+        "required": [
+          "status",
+          "label_ko",
+          "reference",
+          "peak_close",
+          "trough_close",
+          "recovery_date",
+          "days_from_peak",
+          "days_from_trough",
+          "data_end"
+        ],
+        "title": "StressRecoveryOut",
+        "description": "How long the scenario's reference series took to close at its prior peak again."
+      },
+      "StressScenarioOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "name_ko": {
+            "type": "string",
+            "title": "Name Ko"
+          },
+          "start": {
+            "type": "string",
+            "format": "date",
+            "title": "Start"
+          },
+          "end": {
+            "type": "string",
+            "format": "date",
+            "title": "End"
+          },
+          "reference": {
+            "type": "string",
+            "title": "Reference"
+          },
+          "reference_name_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reference Name Ko"
+          },
+          "fx_mode": {
+            "type": "string",
+            "enum": [
+              "path",
+              "fixed",
+              "missing",
+              "not_needed"
+            ],
+            "title": "Fx Mode"
+          },
+          "fx_ratio": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fx Ratio"
+          },
+          "value_now_krw": {
+            "type": "number",
+            "title": "Value Now Krw"
+          },
+          "value_trough_krw": {
+            "type": "number",
+            "title": "Value Trough Krw"
+          },
+          "drop_krw": {
+            "type": "number",
+            "title": "Drop Krw"
+          },
+          "drop_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drop Pct"
+          },
+          "excluded_value_krw": {
+            "type": "number",
+            "title": "Excluded Value Krw"
+          },
+          "coverage_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Coverage Pct"
+          },
+          "biggest_drop": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Biggest Drop"
+          },
+          "holdings": {
+            "items": {
+              "$ref": "#/components/schemas/StressHoldingOut"
+            },
+            "type": "array",
+            "title": "Holdings"
+          },
+          "excluded": {
+            "items": {
+              "$ref": "#/components/schemas/StressHoldingOut"
+            },
+            "type": "array",
+            "title": "Excluded"
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/StressRecoveryOut"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "inside",
+              "near",
+              "over",
+              "unknown"
+            ],
+            "title": "Status"
+          },
+          "caveats": {
+            "items": {
+              "$ref": "#/components/schemas/StressCaveatOut"
+            },
+            "type": "array",
+            "title": "Caveats"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name_ko",
+          "start",
+          "end",
+          "reference",
+          "reference_name_ko",
+          "fx_mode",
+          "fx_ratio",
+          "value_now_krw",
+          "value_trough_krw",
+          "drop_krw",
+          "drop_pct",
+          "excluded_value_krw",
+          "coverage_pct",
+          "biggest_drop",
+          "holdings",
+          "excluded",
+          "recovery",
+          "status",
+          "caveats"
+        ],
+        "title": "StressScenarioOut"
+      },
+      "StressSeriesOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "name_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name Ko"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "name_ko"
+        ],
+        "title": "StressSeriesOut"
+      },
+      "StressUnmappedOut": {
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "name_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name Ko"
+          },
+          "value_krw": {
+            "type": "number",
+            "title": "Value Krw"
+          }
+        },
+        "type": "object",
+        "required": [
+          "symbol",
+          "name_ko",
+          "value_krw"
+        ],
+        "title": "StressUnmappedOut",
+        "description": "An ETF whose tracked index this app does not keep: not given a stand-in."
       },
       "SummaryOut": {
         "properties": {
@@ -10008,6 +12390,240 @@
           "cap_pct"
         ],
         "title": "WeightOut"
+      },
+      "WhatIfOut": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date",
+            "title": "As Of"
+          },
+          "equity_krw": {
+            "type": "number",
+            "title": "Equity Krw"
+          },
+          "cash_known": {
+            "type": "boolean",
+            "title": "Cash Known"
+          },
+          "weights": {
+            "items": {
+              "$ref": "#/components/schemas/WhatIfWeightOut"
+            },
+            "type": "array",
+            "title": "Weights"
+          },
+          "invested_pct": {
+            "type": "number",
+            "title": "Invested Pct"
+          },
+          "cash_pct": {
+            "type": "number",
+            "title": "Cash Pct"
+          },
+          "current_invested_pct": {
+            "type": "number",
+            "title": "Current Invested Pct"
+          },
+          "current_cash_pct": {
+            "type": "number",
+            "title": "Current Cash Pct"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/WhatIfWindowOut"
+            },
+            "type": "array",
+            "title": "Windows"
+          },
+          "caveats": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Caveats"
+          },
+          "disclaimer_ko": {
+            "type": "string",
+            "title": "Disclaimer Ko"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "equity_krw",
+          "cash_known",
+          "weights",
+          "invested_pct",
+          "cash_pct",
+          "current_invested_pct",
+          "current_cash_pct",
+          "windows",
+          "caveats",
+          "disclaimer_ko"
+        ],
+        "title": "WhatIfOut",
+        "description": "Today's weights and the weights the user typed in, side by side over the diagnosis\nwindows. Only volatility and the fixed-weight drawdown: no return figure anywhere\n(D-039 \u00a74). Held symbols only; whatever the weights leave under 100 is cash."
+      },
+      "WhatIfSideOut": {
+        "properties": {
+          "annual_vol_pct": {
+            "type": "number",
+            "title": "Annual Vol Pct"
+          },
+          "swing_1sigma_krw": {
+            "type": "number",
+            "title": "Swing 1Sigma Krw"
+          },
+          "max_drawdown_pct": {
+            "type": "number",
+            "title": "Max Drawdown Pct"
+          },
+          "drawdown_peak": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drawdown Peak"
+          },
+          "drawdown_trough": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Drawdown Trough"
+          },
+          "peak_at_window_start": {
+            "type": "boolean",
+            "title": "Peak At Window Start"
+          },
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          },
+          "start": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Start"
+          },
+          "end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "End"
+          },
+          "coverage_pct": {
+            "type": "number",
+            "title": "Coverage Pct"
+          },
+          "excluded": {
+            "items": {
+              "$ref": "#/components/schemas/ExcludedOut"
+            },
+            "type": "array",
+            "title": "Excluded"
+          },
+          "usable": {
+            "type": "boolean",
+            "title": "Usable"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "annual_vol_pct",
+          "swing_1sigma_krw",
+          "max_drawdown_pct",
+          "drawdown_peak",
+          "drawdown_trough",
+          "peak_at_window_start",
+          "rows",
+          "start",
+          "end",
+          "coverage_pct",
+          "excluded",
+          "usable",
+          "reason"
+        ],
+        "title": "WhatIfSideOut",
+        "description": "One mix through one past window: how much it moved, never what it earned."
+      },
+      "WhatIfWeightOut": {
+        "properties": {
+          "symbol": {
+            "type": "string",
+            "title": "Symbol"
+          },
+          "current_pct": {
+            "type": "number",
+            "title": "Current Pct"
+          },
+          "what_if_pct": {
+            "type": "number",
+            "title": "What If Pct"
+          }
+        },
+        "type": "object",
+        "required": [
+          "symbol",
+          "current_pct",
+          "what_if_pct"
+        ],
+        "title": "WhatIfWeightOut"
+      },
+      "WhatIfWindowOut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "current": {
+            "$ref": "#/components/schemas/WhatIfSideOut"
+          },
+          "what_if": {
+            "$ref": "#/components/schemas/WhatIfSideOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "current",
+          "what_if"
+        ],
+        "title": "WhatIfWindowOut"
       },
       "WithholdingIn": {
         "properties": {
