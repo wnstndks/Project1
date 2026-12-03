@@ -12,7 +12,9 @@ import type {
   RuleCheckAll,
   WhatIfInput,
 } from '../api/client'
+import { ApiError } from '../api/errors'
 import { CurrencyProvider } from '../lib/currency'
+import { ERROR_TEXT } from '../lib/errorText'
 import { ownStandardClaims } from '../testing/ownStandardWords'
 import { Coach } from './Coach'
 
@@ -220,13 +222,15 @@ const state: {
   whatIfInput?: WhatIfInput
   // `GET /api/coach/presets`' `saved` (D-040).
   saved: boolean | null
-} = { policy: unset, check: undefined, diagnosis: {}, rebalance: {}, patterns: {}, review: {}, saved: false }
+  // The policy PUT's error (ISSUE-090).
+  saveError: unknown
+} = { policy: unset, check: undefined, diagnosis: {}, rebalance: {}, patterns: {}, review: {}, saved: false, saveError: null }
 const save = vi.fn(async (body: CoachPolicyInput) => body)
 const reset = vi.fn()
 
 vi.mock('../api/hooks', () => ({
   useCoachPolicy: () => ({ data: state.policy, error: null }),
-  useUpdateCoachPolicy: () => ({ mutateAsync: save, isPending: false, isSuccess: false, data: undefined, error: null }),
+  useUpdateCoachPolicy: () => ({ mutateAsync: save, isPending: false, isSuccess: false, data: undefined, error: state.saveError }),
   useRuleCheck: () => ({ data: state.check }),
   useResetKillSwitch: () => ({ mutate: reset, isPending: false, error: null }),
   useCoachDiagnosis: () => state.diagnosis,
@@ -268,6 +272,7 @@ function resetState() {
   state.review = { data: { ...review, empty: true } }
   state.whatIfInput = undefined
   state.saved = false
+  state.saveError = null
 }
 
 describe('Coach page: policy form', () => {
@@ -672,5 +677,21 @@ describe('Coach page: before a standard was chosen, every section drawn (ISSUE-0
     expect(text).toContain('−4,749,897원')
     expect(text).toContain('−1,500,000원')
     expect(text).not.toMatch(/(?<![A-Za-z0-9])-\d/)
+  })
+})
+
+describe('Coach page: a refused policy save (ISSUE-090)', () => {
+  beforeEach(resetState)
+  afterEach(cleanup)
+
+  it.each([
+    ['the engine', '목표 금액에는 0보다 큰 금액을 적어 주세요', 'invalid_policy'],
+    ['the schema check', '견딜 수 있는 하락에는 100보다 작은 숫자를 적어 주세요', 'invalid_input'],
+  ])('shows the server sentence from %s as it is', (_, sentence, code) => {
+    state.saveError = new ApiError(422, sentence, code)
+    renderPage()
+    const alerts = screen.getAllByRole('alert').map((a) => a.textContent)
+    expect(alerts).toContain(sentence)
+    expect(alerts).not.toContain(ERROR_TEXT.invalidInput)
   })
 })

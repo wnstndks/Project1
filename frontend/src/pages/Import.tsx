@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent, type FormEvent, type ReactNode } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 
-import type { AssetType, Currency, ImportPreview, ImportPreviewRow, ImportStatus } from '../api/client'
+import type { AssetType, Currency, ImportPreview, ImportPreviewRow } from '../api/client'
 import {
   useCommitImport,
   useImportStatus,
@@ -234,7 +234,7 @@ export function Import() {
               // No setup steps and no server message: they are about a PC the guest cannot reach.
               <p className="text-sm text-ink-2">{AUTH_TEXT.guestReaderUnavailable}</p>
             ) : (
-              <SetupNeeded status={status.data} />
+              <ReaderNotReady onTypeIn={() => manualRef.current?.scrollIntoView({ block: 'start' })} />
             )
           ) : (
             <>
@@ -279,7 +279,7 @@ export function Import() {
                     보내지 않아요") would be false for a guest: their photo travels to the room owner's PC. */}
                 <span className="text-[13px] text-muted">
                   {status.data?.engine === 'claude'
-                    ? IMPORT_TEXT.readerClaude
+                    ? IMPORT_TEXT.readerOutside
                     : status.data?.engine === 'ollama'
                       ? guest
                         ? AUTH_TEXT.guestReaderLine
@@ -528,42 +528,22 @@ function Field({ label, children }: { label: string; children: ReactNode }) {
 }
 
 /**
- * The screenshot reader is not configured: say how to set it up. Typing holdings in still works.
- * Neither case shows the server's own message (`status.problem`): it names a settings variable or
- * an address, which no screen shows (plan L §7, ISSUE-077). One plain line each, and the steps
- * below say what to do.
+ * The screenshot reader is not ready: one plain sentence for anyone, whichever reader is set up,
+ * and a way to the manual entry (ISSUE-087). No provider, model, setting or file name and no
+ * setup steps: those are for the person who runs the server (`.env.example`), never a screen.
+ * The server's own `status.problem` is not drawn either.
  */
-const SETUP_LINE_KO = {
-  ollama: '이 PC의 사진 읽기 프로그램에 아직 연결하지 못했어요.',
-  key: '사진을 읽을 Anthropic API 키가 아직 설정되지 않았어요.',
-} as const
-
-function SetupNeeded({ status }: { status: ImportStatus }) {
-  const ollama = status.engine === 'ollama'
+function ReaderNotReady({ onTypeIn }: { onTypeIn: () => void }) {
   return (
-    <div className="space-y-2 text-sm text-ink-2">
-      <p className="font-medium text-ink">스크린샷 읽기 준비 필요</p>
-      <p>{ollama ? SETUP_LINE_KO.ollama : SETUP_LINE_KO.key}</p>
-      {ollama ? (
-        <ol className="list-decimal space-y-1 pl-5">
-          <li>시작 메뉴에서 Ollama 앱을 실행합니다(무료, 내 PC에서 동작).</li>
-          <li>
-            처음 한 번은 터미널에서{' '}
-            <code className="rounded bg-hover px-1">ollama pull {status.model}</code>을 실행해 모델을
-            받습니다(약 6GB).
-          </li>
-          <li>이 페이지를 새로고침합니다.</li>
-        </ol>
-      ) : (
-        <ol className="list-decimal space-y-1 pl-5">
-          <li>
-            <code className="rounded bg-hover px-1">backend/.env</code> 파일에 Anthropic API 키를 넣습니다(넣을 자리는{' '}
-            <code className="rounded bg-hover px-1">.env.example</code>에 적혀 있어요).
-          </li>
-          <li>백엔드 서버를 다시 시작합니다.</li>
-        </ol>
-      )}
-      <p className="text-[13px] text-muted">그동안은 '또는 직접 입력'에서 종목을 넣을 수 있습니다.</p>
+    <div className="space-y-3 text-sm text-ink-2">
+      <p data-testid="reader-not-ready">{IMPORT_TEXT.readerNotReady}</p>
+      <button
+        type="button"
+        onClick={onTypeIn}
+        className="rounded-lg bg-hover px-3 py-2 text-sm font-medium text-ink"
+      >
+        {IMPORT_TEXT.typeIn}
+      </button>
     </div>
   )
 }

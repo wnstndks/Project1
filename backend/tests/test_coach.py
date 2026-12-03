@@ -6,6 +6,8 @@ import json
 import math
 import os
 import re
+from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import date, timedelta
 from decimal import Decimal
@@ -23,6 +25,7 @@ from app.strategy.coach import (
     CashRecord,
     Exposure,
     HoldingView,
+    InputError,
     MonthCount,
     Policy,
     TradeView,
@@ -156,8 +159,9 @@ def test_policy_defaults_are_valid():
 
 @pytest.mark.parametrize("stock,crypto,cash", [(80, 20, 5), (50, 20, 20), (0, 0, 0), (100, 1, 0)])
 def test_policy_rejects_class_targets_not_summing_to_100(stock, crypto, cash):
-    with pytest.raises(ValueError, match="add up to 100"):
+    with refused_input(None) as info:
         Policy(target_stock_pct=stock, target_crypto_pct=crypto, target_cash_pct=cash)
+    assert "합이 100" in str(info.value) and f"{stock + crypto + cash:g}%" in str(info.value)
 
 
 def test_policy_accepts_float_noise_in_the_sum():
@@ -170,10 +174,11 @@ def test_policy_accepts_float_noise_in_the_sum():
 
 
 def test_policy_rejects_crypto_target_above_crypto_cap():
-    with pytest.raises(ValueError, match="max_crypto_weight_pct"):
+    with refused_input("target_crypto_pct") as info:
         Policy(
             target_stock_pct=50, target_crypto_pct=40, target_cash_pct=10, max_crypto_weight_pct=30
         )
+    assert "40%" in str(info.value) and "30%" in str(info.value)
 
 
 @pytest.mark.parametrize(
@@ -191,7 +196,7 @@ def test_policy_rejects_crypto_target_above_crypto_cap():
 )
 @pytest.mark.parametrize("bad", [float("nan"), float("inf"), -float("inf")])
 def test_policy_rejects_non_finite_numbers(field, bad):
-    with pytest.raises(ValueError):
+    with refused_input(field):
         Policy(**{field: bad})
 
 
@@ -206,8 +211,9 @@ def test_policy_rejects_non_finite_numbers(field, bad):
 )
 @pytest.mark.parametrize("bad", [0, 100, -1, 150])
 def test_policy_caps_must_be_strictly_between_0_and_100(field, bad):
-    with pytest.raises(ValueError, match=r"\(0, 100\)"):
+    with refused_input(field) as info:
         Policy(**{field: bad})
+    assert "0보다 크고 100보다 작은" in str(info.value)
 
 
 def test_policy_crypto_cap_may_equal_the_crypto_target():
@@ -219,21 +225,21 @@ def test_policy_crypto_cap_may_equal_the_crypto_target():
 
 @pytest.mark.parametrize("bad", [-1, 100, 250])
 def test_policy_band_is_zero_or_more_and_below_100(bad):
-    with pytest.raises(ValueError, match="rebalance_band_pt"):
+    with refused_input("rebalance_band_pt"):
         Policy(rebalance_band_pt=bad)
     assert Policy(rebalance_band_pt=0).rebalance_band_pt == 0.0
 
 
 def test_policy_rejects_negative_contribution_and_non_positive_goal():
-    with pytest.raises(ValueError, match="monthly_contribution_krw"):
+    with refused_input("monthly_contribution_krw"):
         Policy(monthly_contribution_krw=-1)
     for bad in (0, -5):
-        with pytest.raises(ValueError, match="goal_krw"):
+        with refused_input("goal_krw"):
             Policy(goal_krw=bad)
 
 
 def test_policy_goal_date_checks_only_the_type():
-    with pytest.raises(ValueError, match="goal_date"):
+    with refused_input("goal_date"):
         Policy(goal_date="2030-01-01")
     assert Policy(goal_date=date(2020, 1, 1)).goal_date == date(2020, 1, 1)  # past: service's job
 
@@ -1818,16 +1824,18 @@ def test_what_if_weights_fill_missing_symbols_with_zero_and_report_cash():
 
 def test_what_if_weights_fail_closed():
     held = ["AAA", "BBB"]
-    with pytest.raises(ValueError, match="ZZZ"):
+    with refused_input("weights_pct") as info:
         what_if_weights({"AAA": 50, "ZZZ": 10}, held)
+    assert "ZZZ" in str(info.value)
     for bad in (-1, float("nan"), float("inf"), "x", None, True):
-        with pytest.raises(ValueError, match="weights_pct"):
+        with refused_input("weights_pct") as info:
             what_if_weights({"AAA": bad}, held)
-    with pytest.raises(ValueError, match="100%"):
+        assert str(info.value).startswith("AAA 비중")
+    with refused_input("weights_pct", match="100%"):
         what_if_weights({"AAA": 60, "BBB": 40.01}, held)
-    with pytest.raises(ValueError, match="0보다 큰"):
+    with refused_input("weights_pct", match="0보다 큰"):
         what_if_weights({"AAA": 0, "BBB": 0}, held)
-    with pytest.raises(ValueError, match="0보다 큰"):
+    with refused_input("weights_pct", match="0보다 큰"):
         what_if_weights({}, held)
     with pytest.raises(ValueError, match="empty"):
         what_if_weights({"AAA": 50}, [])
@@ -1923,20 +1931,20 @@ def mixed_book() -> list[HoldingView]:
 
 @pytest.mark.parametrize("bad", [0, -1, 0.5, 0.999, float("nan"), float("inf"), True, "x", None])
 def test_pretrade_rejects_a_buy_that_is_not_a_positive_number(bad):
-    with pytest.raises(ValueError, match="buy_krw"):
+    with refused_input("buy_krw", match="넣을 금액"):
         pre(two_stocks(), 1000.0, buy_krw=bad)
 
 
 def test_pretrade_fails_closed_on_bad_inputs():
-    with pytest.raises(ValueError, match="cash_krw"):
+    with refused_input("cash_krw"):
         pre(two_stocks(), -1.0)
-    with pytest.raises(ValueError, match="cash_krw"):
+    with refused_input("cash_krw"):
         pre(two_stocks(), float("nan"))
     for bad in (0, 100, -5, float("nan")):
-        with pytest.raises(ValueError, match="cut_loss_pct"):
+        with refused_input("cut_loss_pct"):
             pre(two_stocks(), 1000.0, cut_loss_pct=bad)
     for bad in (-0.1, float("nan"), float("inf")):
-        with pytest.raises(ValueError, match="total_risk_pct_equity"):
+        with refused_input("total_risk_pct_equity"):
             pre(two_stocks(), 1000.0, total_risk_pct_equity=bad)
     for bad in (float("nan"), -1.0, 150.0):
         with pytest.raises(ValueError, match="cap_pct_of"):
@@ -1944,7 +1952,7 @@ def test_pretrade_fails_closed_on_bad_inputs():
     for bad in (0, 1.5, float("nan")):
         with pytest.raises(ValueError, match="near"):
             pre(two_stocks(), 1000.0, near=bad)
-    with pytest.raises(ValueError, match="symbol"):
+    with refused_input("symbol"):
         pre(two_stocks(), 1000.0, symbol=" ")
     with pytest.raises(ValueError, match="asset_class"):
         pre(two_stocks(), 1000.0, symbol="CCC", asset_class="bond")
@@ -2500,7 +2508,7 @@ def test_pretrade_effect_labels_and_new_sentences():
 def test_pretrade_refuses_a_stop_line_total_above_what_is_held():
     assert coach.MAX_TOTAL_RISK_PCT == 100.0
     for bad in (100.01, 1e6, 1e308):
-        with pytest.raises(ValueError, match="total_risk_pct_equity"):
+        with refused_input("total_risk_pct_equity"):
             pre(two_stocks(), 600.0, total_risk_pct_equity=bad)
     book = two_stocks()
     edge = pre(
@@ -2529,12 +2537,14 @@ def test_pretrade_never_returns_a_non_finite_number():
 
 
 def test_pretrade_refuses_a_symbol_that_is_not_in_its_resolved_form():
-    with pytest.raises(ValueError, match="only by case"):
+    with refused_input("symbol", match="대소문자만") as info:
         pre(two_stocks(), 600.0, symbol="aaa")
-    with pytest.raises(ValueError, match="only by case"):
+    assert "(AAA)" in str(info.value)
+    with refused_input("symbol", match="대소문자만") as info:
         pre(mixed_book(), 600.0, symbol="Xxx", asset_class="crypto", currency="KRW")
+    assert "(XXX)" in str(info.value)
     for spaced in (" AAA", "AAA ", "\tAAA\n", " CCC"):
-        with pytest.raises(ValueError, match="whitespace"):
+        with refused_input("symbol", match="빈칸"):
             pre(two_stocks(), 600.0, symbol=spaced)
     # The exact spelling of the holding is the held position, not a new symbol.
     assert pre(two_stocks(), 600.0, symbol="AAA").is_new_symbol is False
@@ -2583,7 +2593,7 @@ def test_pretrade_takes_one_won_and_refuses_anything_below():
     assert coach.PRETRADE_MIN_BUY_KRW == 1.0
     assert pre(two_stocks(), 600.0, buy_krw=1.0).buy_krw == 1.0
     for bad in (0.999999, 0.5, 1e-9):
-        with pytest.raises(ValueError, match="at least 1 won"):
+        with refused_input("buy_krw", match="1원 이상"):
             pre(two_stocks(), 600.0, buy_krw=bad)
 
 
@@ -3557,7 +3567,7 @@ def test_preset_summaries_are_one_plain_line_in_won(clean_env):
 def test_unknown_preset_is_refused(clean_env):
     s = config()
     for fn in (coach.resolved_preset, coach.preset_policy, coach.preset_summary_ko):
-        with pytest.raises(ValueError, match="unknown preset"):
+        with refused_input("preset", match="조심스럽게·보통·과감하게"):
             fn("wild", s)
 
 
@@ -4058,3 +4068,374 @@ def test_drift_words_inside_a_three_decimal_band_never_print_more_than_the_gap()
     for gap, band in ((12.585, 12.589), (2.995, 2.996)):
         m = DRIFT_WORDS.search(words(gap, 70.0, band, inside=True) + f" (허용 ±{band:g}%포인트)")
         assert float(m["n"]) <= gap <= band
+
+
+# --- the band text never rounds past the verdict (ISSUE-088) -------------------------------
+
+
+def band_words_hold(drift: float, band: float, inside: bool) -> str | None:
+    """None when the drift words and the band text beside them read as the verdict says,
+    else what is wrong. Exact decimal arithmetic, no float re-reading:
+
+    - the band text stands for the band within the verdict's own tolerance (PCT_TOL);
+    - outside: the printed gap reads above the band text, and "N%포인트 넘게" has N at or
+      under the real gap (strictly under: "넘게");
+    - inside: the printed gap is at or under the band text, never "넘게"/"조금"."""
+    from decimal import localcontext
+
+    text = coach.drift_pt_ko(drift, 70.0, band, inside=inside)
+    band_text = coach.band_pt_ko(band)
+    shown = Decimal(band_text)
+    with localcontext() as ctx:
+        ctx.prec = 80  # exact: the float's Decimal has ~50 digits
+        if abs(shown - Decimal(band)) > Decimal(coach.PCT_TOL):
+            return f"band text {band_text} is not band {band!r}"
+    m = DRIFT_WORDS.search(text)
+    if m is None:
+        return f"unparsed: {text}"
+    gap = Decimal(abs(drift))
+    if m["eq"]:
+        return None if inside and abs(drift) <= coach.PCT_TOL else f"같아요: {text}"
+    if m["near"]:
+        return None if inside else f"거의 같아요 outside: {text}"
+    if (m["dir"] == "많아요") != (drift > 0):
+        return f"direction: {text}"
+    if m["bit"]:
+        return None if not inside else f"조금 inside: {text}"
+    n = Decimal(m["n"])
+    if inside:
+        if m["past"] or n > shown:
+            return f"inside but {n} > band {band_text}: {text}"
+        return None
+    if m["past"]:
+        if n != shown or not n < gap:
+            return f"넘게 {n} vs gap {gap} band {band_text}: {text}"
+        return None
+    return None if n > shown else f"outside but {n} <= band {band_text}: {text}"
+
+
+def test_band_text_with_many_decimals_never_overstates_the_gap():
+    """ISSUE-088: the band rounded to six decimals ("5.032923") was the floor of "넘게"
+    while the real gap was 5.0329229993. The band text now stays within PCT_TOL of the band
+    and at or under what the outside verdict needs."""
+    words, band_ko = coach.drift_pt_ko, coach.band_pt_ko
+    band, gap = 5.032922998279121, 5.032922999279121
+    # The violations list (EPS) calls this outside; the pretrade line (PCT_TOL) inside.
+    assert band_ko(band) == "5.032922998"
+    assert words(gap, 80.0, band, inside=False) == "목표 80.0%보다 5.032922998%포인트 넘게 많아요"
+    for inside in (True, False):
+        assert band_words_hold(gap, band, inside) is None
+        assert band_words_hold(-gap, band, inside) is None
+    # 7, 8 and 10 decimals: printed as typed while that is within PCT_TOL, else to 9.
+    assert band_ko(1.2345678) == "1.2345678"
+    assert band_ko(3.14159265) == "3.14159265"
+    assert band_ko(2.7182818284) == "2.718281828"
+    assert words(1.2345678 + 2e-9, 70.0, 1.2345678) == (
+        "목표 70.0%보다 1.2345678%포인트 넘게 많아요"
+    )
+    assert words(-(3.14159265 + 2e-9), 70.0, 3.14159265) == (
+        "목표 70.0%보다 3.14159265%포인트 넘게 적어요"
+    )
+    # Two digits already read above the nine-decimal text: no "넘게" needed.
+    assert words(2.7182818284 + 2e-9, 70.0, 2.7182818284) == "목표 70.0%보다 2.72%포인트 많아요"
+    assert words(2.718281828 + 2e-9, 70.0, 2.718281828) == "목표 70.0%보다 2.72%포인트 많아요"
+    assert words(12.34167891 + 2e-9, 70.0, 12.34167891) == (
+        "목표 70.0%보다 12.34167891%포인트 넘게 많아요"
+    )
+    # Just inside a ten-decimal band, above its nine-decimal text: printed at the text.
+    assert words(2.7182818289, 70.0, 2.7182818284, inside=True) == (
+        "목표 70.0%보다 2.7%포인트 많아요"
+    )
+    for band in (1.2345678, 3.14159265, 2.7182818284, 0.1234567, 12.34567891):
+        for delta in (0.0, 1e-13, 2e-12, 5e-10, 1e-9, 1.5e-9, 2e-9, 5e-9, 1e-8, 5e-8, 1e-7):
+            for sign in (1, -1):
+                drift = sign * (band + delta)
+                for inside in (
+                    abs(drift) <= band + coach.PCT_TOL,
+                    not abs(drift) > band + coach.EPS,
+                ):
+                    assert band_words_hold(drift, band, inside) is None, (band, delta)
+    # Bands the screen sends: unchanged.
+    assert [band_ko(b) for b in (0.0, 5.0, 10.0, 2.5, 2.55, 1e-5, 99.5)] == [
+        "0",
+        "5",
+        "10",
+        "2.5",
+        "2.55",
+        "0.00001",
+        "99.5",
+    ]
+    assert words(5.0 + 1e-6, 70.0, 5.0) == "목표 70.0%보다 5%포인트 넘게 많아요"
+    assert words(1e-6, 70.0, 0.0) == "목표 70.0%보다 조금 많아요"
+
+
+def test_band_words_hold_for_any_real_band():
+    """A seeded sweep like the 1,500-book one, but on the words themselves: bands of 0 to 12
+    decimals and raw floats (15+), gaps on, one float either side of, and around both
+    verdict edges (band + EPS, band + PCT_TOL) and the rounding edges of every digit."""
+    import random
+
+    rng = random.Random(20261203)
+    checked = {"inside": 0, "outside": 0, "past": 0}
+    for _ in range(4000):
+        places = rng.randint(0, 13)
+        raw = rng.uniform(0.0, 99.99)
+        band = raw if places == 13 else round(raw, places)
+        if rng.random() < 0.05:
+            band = rng.choice([0.0, 1e-9, 2e-9, 1e-10, 1e-5, 99.999999999])
+        edges = [band, band + coach.EPS, band + coach.PCT_TOL]
+        gaps = [math.nextafter(e, d) for e in edges for d in (0.0, math.inf)] + edges
+        gaps += [
+            band + rng.choice([1, -1]) * 10.0**-k * rng.choice([0.5, 1, 1.5, 4.99, 5.01])
+            for k in range(0, 14)
+        ]
+        gaps += [rng.uniform(0.0, 100.0), band * rng.uniform(0.9, 1.1)]
+        for gap in gaps:
+            if gap < 0:
+                continue
+            for sign in (1, -1):
+                drift = sign * gap
+                for inside in (gap <= band + coach.PCT_TOL, not gap > band + coach.EPS):
+                    problem = band_words_hold(drift, band, inside)
+                    assert problem is None, (band, drift, inside, problem)
+                    checked["inside" if inside else "outside"] += 1
+                    if not inside and "넘게" in coach.drift_pt_ko(drift, 70.0, band, inside=False):
+                        checked["past"] += 1
+    assert min(checked.values()) > 1000, checked
+
+
+# --- InputError: refusals of what the user typed in, in Korean ----------------------------------
+# The service shows a 422's sentence as it is, so a refusal the user can reach (the policy form,
+# the cash record, a preset, the before-buy check, the what-if weights) is `InputError` with one
+# Korean sentence naming the field by its on-screen label. Internal invariants stay ValueError.
+
+
+@contextmanager
+def refused_input(field: str | None, match: str | None = None):
+    """Expect `InputError` for `field` (None: a refusal about several fields at once)."""
+    with pytest.raises(InputError) as info:
+        yield info
+    assert info.value.field == field, (info.value.field, str(info.value))
+    if match is not None:
+        assert match in str(info.value), str(info.value)
+
+
+INPUT_ENGLISH_3 = re.compile(r"[A-Za-z]+\s+[A-Za-z]+\s+[A-Za-z]+")
+INPUT_SNAKE = re.compile(r"[a-z]+_[a-z]")
+INPUT_BANNED = re.compile(r"추천|사세요|파세요|오를|예상 수익|반드시|확실히|무조건|틀림없이")
+
+
+def input_sentence_problem(exc: BaseException) -> str | None:
+    """Why `exc` is not a plain Korean refusal the screen can show as it is, or None."""
+    if not isinstance(exc, InputError):
+        return f"not InputError: {type(exc).__name__}"
+    if not isinstance(exc, ValueError):
+        return "not a ValueError"
+    msg = exc.message_ko
+    if str(exc) != msg:
+        return "str(exc) differs from message_ko"
+    if not re.search(r"[가-힣]", msg):
+        return "no Hangul"
+    if not msg.endswith("요"):
+        return "does not end in 요"
+    for name, pattern in (
+        ("three English words", INPUT_ENGLISH_3),
+        ("snake_case", INPUT_SNAKE),
+        ("banned word", INPUT_BANNED),
+    ):
+        if pattern.search(msg):
+            return name
+    if "AM_" in msg or "`" in msg or re.search(r"-\d", msg):
+        return "setting name, backtick or ASCII minus"
+    for word in VERDICT_WORDS + OLD_NAMES:
+        if word in msg:
+            return f"old name or verdict word {word!r}"
+    return None
+
+
+def _input_cases(clean_settings) -> list[tuple[str, str | None, Callable]]:
+    """Every check that became `InputError`, each with one call that trips it."""
+    held = ["AAA", "BBB"]
+    cases: list[tuple[str, str | None, Callable]] = [
+        # Policy: the four open percentages, the band, the class targets, the money, the date
+        (
+            "cap not a number",
+            "max_position_weight_pct",
+            lambda: Policy(max_position_weight_pct="x"),
+        ),
+        ("cap at 0", "drawdown_tolerance_pct", lambda: Policy(drawdown_tolerance_pct=0)),
+        ("cap at 100", "max_crypto_weight_pct", lambda: Policy(max_crypto_weight_pct=100)),
+        ("cap negative", "max_total_risk_pct", lambda: Policy(max_total_risk_pct=-1)),
+        ("band negative", "rebalance_band_pt", lambda: Policy(rebalance_band_pt=-1)),
+        ("band 100", "rebalance_band_pt", lambda: Policy(rebalance_band_pt=100)),
+        ("band NaN", "rebalance_band_pt", lambda: Policy(rebalance_band_pt=math.nan)),
+        ("target negative", "target_stock_pct", lambda: Policy(target_stock_pct=-1)),
+        ("target above 100", "target_cash_pct", lambda: Policy(target_cash_pct=101)),
+        ("target NaN", "target_crypto_pct", lambda: Policy(target_crypto_pct=math.nan)),
+        (
+            "targets not 100",
+            None,
+            lambda: Policy(target_stock_pct=50, target_crypto_pct=20, target_cash_pct=20),
+        ),
+        (
+            "coin target over coin cap",
+            "target_crypto_pct",
+            lambda: Policy(
+                target_stock_pct=50,
+                target_crypto_pct=40,
+                target_cash_pct=10,
+                max_crypto_weight_pct=30,
+            ),
+        ),
+        (
+            "contribution negative",
+            "monthly_contribution_krw",
+            lambda: Policy(monthly_contribution_krw=-1),
+        ),
+        (
+            "contribution inf",
+            "monthly_contribution_krw",
+            lambda: Policy(monthly_contribution_krw=math.inf),
+        ),
+        ("goal zero", "goal_krw", lambda: Policy(goal_krw=0)),
+        ("goal NaN", "goal_krw", lambda: Policy(goal_krw=math.nan)),
+        ("goal date text", "goal_date", lambda: Policy(goal_date="2030-01-01")),
+        # CashRecord
+        ("cash krw negative", "krw", lambda: CashRecord(krw=-1)),
+        ("cash usd NaN", "usd", lambda: CashRecord(usd=math.nan)),
+        ("cash date text", "as_of", lambda: CashRecord(as_of="2026-01-01")),
+        # preset
+        ("unknown preset", "preset", lambda: coach.preset_policy("wild", clean_settings)),
+        # before-buy check
+        ("symbol empty", "symbol", lambda: pre(two_stocks(), 600.0, symbol="")),
+        ("symbol spaces", "symbol", lambda: pre(two_stocks(), 600.0, symbol=" AAA")),
+        ("symbol case", "symbol", lambda: pre(two_stocks(), 600.0, symbol="aaa")),
+        ("buy NaN", "buy_krw", lambda: pre(two_stocks(), 600.0, buy_krw=math.nan)),
+        ("buy below one won", "buy_krw", lambda: pre(two_stocks(), 600.0, buy_krw=0.5)),
+        ("cash negative", "cash_krw", lambda: pre(two_stocks(), -1.0)),
+        ("stop distance 100", "cut_loss_pct", lambda: pre(two_stocks(), 600.0, cut_loss_pct=100)),
+        (
+            "stop-line total above 100",
+            "total_risk_pct_equity",
+            lambda: pre(two_stocks(), 600.0, total_risk_pct_equity=100.5),
+        ),
+        # what-if weights
+        ("what-if not held", "weights_pct", lambda: what_if_weights({"ZZZ": 10}, held)),
+        ("what-if negative", "weights_pct", lambda: what_if_weights({"AAA": -1}, held)),
+        ("what-if NaN", "weights_pct", lambda: what_if_weights({"AAA": math.nan}, held)),
+        ("what-if over 100", "weights_pct", lambda: what_if_weights({"AAA": 60, "BBB": 41}, held)),
+        ("what-if all zero", "weights_pct", lambda: what_if_weights({"AAA": 0}, held)),
+    ]
+    return cases
+
+
+def test_every_input_refusal_is_one_korean_sentence_naming_the_field(clean_env):
+    cases = _input_cases(config())
+    assert len({name for name, _, _ in cases}) == len(cases)
+    for name, field, call in cases:
+        with pytest.raises(ValueError) as info:
+            call()
+        exc = info.value
+        assert input_sentence_problem(exc) is None, (name, input_sentence_problem(exc), str(exc))
+        assert exc.field == field, (name, exc.field)
+        label = coach.INPUT_FIELD_LABELS_KO.get(field or "")
+        if label is not None:
+            # The form's own label, so the reader finds the box to fix.
+            assert label in exc.message_ko, (name, label, exc.message_ko)
+
+
+def test_input_field_labels_are_the_screen_labels():
+    labels = coach.INPUT_FIELD_LABELS_KO
+    for name, label in labels.items():
+        assert re.search(r"[가-힣]", label) and not INPUT_SNAKE.search(label), (name, label)
+    # Every policy and cash field has its label (the coach form, src/lib/coach.ts).
+    policy_fields = set(Policy.__dataclass_fields__)
+    cash_fields = set(CashRecord.__dataclass_fields__)
+    assert policy_fields | cash_fields <= set(labels)
+
+
+# Bad values for every field, by kind. A bool is refused as a number although it is an int.
+_BAD_NUMBERS = (math.nan, math.inf, -math.inf, "x", None, True, [1])
+_POLICY_BAD: dict[str, tuple] = {
+    "drawdown_tolerance_pct": (*_BAD_NUMBERS, 0, 100, -1, 150),
+    "max_position_weight_pct": (*_BAD_NUMBERS, 0, 100, -1, 150),
+    "max_crypto_weight_pct": (*_BAD_NUMBERS, 0, 100, -1, 150),
+    "max_total_risk_pct": (*_BAD_NUMBERS, 0, 100, -1, 150),
+    "rebalance_band_pt": (*_BAD_NUMBERS, -0.001, 100, 250),
+    "target_stock_pct": (*_BAD_NUMBERS, -1, 100.5),
+    "target_crypto_pct": (*_BAD_NUMBERS, -1, 100.5),
+    "target_cash_pct": (*_BAD_NUMBERS, -1, 100.5),
+    "monthly_contribution_krw": (*_BAD_NUMBERS, -1, -1e9),
+    "goal_krw": (math.nan, math.inf, -math.inf, "x", True, [1], 0, -1),
+    "goal_date": ("2030-01-01", 20300101, 2030.0, True),
+}
+_CASH_BAD: dict[str, tuple] = {
+    "krw": (*_BAD_NUMBERS, -1, -0.01),
+    "usd": (*_BAD_NUMBERS, -1, -0.01),
+    "as_of": ("2026-01-01", 20260101, True),
+}
+
+
+def test_every_policy_field_refuses_bad_values_as_input_error():
+    assert set(_POLICY_BAD) == set(Policy.__dataclass_fields__)
+    seen = 0
+    for field, bads in _POLICY_BAD.items():
+        for bad in bads:
+            with pytest.raises(ValueError) as info:
+                Policy(**{field: bad})
+            problem = input_sentence_problem(info.value)
+            assert problem is None, (field, bad, problem, str(info.value))
+            assert info.value.field == field, (field, bad, info.value.field, str(info.value))
+            assert coach.INPUT_FIELD_LABELS_KO[field] in str(info.value), (field, bad)
+            seen += 1
+    assert seen > 100
+
+
+def test_every_cash_field_refuses_bad_values_as_input_error():
+    assert set(_CASH_BAD) == set(CashRecord.__dataclass_fields__)
+    for field, bads in _CASH_BAD.items():
+        for bad in bads:
+            with pytest.raises(ValueError) as info:
+                CashRecord(**{field: bad})
+            problem = input_sentence_problem(info.value)
+            assert problem is None, (field, bad, problem, str(info.value))
+            assert info.value.field == field, (field, bad, info.value.field)
+            assert coach.INPUT_FIELD_LABELS_KO[field] in str(info.value), (field, bad)
+
+
+def test_good_values_at_the_edges_still_pass():
+    # The refusals moved to InputError without moving a boundary.
+    Policy(rebalance_band_pt=0, monthly_contribution_krw=0, goal_krw=0.01)
+    Policy(drawdown_tolerance_pct=99.9, max_position_weight_pct=0.1)
+    Policy(target_stock_pct=0, target_crypto_pct=0, target_cash_pct=100)
+    CashRecord(krw=0, usd=0, as_of=date(2026, 1, 1))
+    assert pre(two_stocks(), 0.0, buy_krw=1.0, cut_loss_pct=99.9, total_risk_pct_equity=100.0)
+
+
+def test_internal_invariants_stay_plain_value_errors():
+    # Things the user cannot fix (the ledger's holdings, the service's wiring, a market rate)
+    # are not InputError: the service words those itself and logs the raw text.
+    calls = [
+        lambda: pre([holding("AAA"), holding("AAA")], 600.0),
+        lambda: pre(two_stocks(), 600.0, near=1.5),
+        lambda: pre(two_stocks(), 600.0, cap_pct_of=lambda s: 150.0),
+        lambda: pre(two_stocks(), 600.0, symbol="CCC", asset_class="bond"),
+        lambda: pre(two_stocks(), 600.0, symbol="CCC", asset_class="stock", currency="KRW"),
+        lambda: pre(two_stocks(), 600.0, symbol="AAA", asset_class="crypto", currency="USD"),
+        lambda: what_if_weights({"AAA": 50}, []),
+        lambda: what_if_weights({"AAA": 50}, ["AAA", "AAA"]),
+        lambda: CashRecord(krw=1.0).total_krw(0.0),
+        lambda: HoldingView("AAA", "bond", "USD", 1, 1, 1, 1, 1),
+    ]
+    for i, call in enumerate(calls):
+        with pytest.raises(ValueError) as info:
+            call()
+        assert not isinstance(info.value, InputError), (i, str(info.value))
+
+
+def test_input_error_keeps_value_error_callers_working():
+    exc = InputError("목표일은 날짜로 적어 주세요", "goal_date")
+    assert isinstance(exc, ValueError)
+    assert str(exc) == exc.message_ko == exc.args[0]
+    assert exc.field == "goal_date"
+    assert InputError("합이 100이 되게 적어 주세요").field is None

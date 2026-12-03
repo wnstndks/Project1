@@ -48,17 +48,18 @@ const check = {
 } as unknown as RuleCheckAll
 
 type Q = { data?: unknown; error?: unknown }
-const state: { settings: Q; holdings: Q; check: Q; standard: StandardState } = {
+const state: { settings: Q; holdings: Q; check: Q; standard: StandardState; saveError: unknown } = {
   settings: { data: settings },
   holdings: { data: [] },
   check: { data: check },
   standard: { saved: false, defaultLabel: '보통' },
+  saveError: null,
 }
 
 vi.mock('../api/hooks', () => ({
   useRuleSettings: () => ({ data: state.settings.data, error: state.settings.error ?? null }),
   useHoldings: () => ({ data: state.holdings.data, error: state.holdings.error ?? null }),
-  useUpdateRuleSettings: () => ({ mutateAsync: vi.fn(), isPending: false, isSuccess: false, error: null }),
+  useUpdateRuleSettings: () => ({ mutateAsync: vi.fn(), isPending: false, isSuccess: false, error: state.saveError }),
   useStandardState: () => state.standard,
   useRuleCheck: () => ({ data: state.check.data, error: state.check.error ?? null, isFetching: false }),
   useUsdKrw: () => ({ data: { price: 1400 } }),
@@ -77,6 +78,7 @@ function reset() {
   state.holdings = { data: [] }
   state.check = { data: check }
   state.standard = { saved: false, defaultLabel: '보통' }
+  state.saveError = null
 }
 
 describe('Rules page', () => {
@@ -105,5 +107,15 @@ describe('Rules page', () => {
     expect(alerts).toContain(ERROR_TEXT.upstream)
     expect(document.body.textContent).not.toContain('티커')
     expect(document.body.textContent).not.toContain('Unknown symbol')
+  })
+
+  it('shows the server sentence as it is when a short average is not shorter (ISSUE-089)', () => {
+    // The user's to fix (422): the sentence names both periods, nothing is rewritten.
+    const sentence = '짧은 이동평균 기간(200일)은 긴 이동평균 기간(20일)보다 짧아야 해요.'
+    state.saveError = new ApiError(422, sentence, 'invalid_rule_settings')
+    renderPage()
+    const alerts = screen.getAllByRole('alert').map((a) => a.textContent)
+    expect(alerts).toContain(sentence)
+    expect(alerts).not.toContain(ERROR_TEXT.upstream)
   })
 })

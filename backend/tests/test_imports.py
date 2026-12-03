@@ -938,3 +938,39 @@ def test_a_known_ticker_without_a_price_now_fails_that_row_only(client, extracto
     aaa, bbb = rows
     assert aaa["status"] == "invalid" and aaa["message"] == PRICE_NOT_NOW.format(symbol="AAA")
     assert bbb["status"] == "ok"
+
+
+@pytest.mark.parametrize("reader", ["paid_without_key", "local_not_running", "local_no_model"])
+def test_status_problem_is_one_plain_sentence_for_anyone(client, monkeypatch, reader):
+    """ISSUE-087: when the photo reader is not ready, `problem` is the same plain sentence for
+    every reader: no provider, model, setting or file name, and it points at typing in."""
+    import httpx2 as httpx
+
+    from app.api import imports as imports_api
+    from app.config import get_settings
+    from app.services.screenshot_extractor import OllamaExtractor
+
+    if reader == "paid_without_key":
+        settings = get_settings().model_copy(
+            update={"import_extractor": "claude", "anthropic_api_key": None}
+        )
+        monkeypatch.setattr(imports_api, "get_settings", lambda: settings)
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        client.app.dependency_overrides[get_extractor] = lambda: FakeExtractor()
+    else:
+
+        def handler(req: httpx.Request) -> httpx.Response:
+            if reader == "local_not_running":
+                raise httpx.ConnectError("refused", request=req)
+            return httpx.Response(200, json={"models": [{"name": "other:latest"}]})
+
+        local = OllamaExtractor("demo-vision")
+        local.http = httpx.Client(transport=httpx.MockTransport(handler))
+        client.app.dependency_overrides[get_extractor] = lambda: local
+
+    body = client.get("/api/imports/status").json()
+    assert body["configured"] is False, body
+    assert body["problem"] == imports_api.READER_NOT_READY_KO
+    assert _plain_korean(body["problem"].rstrip("."))
+    assert not re.search(r"\.env|backend/|demo-vision|pull|API", body["problem"])
+    assert "직접 입력" in body["problem"]

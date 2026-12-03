@@ -201,3 +201,62 @@ def test_check_uses_the_saved_symbol_override(client):
     [c] = client.get("/api/rules/check").json()["checks"]
     assert c["rule"]["cut_loss_pct"] == 5 and c["rule"]["target_weight_pct"] == 50
     assert c["levels"]["cut_loss_price"] == pytest.approx(95)
+
+
+# --- moving-average order (ISSUE-089) --------------------------------------------------------
+
+
+@pytest.mark.parametrize("short,long", [(200, 20), (60, 60)])
+def test_put_refuses_a_short_average_not_shorter_than_the_long_one(client, short, long):
+    """One plain sentence with both periods, the user's to fix; nothing is stored."""
+    res = client.put(
+        "/api/rules/settings", json=settings_body(client, ma_short=short, ma_long=long)
+    )
+    assert res.status_code == 422
+    body = res.json()
+    assert body["code"] == "invalid_rule_settings"
+    assert body["detail"] == (
+        f"짧은 이동평균 기간({short}일)은 긴 이동평균 기간({long}일)보다 짧아야 해요."
+    )
+    stored = client.get("/api/rules/settings").json()["global"]
+    assert (stored["ma_short"], stored["ma_long"]) == (20, 60)
+
+
+def test_moving_average_refusal_names_whose_rule_it_is():
+    """An override layer (coin or one symbol) is named, the symbol as a reader knows it."""
+    from app.services.rules import _ma_order_ko
+    from app.strategy.rules import MovingAverageOrderError
+
+    assert _ma_order_ko(MovingAverageOrderError("symbol", 30, 20, "BTC-USD")) == (
+        "BTC 종목 규칙의 짧은 이동평균 기간(30일)은 긴 이동평균 기간(20일)보다 짧아야 해요."
+    )
+    assert _ma_order_ko(MovingAverageOrderError("crypto", 60, 60, None)).startswith(
+        "코인 규칙의 짧은 이동평균 기간(60일)"
+    )
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/rules/settings",
+        "/api/rules/check",
+        "/api/coach/diagnosis",
+        "/api/coach/rebalance",
+        "/api/coach/patterns",
+        "/api/learn/skills",
+        "/api/learn/week",
+    ],
+)
+def test_clashing_default_periods_are_a_plain_refusal_not_a_crash(client, monkeypatch, path):
+    """The server's default periods clash and no rules are stored: every screen that reads the
+    rules answers (or refuses in one plain sentence) instead of a 500 with the engine's text."""
+    assert buy(client, "AAPL", 10, 100).status_code == 201
+    settings = get_settings()
+    monkeypatch.setattr(settings, "rules_ma_short", 200)
+    monkeypatch.setattr(settings, "rules_ma_long", 20)
+    res = client.get(path)
+    assert res.status_code != 500, res.text
+    if res.status_code == 422:
+        assert res.json()["detail"] == (
+            "짧은 이동평균 기간(200일)은 긴 이동평균 기간(20일)보다 짧아야 해요."
+        )

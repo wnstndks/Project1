@@ -12,7 +12,10 @@ export const IMPORT_TEXT = {
   pick: '사진 고르기',
   pickHint: 'PNG·JPEG, 한 번에 최대 5장, 장당 10MB 이하',
   /** Who reads the photo, per reader, in plain words. */
-  readerClaude: '사진은 숫자를 읽기 위해 Anthropic API로 보내고, 이 앱에 저장하지 않아요.',
+  readerOutside:'사진은 숫자를 읽기 위해 바깥 AI 서비스로 보내고, 이 앱에 저장하지 않아요.',
+  /** The reader is not ready (no key, local reader not running): the same line for anyone. */
+  readerNotReady: '사진 읽기가 아직 준비되지 않았어요. 직접 입력으로 넣어 주세요.',
+  typeIn: '직접 입력하기 ›',
   readerLocal: '사진은 이 PC에서 읽고, 컴퓨터 밖으로 보내지 않아요.',
   readerDemo: '데모 모드: 실제 사진을 읽지 않고 예시 결과를 보여 줘요.',
   reviewTitle: '2. 확인 및 수정',

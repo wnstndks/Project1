@@ -22,7 +22,7 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
-from decimal import ROUND_FLOOR, Decimal
+from decimal import ROUND_FLOOR, ROUND_HALF_EVEN, Decimal, localcontext
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -280,10 +280,95 @@ PRETRADE_SUB_WON_KO = "1원 미만"
 PRETRADE_MIN_BUY_KRW = 1.0
 # "어느 종목이 흔들림을 만드나" (`risk_contributions`) and the what-if weights.
 FLAT_WINDOW_KO = "이 기간 동안 값이 거의 움직이지 않아 종목별 흔들림 몫을 나눌 수 없습니다"
-WHAT_IF_UNKNOWN_SYMBOL_KO = "보유하지 않은 종목은 넣을 수 없습니다: {symbols}"
-WHAT_IF_OVER_100_KO = "비중의 합이 100%를 넘습니다(합 {total}%)"
-WHAT_IF_ALL_ZERO_KO = "비중이 0보다 큰 종목이 하나는 있어야 합니다"
+WHAT_IF_UNKNOWN_SYMBOL_KO = (
+    "보유하지 않은 종목은 넣을 수 없어요({symbols}). 가진 종목만 적어 주세요"
+)
+WHAT_IF_OVER_100_KO = "비중의 합이 100%를 넘어요(합 {total}%). 합이 100% 이하가 되게 줄여 주세요"
+WHAT_IF_ALL_ZERO_KO = "비중이 0보다 큰 종목이 하나는 있어야 해요"
 WHAT_IF_CASH_NOTE_KO = "비중의 합이 100%보다 작으면 나머지는 수익률 0인 현금으로 계산합니다"
+
+
+# --- refusals of what the user typed in ---------------------------------------------------
+
+
+class InputError(ValueError):
+    """A refusal of something the user typed in or chose (the policy form, the cash record, a
+    preset, the before-buy check, the what-if weights), worded for them: `message_ko` is one
+    Korean sentence ending in "요" that names the field by its on-screen label and says what
+    to fix. `field` is the engine's field name (None when the refusal is about several
+    fields at once), for the service and tests; it is never shown. `str(exc)` is
+    `message_ko`, so a service may show it as it is.
+
+    A ValueError still, so every caller that catches ValueError keeps working. Internal
+    invariants the user cannot fix (trade views, price frames, duplicate holdings, a rate
+    from the market) stay plain ValueError in English, and the service words those itself.
+    """
+
+    def __init__(self, message_ko: str, field: str | None = None) -> None:
+        super().__init__(message_ko)
+        self.message_ko = message_ko
+        self.field = field
+
+
+# The on-screen label of each field `InputError` can name: the coach policy form and cash
+# record (`POLICY_LABELS_KO` / `CASH_LABELS_KO` in src/lib/coach.ts, without the unit), the
+# amount box of the before-buy check, and the rule page's stop-loss distance.
+INPUT_FIELD_LABELS_KO: dict[str, str] = {
+    "goal_krw": "목표 금액",
+    "goal_date": "목표일",
+    "monthly_contribution_krw": "월 적립",
+    "drawdown_tolerance_pct": "견딜 수 있는 하락",
+    "max_position_weight_pct": "한 종목 최대 비중",
+    "max_crypto_weight_pct": "코인 전체 비중",
+    "max_total_risk_pct": "손절선 손실 한도",
+    "rebalance_band_pt": "비중 맞추기 허용 차이",
+    "target_stock_pct": "주식 목표 비중",
+    "target_crypto_pct": "코인 목표 비중",
+    "target_cash_pct": "현금 목표 비중",
+    "krw": "원화 현금",
+    "usd": "달러 현금",
+    "as_of": "현금 기준일",
+    "cash_krw": "현금",
+    "buy_krw": "넣을 금액",
+    "cut_loss_pct": "손절선(평균단가 대비)",
+    "total_risk_pct_equity": "지금의 손절선 손실",
+    "symbol": "종목",
+}
+INPUT_NOT_NUMBER_KO = "{label}에는 숫자를 적어 주세요"
+INPUT_AT_LEAST_KO = "{label}에는 {lo} 이상의 숫자를 적어 주세요"
+INPUT_AT_MOST_KO = "{label}에는 {hi} 이하의 숫자를 적어 주세요"
+INPUT_OPEN_PCT_KO = "{label}에는 0보다 크고 100보다 작은 값을 적어 주세요"
+INPUT_BAND_KO = "{label}에는 0 이상 100 미만의 값을 적어 주세요"
+INPUT_POSITIVE_KO = "{label}에는 0보다 큰 금액을 적어 주세요"
+INPUT_NOT_DATE_KO = "{label}은 날짜로 적어 주세요"
+INPUT_CLASS_SUM_KO = (
+    "주식·코인·현금 목표 비중의 합이 지금 {total}%예요. 합이 100이 되게 적어 주세요"
+)
+INPUT_CRYPTO_OVER_CAP_KO = (
+    "코인 목표 비중({target}%)은 코인 전체 비중 칸의 값({cap}%) 이하로 적어 주세요"
+)
+INPUT_PRESET_UNKNOWN_KO = "고를 수 있는 기준은 조심스럽게·보통·과감하게 세 가지예요"
+INPUT_SYMBOL_EMPTY_KO = "종목을 적어 주세요"
+INPUT_SYMBOL_SPACES_KO = "종목 이름 앞뒤의 빈칸을 지우고 다시 적어 주세요"
+INPUT_SYMBOL_CASE_KO = (
+    "가진 종목과 대소문자만 다른 이름이에요. 가진 종목 이름 그대로({held}) 적어 주세요"
+)
+INPUT_BUY_MIN_KO = "넣을 금액에는 1원 이상의 금액을 적어 주세요"
+INPUT_CUT_LOSS_KO = (
+    "규칙 점검 화면에서 손절선(평균단가 대비)을 0보다 크고 100보다 작은 값으로 고쳐 주세요"
+)
+INPUT_TOTAL_RISK_KO = (
+    "지금의 손절선 손실이 0%에서 100% 사이가 아니라 계산할 수 없어요. 규칙 점검 화면을 "
+    "다시 열어 주세요"
+)
+
+
+def _label(field: str) -> str:
+    return INPUT_FIELD_LABELS_KO.get(field, field)
+
+
+def _bound_text(x: float) -> str:
+    return f"{x:,.10g}" if abs(x) >= 1000 else f"{x:.10g}"
 
 
 # --- validation helpers -----------------------------------------------------------------
@@ -294,6 +379,34 @@ def _finite(x: object) -> bool:
         return math.isfinite(float(x))  # type: ignore[arg-type]
     except (TypeError, ValueError):
         return False
+
+
+def _input_num(
+    field: str,
+    value: object,
+    *,
+    lo: float | None = None,
+    hi: float | None = None,
+    label: str | None = None,
+) -> float:
+    """`_num` for a value the user typed in: the same checks, refused with `InputError` in
+    Korean naming the field by its on-screen label (`label` overrides the table)."""
+    name = label if label is not None else _label(field)
+    if isinstance(value, bool) or not _finite(value):
+        raise InputError(INPUT_NOT_NUMBER_KO.format(label=name), field)
+    x = float(value)  # type: ignore[arg-type]
+    if lo is not None and x < lo:
+        raise InputError(INPUT_AT_LEAST_KO.format(label=name, lo=_bound_text(lo)), field)
+    if hi is not None and x > hi:
+        raise InputError(INPUT_AT_MOST_KO.format(label=name, hi=_bound_text(hi)), field)
+    return x
+
+
+def _input_open_pct(field: str, value: object) -> float:
+    x = _input_num(field, value)
+    if not 0.0 < x < 100.0:
+        raise InputError(INPUT_OPEN_PCT_KO.format(label=_label(field)), field)
+    return x
 
 
 def _num(name: str, value: object, *, lo: float | None = None, hi: float | None = None) -> float:
@@ -335,11 +448,42 @@ def _fmt_pct(x: float, digits: int = 1) -> str:
     return f"−{text}%" if x < 0 and float(text) != 0.0 else f"{text}%"
 
 
+# Most decimals `band_pt_ko` prints: one candidate at this many decimals is always within
+# PCT_TOL (1e-9) of the band, so the loop below always ends by then.
+_BAND_MAX_DIGITS = 9
+
+
 def band_pt_ko(band: float) -> str:
     """A rebalance band as the sentences print it ("5", "2.5", "0", never "1e-05"). The
-    drift words compare their rounded gap against this same text (`drift_pt_ko`)."""
-    text = f"{band:.6f}".rstrip("0").rstrip(".")
-    return text or "0"
+    drift words compare their rounded gap against this same text (`drift_pt_ko`).
+
+    The text is the band with the fewest decimals (at most nine) that both
+    - stays within PCT_TOL of the band, the tolerance the verdicts themselves use, so the
+      text never says something the verdict contradicts beyond float noise, and
+    - is at or under `band + EPS` (the lowest edge any caller's outside verdict uses: the
+      violations list), so every gap called outside reads above the text and
+      "N%포인트 넘게" never names more than the real gap (ISSUE-088: six rounded-up
+      decimals made "5.032923 넘게" out of a 5.0329229993 gap).
+    Rounded to nearest first, else rounded down; exact Decimal arithmetic throughout."""
+    if not math.isfinite(band):
+        return f"{band}"
+    exact = Decimal(band)
+    with localcontext() as ctx:
+        ctx.prec = 80
+        low = exact - Decimal(PCT_TOL)
+        high = min(exact + Decimal(PCT_TOL), Decimal(band + EPS))
+        for digits in range(_BAND_MAX_DIGITS + 1):
+            places = Decimal(1).scaleb(-digits)
+            for rounding in (ROUND_HALF_EVEN, ROUND_FLOOR):
+                candidate = exact.quantize(places, rounding)
+                if low <= candidate <= high:
+                    if candidate == 0:
+                        return "0"
+                    text = f"{candidate:f}"
+                    return text.rstrip("0").rstrip(".") if "." in text else text
+    # Not reachable for a band under 1e6 (the floor at nine decimals is within 1e-9 below);
+    # the exact value is never wrong.
+    return f"{exact.normalize():f}"
 
 
 # Digits the drift words may use before they fall back to words (ISSUE-082): "10.04%포인트"
@@ -396,7 +540,9 @@ def drift_pt_ko(
         size = f"{gap:.{digits}f}"
         if float(size) > shown_band:
             return f"목표 {target}보다 {size}%포인트 {word}"
-    if shown_band == 0.0:
+    if shown_band == 0.0 or (math.isfinite(gap) and not Decimal(gap) > Decimal(band_text)):
+        # The second case only for a caller whose outside verdict sits under `band + EPS`
+        # (none does): "넘게" would then name more than the real gap.
         return f"목표 {target}보다 조금 {word}"
     return f"목표 {target}보다 {band_text}%포인트 넘게 {word}"
 
@@ -434,36 +580,46 @@ class Policy:
     target_cash_pct: float = 0.0
 
     def __post_init__(self) -> None:
+        # Every refusal here is the user's to fix in the policy form: `InputError` in Korean
+        # naming the form's own label.
         for name in (
             "drawdown_tolerance_pct",
             "max_position_weight_pct",
             "max_crypto_weight_pct",
             "max_total_risk_pct",
         ):
-            _set(self, name, _open_pct(name, getattr(self, name)))
-        band = _num("rebalance_band_pt", self.rebalance_band_pt, lo=0.0)
-        if band >= 100.0:
-            raise ValueError("rebalance_band_pt must be below 100")
+            _set(self, name, _input_open_pct(name, getattr(self, name)))
+        band = _input_num("rebalance_band_pt", self.rebalance_band_pt)
+        if not 0.0 <= band < 100.0:
+            raise InputError(
+                INPUT_BAND_KO.format(label=_label("rebalance_band_pt")), "rebalance_band_pt"
+            )
         _set(self, "rebalance_band_pt", band)
         for name in ("target_stock_pct", "target_crypto_pct", "target_cash_pct"):
-            _set(self, name, _num(name, getattr(self, name), lo=0.0, hi=100.0))
+            _set(self, name, _input_num(name, getattr(self, name), lo=0.0, hi=100.0))
         total = self.target_stock_pct + self.target_crypto_pct + self.target_cash_pct
         if abs(total - 100.0) > 1e-6:
-            raise ValueError(f"Asset class targets must add up to 100 (got {total:g})")
+            raise InputError(INPUT_CLASS_SUM_KO.format(total=f"{total:.10g}"))
         if self.target_crypto_pct > self.max_crypto_weight_pct + 1e-9:
-            raise ValueError("target_crypto_pct must not exceed max_crypto_weight_pct")
+            raise InputError(
+                INPUT_CRYPTO_OVER_CAP_KO.format(
+                    target=f"{self.target_crypto_pct:.10g}",
+                    cap=f"{self.max_crypto_weight_pct:.10g}",
+                ),
+                "target_crypto_pct",
+            )
         _set(
             self,
             "monthly_contribution_krw",
-            _num("monthly_contribution_krw", self.monthly_contribution_krw, lo=0.0),
+            _input_num("monthly_contribution_krw", self.monthly_contribution_krw, lo=0.0),
         )
         if self.goal_krw is not None:
-            goal = _num("goal_krw", self.goal_krw)
+            goal = _input_num("goal_krw", self.goal_krw)
             if goal <= 0:
-                raise ValueError("goal_krw must be positive")
+                raise InputError(INPUT_POSITIVE_KO.format(label=_label("goal_krw")), "goal_krw")
             _set(self, "goal_krw", goal)
         if self.goal_date is not None and not isinstance(self.goal_date, date):
-            raise ValueError("goal_date must be a date")
+            raise InputError(INPUT_NOT_DATE_KO.format(label=_label("goal_date")), "goal_date")
 
     @classmethod
     def from_config(cls, settings: "Settings") -> "Policy":
@@ -514,13 +670,16 @@ class CashRecord:
     as_of: date | None = None
 
     def __post_init__(self) -> None:
-        _set(self, "krw", _num("krw", self.krw, lo=0.0))
-        _set(self, "usd", _num("usd", self.usd, lo=0.0))
+        # The user's own numbers: `InputError` in Korean (the rate in `total_krw` is the
+        # market's, so it stays a plain ValueError).
+        _set(self, "krw", _input_num("krw", self.krw, lo=0.0))
+        _set(self, "usd", _input_num("usd", self.usd, lo=0.0))
         if self.as_of is not None and not isinstance(self.as_of, date):
-            raise ValueError("as_of must be a date")
+            raise InputError(INPUT_NOT_DATE_KO.format(label=_label("as_of")), "as_of")
 
     def total_krw(self, fx: float) -> float:
-        """KRW plus USD at `fx` (KRW per USD)."""
+        """KRW plus USD at `fx` (KRW per USD). A bad rate is a plain ValueError: it comes from
+        the market, not from the user."""
         rate = _num("fx", fx)
         if rate <= 0:
             raise ValueError("fx must be positive")
@@ -733,7 +892,8 @@ def _check_holdings(holdings: Sequence[HoldingView]) -> None:
 
 
 def _cash(cash_krw: float | None) -> float | None:
-    return None if cash_krw is None else _num("cash_krw", cash_krw, lo=0.0)
+    """The cash the user wrote down (`CashRecord.total_krw`): refused with `InputError`."""
+    return None if cash_krw is None else _input_num("cash_krw", cash_krw, lo=0.0)
 
 
 def weights(holdings: Sequence[HoldingView], cash_krw: float | None) -> list[Weights]:
@@ -1313,10 +1473,12 @@ def what_if_weights(weights_pct: Mapping[str, float], held: Iterable[str]) -> Wh
     """Validate what-if weights (percent of the same base as the diagnosis: equity with cash
     when cash is recorded, the invested amount otherwise) over the symbols held today.
 
-    Fails closed with ValueError: a weight that is not a finite number or is negative, a
-    symbol that is not held (a what-if never brings in a new symbol), a sum above 100 (no
-    leverage), or no positive weight at all. A held symbol left out counts as 0 (moved to
-    cash). A sum above 100 by float noise only (`WHAT_IF_SUM_TOL`) is scaled back to 100.
+    Fails closed with `InputError` (a ValueError, in Korean for the screen): a weight that is
+    not a finite number or is negative, a symbol that is not held (a what-if never brings in
+    a new symbol), a sum above 100 (no leverage), or no positive weight at all. An empty or
+    duplicated `held` (the ledger's, not the user's) is a plain ValueError. A held symbol
+    left out counts as 0 (moved to cash). A sum above 100 by float noise only
+    (`WHAT_IF_SUM_TOL`) is scaled back to 100.
 
     Cash: whatever the weights leave below 100 is cash at zero return. `risk_window` already
     works that way (weights are fractions of the base, the rest earns nothing), so the
@@ -1324,6 +1486,8 @@ def what_if_weights(weights_pct: Mapping[str, float], held: Iterable[str]) -> Wh
     volatility, `swing_1sigma_krw` and the fixed-weight drawdown of the what-if mix.
     """
     symbols = list(held)
+    # `held` is the ledger's (internal: plain ValueError); the weights are the user's
+    # (`InputError` in Korean).
     if not symbols:
         raise ValueError("held is empty")
     if len(set(symbols)) != len(symbols):
@@ -1331,17 +1495,24 @@ def what_if_weights(weights_pct: Mapping[str, float], held: Iterable[str]) -> Wh
     unknown = [s for s in weights_pct if s not in symbols]
     if unknown:
         names = ", ".join(display_symbol(str(s)) for s in unknown)
-        raise ValueError(WHAT_IF_UNKNOWN_SYMBOL_KO.format(symbols=names))
+        raise InputError(WHAT_IF_UNKNOWN_SYMBOL_KO.format(symbols=names), "weights_pct")
     out = {
-        s: _num(f"weights_pct[{s}]", weights_pct[s], lo=0.0) if s in weights_pct else 0.0
+        s: _input_num(
+            "weights_pct",
+            weights_pct[s],
+            lo=0.0,
+            label=f"{display_symbol(s)} 비중",
+        )
+        if s in weights_pct
+        else 0.0
         for s in symbols
     }
     total = sum(out.values())
     if total > 100.0 + WHAT_IF_SUM_TOL:
         # Ten significant digits: the smallest refused sum (100.000001…) must not print "100".
-        raise ValueError(WHAT_IF_OVER_100_KO.format(total=f"{total:.10g}"))
+        raise InputError(WHAT_IF_OVER_100_KO.format(total=f"{total:.10g}"), "weights_pct")
     if not any(v > 0 for v in out.values()):
-        raise ValueError(WHAT_IF_ALL_ZERO_KO)
+        raise InputError(WHAT_IF_ALL_ZERO_KO, "weights_pct")
     if total > 100.0:
         out = {s: v * (100.0 / total) for s, v in out.items()}
         total = 100.0
@@ -2304,7 +2475,9 @@ def pretrade_check(
       within the cap (not the won above the cap after the buy); the text says it that way,
       and an excess under one won reads "1원 미만", never "0원".
 
-    Fails closed with ValueError:
+    Fails closed with ValueError; the refusals of what the user typed in (the symbol's form,
+    `buy_krw`, the cash, `cut_loss_pct`, `total_risk_pct_equity`) are its subclass
+    `InputError`, worded in Korean for the screen:
     - `buy_krw` not a finite number of at least one won (`PRETRADE_MIN_BUY_KRW`, V-5); a
       negative or non-finite cash; a cap outside [0, 100]; `near` outside (0, 1].
     - `stop_basis` given for a symbol that is not held, or with a quantity that differs
@@ -2322,26 +2495,30 @@ def pretrade_check(
       arithmetic overflows): nothing non-finite is ever returned.
     """
     _check_holdings(holdings)
+    # What the user typed in (the symbol, the amount, the cash and rule numbers they wrote
+    # down) is refused with `InputError` in Korean; the rest (class, currency, the cap, the
+    # stop basis, `near`) is the service's own wiring and stays a plain ValueError.
     if not isinstance(symbol, str) or not symbol.strip():
-        raise ValueError("symbol must not be empty")
+        raise InputError(INPUT_SYMBOL_EMPTY_KO, "symbol")
     if symbol != symbol.strip():
-        raise ValueError("symbol must not have surrounding whitespace: pass the resolved ticker")
+        raise InputError(INPUT_SYMBOL_SPACES_KO, "symbol")
     for h in holdings:
         if h.symbol != symbol and h.symbol.casefold() == symbol.casefold():
-            raise ValueError(
-                f"symbol {symbol} differs from the held {h.symbol} only by case: "
-                "pass the resolved ticker"
-            )
+            raise InputError(INPUT_SYMBOL_CASE_KO.format(held=display_symbol(h.symbol)), "symbol")
     if asset_class not in ("stock", "crypto"):
         raise ValueError(f"{symbol}: asset_class must be stock or crypto")
     if currency not in ("USD", "KRW"):
         raise ValueError(f"{symbol}: currency must be USD or KRW")
     if asset_class == "stock" and currency != "USD":
         raise ValueError(f"{symbol}: stocks are recorded in USD only")
-    buy = _num("buy_krw", buy_krw)
+    buy = _input_num("buy_krw", buy_krw)
     if buy < PRETRADE_MIN_BUY_KRW:
-        raise ValueError("buy_krw must be positive and at least 1 won")
-    cut = _open_pct("cut_loss_pct", cut_loss_pct)
+        raise InputError(INPUT_BUY_MIN_KO, "buy_krw")
+    if isinstance(cut_loss_pct, bool) or not (
+        _finite(cut_loss_pct) and 0.0 < float(cut_loss_pct) < 100.0
+    ):
+        raise InputError(INPUT_CUT_LOSS_KO, "cut_loss_pct")
+    cut = float(cut_loss_pct)
     near_share = _num("near", near)
     if not 0.0 < near_share <= 1.0:
         raise ValueError("near must be in (0, 1]")
@@ -2366,9 +2543,12 @@ def pretrade_check(
     if total_risk_pct_equity is None:
         risk_before = None if holdings else 0.0
     else:
-        risk_before = _num(
-            "total_risk_pct_equity", total_risk_pct_equity, lo=0.0, hi=MAX_TOTAL_RISK_PCT
-        )
+        if isinstance(total_risk_pct_equity, bool) or not (
+            _finite(total_risk_pct_equity)
+            and 0.0 <= float(total_risk_pct_equity) <= MAX_TOTAL_RISK_PCT
+        ):
+            raise InputError(INPUT_TOTAL_RISK_KO, "total_risk_pct_equity")
+        risk_before = float(total_risk_pct_equity)
 
     # --- the two states ----------------------------------------------------------------
     before = exposure(holdings, cash)
@@ -3510,8 +3690,9 @@ PRESET_RULE_FIELDS: tuple[str, ...] = (
 
 
 def _preset(name: str) -> Preset:
+    """The preset the user chose; a name that is not one of the three is `InputError`."""
     if name not in PRESETS:
-        raise ValueError(f"unknown preset {name!r} (one of {', '.join(PRESET_NAMES)})")
+        raise InputError(INPUT_PRESET_UNKNOWN_KO, "preset")
     return PRESETS[name]
 
 
@@ -3650,6 +3831,8 @@ __all__ = [
     "count_date_estimated",
     "date_estimated_note_ko",
     "IMPORTED_NOTE_KO",
+    "INPUT_FIELD_LABELS_KO",
+    "InputError",
     "count_imported",
     "imported_note_ko",
     "DAY_UNIT_KO",

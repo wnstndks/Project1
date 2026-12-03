@@ -28,6 +28,8 @@ from app.services.stress import StressService
 
 router = APIRouter(prefix="/coach", tags=["coach"])
 
+WEIGHT_NOT_NUMBER_KO = "비중에는 숫자만 적어 주세요"
+
 
 @router.get("/policy", response_model=PolicyOut)
 def get_policy(service: CoachService = Depends(get_coach_service)):
@@ -101,7 +103,8 @@ async def get_what_if(
         try:
             weights.append(float(part))
         except ValueError as exc:
-            raise DomainError(f"비중은 숫자여야 합니다 ({part})", code="invalid_what_if") from exc
+            # What was typed is not repeated back (ISSUE-090).
+            raise DomainError(WEIGHT_NOT_NUMBER_KO, code="invalid_what_if") from exc
     return await run_in_threadpool(service.what_if, _csv(symbols), weights)
 
 

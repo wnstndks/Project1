@@ -47,6 +47,7 @@ from app.strategy.rules import (
     STOP_BASIS_LABELS_KO,
     AssetClassRule,
     LimitState,
+    MovingAverageOrderError,
     PositionView,
     RuleSettings,
     SymbolRule,
@@ -84,6 +85,9 @@ SETTINGS_INVALID_KO = (
     "{where}맞지 않는 값이 있어요. 퍼센트 칸은 0보다 크고 100보다 작게, "
     "날 수·횟수 칸은 정수로 적어 주세요."
 )
+# Short average not shorter than the long one (ISSUE-089); `{where}` names the coin rule or a
+# symbol's rule when the clash comes from an override.
+MA_ORDER_KO = "{where}짧은 이동평균 기간({short}일)은 긴 이동평균 기간({long}일)보다 짧아야 해요."
 
 GLOBAL_FIELDS = tuple(f.name for f in fields(RuleSettings) if f.name not in ("targets", "crypto"))
 CRYPTO_FIELDS = tuple(f.name for f in fields(AssetClassRule))
@@ -145,7 +149,14 @@ class RuleService:
     # --- settings --------------------------------------------------------------------------
 
     def defaults(self) -> RuleSettings:
-        return RuleSettings.from_config(self.settings)
+        try:
+            return RuleSettings.from_config(self.settings)
+        except MovingAverageOrderError as exc:
+            # The server's own default periods clash (ISSUE-089): one plain 422 sentence with
+            # both periods, never a 500 with the engine's text. The setting is checked at
+            # startup too; this is the guard for every caller (rules, coach, learn).
+            log.warning("Default rule settings rejected by the engine: %s", exc)
+            raise DomainError(_ma_order_ko(exc), code="invalid_rule_settings") from exc
 
     def _row(self) -> RuleSettingsRow | None:
         return self.db.get(RuleSettingsRow, 1)
@@ -230,6 +241,9 @@ class RuleService:
                     )
                 parsed[symbol] = SymbolRule(**values)
             rules = RuleSettings(**kwargs, crypto=crypto, targets=parsed)
+        except MovingAverageOrderError as exc:
+            log.info("Rule settings rejected by the engine: %s", exc)
+            raise DomainError(_ma_order_ko(exc), code="invalid_rule_settings") from exc
         except (TypeError, ValueError, KeyError) as exc:
             log.info("Rule settings rejected by the engine: %s", exc)
             raise DomainError(_settings_problem_ko(exc), code="invalid_rule_settings") from exc
@@ -463,6 +477,18 @@ def _settings_problem_ko(exc: Exception) -> str:
     else:
         where = "규칙 설정에 "
     return SETTINGS_INVALID_KO.format(where=where)
+
+
+def _ma_order_ko(exc: MovingAverageOrderError) -> str:
+    """The engine's moving-average order refusal as one sentence with both periods; a coin or
+    symbol override says whose rule it is (`display_symbol`, "BTC" not "BTC-USD")."""
+    if exc.scope == "symbol" and exc.symbol:
+        where = f"{_display(exc.symbol)} 종목 규칙의 "
+    elif exc.scope == "crypto":
+        where = "코인 규칙의 "
+    else:
+        where = ""
+    return MA_ORDER_KO.format(where=where, short=exc.short, long=exc.long)
 
 
 def _global_dict(rules: RuleSettings) -> dict:

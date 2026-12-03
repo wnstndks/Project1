@@ -400,7 +400,7 @@ describe('Shell: the top bar', () => {
     server(() => open)
     renderApp('/coach')
     await screen.findByTestId('page')
-    expect(screen.getByRole('link', { name: 'Asset Manager' })).toHaveAttribute('href', '/')
+    expect(screen.getByRole('link', { name: 'Fondly' })).toHaveAttribute('href', '/')
   })
 
   it('keeps one ₩/$ switch for the wide header, and no theme switch or logout', async () => {
@@ -436,7 +436,7 @@ describe('Shell: the top bar', () => {
     expect(screen.getByRole('main').className.split(' ')).toEqual(expect.arrayContaining(['mx-auto', 'max-w-2xl', 'lg:max-w-6xl']))
     // The slim top bar holds the brand and the search; the only other thing in it waits for lg.
     const topBar = screen.getByRole('banner')
-    expect(within(topBar).getByRole('link', { name: 'Asset Manager' })).toBeInTheDocument()
+    expect(within(topBar).getByRole('link', { name: 'Fondly' })).toBeInTheDocument()
     expect(within(topBar).getByRole('search')).toBeInTheDocument()
     expect(within(topBar).queryByRole('button')).not.toBeInTheDocument()
   })

@@ -4,6 +4,7 @@ import { Navigate, useLocation } from 'react-router-dom'
 import { useAuthSession, useLogin } from '../api/hooks'
 import { Card, ErrorBox } from '../components/ui'
 import { AUTH_TEXT, loginErrorMessage, nextPath } from '../lib/auth'
+import { NAV_TEXT } from '../lib/nav'
 import { isGuestRoom } from '../lib/session'
 
 /**
@@ -46,8 +47,14 @@ export function Login() {
   return (
     <main className="mx-auto flex min-h-screen max-w-sm flex-col justify-center px-4 py-10">
       <Card>
-        <p className="text-[13px] font-semibold text-muted">Asset Manager</p>
-        <h1 className="mt-1 text-[20px] font-bold text-ink">{AUTH_TEXT.loginTitle}</h1>
+        <div className="flex items-center gap-2">
+          <img src={NAV_TEXT.logoSrc} alt="" aria-hidden="true" width={28} height={28} className="size-7 shrink-0" />
+          <div>
+            <p className="text-[15px] leading-tight font-bold text-ink">{NAV_TEXT.brand}</p>
+            <p className="text-[13px] leading-tight text-muted">{NAV_TEXT.tagline}</p>
+          </div>
+        </div>
+        <h1 className="mt-4 text-[20px] font-bold text-ink">{AUTH_TEXT.loginTitle}</h1>
         <p className="mt-1 text-sm text-ink-2">{AUTH_TEXT.loginIntro}</p>
         {isGuestRoom(session.data) && (
           // Plain gray on purpose: a fact about where the entries are kept. Amber is for things

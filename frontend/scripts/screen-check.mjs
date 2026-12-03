@@ -14,8 +14,10 @@
 //      once (the frame's footer says it), a setting name (`AM_…`), or raw server/browser error text
 //      ("Unknown symbol", "Failed to fetch", …), or a negative figure written with the ASCII hyphen
 //      ("-4,749,897원"; a hyphen after a letter or digit, as in "KRW-BTC" or a date, does not count,
-//      ISSUE-085). Read from the rendered page, not the source, so a sentence split over JSX lines
-//      or a server message shown as sent is caught too.
+//      ISSUE-085), or a provider, model or library name ("Anthropic", "Ollama", "LightGBM"; the
+//      credit "Yahoo Finance" is allowed) or a file path or setting file ("backend/.env",
+//      ".env.example", ISSUE-087). Read from the rendered page, not the source, so a sentence split
+//      over JSX lines or a server message shown as sent is caught too.
 // It exits non-zero when a number is cut, something sticks out of its card, a page scrolls
 // sideways, marked rows differ, or check 5 finds anything. Text that is cut with every digit still
 // showing is listed and counted but does not fail.
@@ -246,6 +248,34 @@ const RAW_ERROR_PHRASES = [
 ]
 
 /**
+ * Provider, model and library names a screen must not show (D-040, ISSUE-087): a beginner cannot
+ * act on them. Matched as whole words, any case. The data-source credit "Yahoo Finance" is the one
+ * exception (`Yahoo` counts only when "Finance" does not follow).
+ */
+const SOURCE_NAMES = [
+  'Anthropic',
+  'Claude',
+  'OpenAI',
+  'ChatGPT',
+  'Gemini',
+  'Ollama',
+  'qwen',
+  'GDELT',
+  'FinBERT',
+  'Finnhub',
+  'LightGBM',
+  'yfinance',
+  'OpenFIGI',
+  'Upbit',
+  'Yahoo(?!\\s*Finance)',
+]
+/**
+ * File paths and setting-file names (ISSUE-087): "backend/.env", ".env.example", "statement_import.py",
+ * "C:\\…". Regex sources, compiled on the page; only the count leaves it.
+ */
+const FILE_PATH_PATTERNS = ['\\.env\\b', '\\b(?:backend|frontend|app|src|scripts)/', '\\b[\\w-]+\\.(?:py|ts|tsx|mjs|json|toml)\\b', '\\b[A-Za-z]:\\\\']
+
+/**
  * The probe. It returns numbers, tag names and class names only (never text), so nothing from
  * the ledger reaches the log. Coordinates are CSS pixels. `__WIDTH__` is the width that was asked
  * for: a phone-emulating Chrome zooms out to fit a page that is too wide, and then `innerWidth`
@@ -392,6 +422,26 @@ const PROBE = `(() => {
   // A negative figure written with the ASCII hyphen ("-4,749,897원") instead of the real minus
   // (ISSUE-085). Not after a letter or digit, so "KRW-BTC" and the date "2026-11-30" do not count.
   const asciiMinus = (whole.match(/(?<![A-Za-z0-9])-\\d/g) || []).length
+  // Provider/model names and file paths (ISSUE-087). Only the names from the fixed list (not the
+  // page's text) and the path count leave the page.
+  // A company a fund holds ("ANTHROPIC PBC") is data, not the app naming its provider: elements
+  // marked data-company-name are left out of this count only.
+  const withoutCompanies = document.body.cloneNode(true)
+  for (const el of withoutCompanies.querySelectorAll('[data-company-name]')) el.remove()
+  const ours = withoutCompanies.textContent
+  const sourceNames = []
+  let sourceNameCount = 0
+  for (const name of ${JSON.stringify(SOURCE_NAMES)}) {
+    const n = (ours.match(new RegExp('(?<![A-Za-z])' + name + '(?![A-Za-z])', 'gi')) || []).length
+    if (n) {
+      sourceNames.push(name.replace(/\\(.*$/, ''))
+      sourceNameCount += n
+    }
+  }
+  const filePaths = ${JSON.stringify(FILE_PATH_PATTERNS)}.reduce(
+    (n, p) => n + (whole.match(new RegExp(p, 'g')) || []).length,
+    0,
+  )
 
   return JSON.stringify({
     width: iw,
@@ -406,6 +456,9 @@ const PROBE = `(() => {
     settingNames,
     rawErrors,
     asciiMinus,
+    sourceNames,
+    sourceNameCount,
+    filePaths,
   })
 })()`
 
@@ -537,6 +590,8 @@ async function main() {
           probe.settingNames ? `SETTING NAME x${probe.settingNames}` : '',
           probe.rawErrors.length ? `RAW ERROR (${probe.rawErrors.join(' | ')})` : '',
           probe.asciiMinus ? `ASCII MINUS x${probe.asciiMinus} (hyphen before a digit)` : '',
+          probe.sourceNameCount ? `PROVIDER OR MODEL NAME x${probe.sourceNameCount} (${probe.sourceNames.join(' | ')})` : '',
+          probe.filePaths ? `FILE PATH x${probe.filePaths}` : '',
         ].filter(Boolean)
         console.log(
           `${route.padEnd(18)} @${String(width).padEnd(5)} height ${String(probe.height).padStart(6)}  sideways ${probe.pageOverflow > 1 ? probe.pageOverflow : 0}` +
@@ -577,6 +632,8 @@ async function main() {
     settingNames: checked.reduce((n, r) => n + r.settingNames, 0),
     rawErrors: checked.filter((r) => r.rawErrors.length > 0).length,
     asciiMinus: checked.reduce((n, r) => n + (r.asciiMinus ?? 0), 0),
+    sourceNames: checked.reduce((n, r) => n + (r.sourceNameCount ?? 0), 0),
+    filePaths: checked.reduce((n, r) => n + (r.filePaths ?? 0), 0),
     stillLoading: checked.filter((r) => !r.settled).length,
   }
   writeFileSync(join(outDir, 'report.json'), JSON.stringify({ base: opts.base, jobs: opts.jobs, totals, pages: report }, null, 1))
@@ -593,17 +650,20 @@ async function main() {
       `sideways scroll ${totals.sideways}, numbers cut ${totals.numbersCut}, out of card ${totals.outOfCard}, ` +
       `uneven rows ${totals.unevenRows}, rows too wide ${totals.rowSpill}, ` +
       `pages with a second notice ${totals.extraNotices}, setting names ${totals.settingNames}, pages with raw errors ${totals.rawErrors}, ` +
-      `ascii minus ${totals.asciiMinus}, other text cut ${totals.textCut - totals.numbersCut}${totals.stillLoading ? `, still loading ${totals.stillLoading}` : ''}`,
+      `ascii minus ${totals.asciiMinus}, provider or model names ${totals.sourceNames}, file paths ${totals.filePaths}, ` +
+      `other text cut ${totals.textCut - totals.numbersCut}${totals.stillLoading ? `, still loading ${totals.stillLoading}` : ''}`,
   )
   console.log(`Captures and report.json: ${outDir}`)
   const failed =
     totals.sideways + totals.numbersCut + totals.outOfCard + totals.unevenRows + totals.rowSpill +
-      totals.extraNotices + totals.settingNames + totals.rawErrors + totals.asciiMinus >
+      totals.extraNotices + totals.settingNames + totals.rawErrors + totals.asciiMinus +
+      totals.sourceNames + totals.filePaths >
     0
   console.log(
     failed
       ? 'FAILED: a number is cut, something sticks out of its card, a page scrolls sideways, rows that should match do not, ' +
-          'or a page shows a second "not advice" notice, a setting name, raw error text or a negative figure with an ASCII hyphen.'
+          'or a page shows a second "not advice" notice, a setting name, raw error text, a negative figure with an ASCII hyphen, ' +
+          'a provider or model name, or a file path.'
       : 'OK',
   )
   return failed ? 1 : 0

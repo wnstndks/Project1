@@ -330,7 +330,11 @@ function HoldingsSection() {
                                 </span>
                               )}
                             </td>
-                            <td className="py-2 pr-2 text-ink-2">{h.name}</td>
+                            {/* A company a fund holds (it may be named like a provider): the screen
+                                check skips it when it counts provider names (ISSUE-087). */}
+                            <td className="py-2 pr-2 text-ink-2" data-company-name="">
+                              {h.name}
+                            </td>
                             <td className="num py-2 text-right">{pct(h.weight_pct)}</td>
                           </tr>
                         )

@@ -187,3 +187,19 @@ describe('Login page', () => {
     expect(await passwordField()).toBeInTheDocument()
   })
 })
+
+describe('Login page name', () => {
+  it('shows the app name with its one line, and the mark beside it is decoration', async () => {
+    lockedServer(noContent)
+    renderLogin()
+    await passwordField()
+    expect(screen.getByText('Fondly')).toBeInTheDocument()
+    expect(screen.getByText('돈이랑 친해지기')).toBeInTheDocument()
+    expect(screen.queryByText(/Asset Manager/)).not.toBeInTheDocument()
+    // The favicon drawn beside the name says nothing to a screen reader.
+    expect(screen.queryByRole('img')).not.toBeInTheDocument()
+    const mark = document.querySelector('img[src="/favicon.svg"]')
+    expect(mark).toHaveAttribute('alt', '')
+    expect(mark).toHaveAttribute('aria-hidden', 'true')
+  })
+})

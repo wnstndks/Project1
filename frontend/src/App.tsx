@@ -94,8 +94,10 @@ function Shell({ session }: { session: AuthSession | null }) {
         <div className="mx-auto flex max-w-2xl items-center gap-3 px-4 py-2 lg:max-w-6xl lg:gap-6 lg:py-3">
           <Link
             to="/"
-            className="shrink-0 rounded-md text-[17px] font-bold whitespace-nowrap text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md text-[17px] font-bold whitespace-nowrap text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
+            {/* The mark is decoration: the link's name stays the brand text alone. */}
+            <img src={NAV_TEXT.logoSrc} alt="" aria-hidden="true" width={22} height={22} className="size-[22px] shrink-0" />
             {NAV_TEXT.brand}
           </Link>
           <PrimaryNav pathname={pathname} />

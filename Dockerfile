@@ -1,4 +1,4 @@
-# Asset Manager: one image with the built frontend and the FastAPI backend (DECISIONS.md D-035).
+# Fondly: one image with the built frontend and the FastAPI backend (DECISIONS.md D-035).
 #
 #   docker build -t asset-manager-demo:local .          (from the repository root)
 #

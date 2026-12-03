@@ -167,6 +167,17 @@ WHAT_IF_TOO_MANY_KO = "종목은 {n}개까지 넣을 수 있습니다"
 WHAT_IF_DUPLICATE_KO = "{symbol}: 같은 종목이 두 번 들어왔습니다"
 WHAT_IF_RANGE_KO = "{symbol}: 비중은 0 이상 100 이하의 숫자여야 합니다"
 WHAT_IF_EMPTY_KO = "보유 종목이 없어 바꿔 볼 비중이 없습니다"
+WHAT_IF_INVALID_KO = "바꿔 볼 비중을 계산하지 못했습니다. 넣은 비중을 다시 확인해 주세요"
+# Refusals in place of an exception's own text (ISSUE-090): the user's input is refused with the
+# engine's `InputError.message_ko`; anything else is logged and answered with one of these.
+FIELD_FALLBACK_KO = "입력한 값"
+STORED_POLICY_INVALID_KO = "저장된 기준을 읽지 못했어요. 내 기준 화면에서 다시 골라 주세요."
+STORED_CASH_INVALID_KO = "저장된 현금 기록을 읽지 못했어요. 코치 화면에서 현금을 다시 적어 주세요."
+PRESET_INVALID_KO = "이 기준을 지금 설정에 맞추지 못했어요. 잠시 뒤 다시 골라 주세요."
+POLICY_INVALID_KO = "넣은 값 가운데 맞지 않는 것이 있어요. 칸마다 값을 다시 확인해 주세요."
+CASH_INVALID_KO = "현금 기록의 값을 다시 확인해 주세요."
+PRETRADE_FAILED_KO = "사기 전 확인을 지금 계산하지 못했어요. 잠시 뒤 다시 시도해 주세요."
+RETURNS_FAILED_KO = "과거 수익률을 만들지 못해 흔들림은 계산하지 않았어요."
 WHAT_IF_ONLY_SWING_KO = (
     "같은 과거 구간을 두 비중으로 지나 본 흔들림과 가장 깊은 하락만 비교합니다. "
     "수익은 계산하지 않습니다"
@@ -182,14 +193,24 @@ def _utcnow() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def _field_label(name: str) -> str:
+    """The on-screen label of a policy or cash field (ISSUE-090): never the field's own name."""
+    return engine.INPUT_FIELD_LABELS_KO.get(name, FIELD_FALLBACK_KO)
+
+
 def _dec(v: object, name: str) -> Decimal:
-    """Exact decimal from a Decimal, int or numeric string; floats go through str()."""
+    """Exact decimal from a Decimal, int or numeric string; floats go through str(). A refusal
+    names the field by its label and never repeats what was typed."""
     try:
         d = v if isinstance(v, Decimal) else Decimal(str(v))
     except (InvalidOperation, ValueError, TypeError) as exc:
-        raise DomainError(f"{name}: 숫자가 아닙니다 ({v!r})", code="invalid_policy") from exc
+        raise DomainError(
+            engine.INPUT_NOT_NUMBER_KO.format(label=_field_label(name)), code="invalid_policy"
+        ) from exc
     if not d.is_finite():
-        raise DomainError(f"{name}: 유한한 숫자여야 합니다", code="invalid_policy")
+        raise DomainError(
+            engine.INPUT_NOT_NUMBER_KO.format(label=_field_label(name)), code="invalid_policy"
+        )
     return d
 
 
@@ -201,7 +222,9 @@ def _date(v: object, name: str) -> date:
     try:
         return date.fromisoformat(str(v))
     except ValueError as exc:
-        raise DomainError(f"{name}: 날짜가 아닙니다 ({v!r})", code="invalid_policy") from exc
+        raise DomainError(
+            engine.INPUT_NOT_DATE_KO.format(label=_field_label(name)), code="invalid_policy"
+        ) from exc
 
 
 def _pct(ratio: Decimal) -> Decimal:
@@ -391,10 +414,8 @@ class CoachService:
             # A goal date that has since passed is a warning, not a reason to refuse the read.
             self._validate_policy(values, today=None)
         except DomainError as exc:
-            raise DomainError(
-                f"저장된 정책을 적용할 수 없습니다 ({exc}). 코치 페이지에서 다시 저장하세요.",
-                code="invalid_policy_settings",
-            ) from exc
+            log.warning("Stored policy rejected: %s", exc)
+            raise DomainError(STORED_POLICY_INVALID_KO, code="invalid_policy_settings") from exc
         return values
 
     def get_cash(self) -> dict | None:
@@ -410,10 +431,8 @@ class CoachService:
                 "as_of": _date(stored.get("as_of"), "as_of"),
             }
         except DomainError as exc:
-            raise DomainError(
-                f"저장된 현금 기록을 읽을 수 없습니다 ({exc}). 코치 페이지에서 다시 저장하세요.",
-                code="invalid_policy_settings",
-            ) from exc
+            log.warning("Stored cash record rejected: %s", exc)
+            raise DomainError(STORED_CASH_INVALID_KO, code="invalid_policy_settings") from exc
 
     def cash_stale(self, cash: Mapping[str, object] | None) -> bool:
         if cash is None:
@@ -536,8 +555,11 @@ class CoachService:
         try:
             policy = engine.preset_policy(name, self.settings, self._policy_obj(stored))
             rules = engine.preset_rule_settings(name, self.settings, self.rules.get_settings())
+        except engine.InputError as exc:
+            raise DomainError(exc.message_ko, code="invalid_preset") from exc
         except ValueError as exc:
-            raise DomainError(f"기준을 적용할 수 없습니다: {exc}", code="invalid_preset") from exc
+            log.warning("Preset %s refused by the engine: %s", name, exc)
+            raise DomainError(PRESET_INVALID_KO, code="invalid_preset") from exc
         values = dict(stored)
         for key in POLICY_DECIMAL_KEYS:
             values[key] = Decimal(str(getattr(policy, key)))
@@ -589,8 +611,11 @@ class CoachService:
             )
         try:
             policy = cls._policy_obj(values)
+        except engine.InputError as exc:
+            raise DomainError(exc.message_ko, code="invalid_policy") from exc
         except ValueError as exc:
-            raise DomainError(f"정책이 잘못되었습니다: {exc}", code="invalid_policy") from exc
+            log.warning("Policy refused by the engine: %s", exc)
+            raise DomainError(POLICY_INVALID_KO, code="invalid_policy") from exc
         if today is not None and policy.goal_date is not None and policy.goal_date <= today:
             raise DomainError(
                 f"목표일은 오늘({today.isoformat()}) 이후여야 합니다", code="invalid_policy"
@@ -603,8 +628,11 @@ class CoachService:
             return None
         try:
             return CashRecord(float(cash["krw"]), float(cash["usd"]), _date(cash["as_of"], "as_of"))  # type: ignore[arg-type]
+        except engine.InputError as exc:
+            raise DomainError(exc.message_ko, code="invalid_policy") from exc
         except ValueError as exc:
-            raise DomainError(f"현금 기록이 잘못되었습니다: {exc}", code="invalid_policy") from exc
+            log.warning("Cash record refused by the engine: %s", exc)
+            raise DomainError(CASH_INVALID_KO, code="invalid_policy") from exc
 
     def _validate_cash(self, cash: Mapping[str, object], *, today: date) -> CashRecord:
         record = self._cash_record(cash)
@@ -877,7 +905,8 @@ class CoachService:
                 closes, fx_series, currency, grid, asset_class=asset_class
             )
         except ValueError as exc:
-            caveats.append(f"과거 수익률을 만들지 못했습니다: {exc}")
+            log.warning("Past returns could not be built: %s", exc)
+            caveats.append(RETURNS_FAILED_KO)
             return None, grid, ppy, caveats
         return returns, grid, ppy, caveats
 
@@ -1137,7 +1166,9 @@ class CoachService:
     def _resolve(raw: str) -> str:
         """The ledger's symbol for what the user typed ("btc" and "KRW-BTC" → "BTC-USD",
         " aapl " → "AAPL"). No network. A malformed ticker, a coin outside the four, or a
-        won market the app does not support is a 422."""
+        won market the app does not support is a 422. An empty box asks for a symbol."""
+        if not raw.strip():
+            raise DomainError(engine.INPUT_SYMBOL_EMPTY_KO, code="invalid_symbol")
         try:
             symbol = base_symbol(resolve_symbol(raw))
         except UnsupportedSymbolError as exc:
@@ -1216,10 +1247,11 @@ class CoachService:
                 total_risk_pct_equity=total_risk,
                 stop_basis=stop_basis,
             )
+        except engine.InputError as exc:
+            raise DomainError(exc.message_ko, code="invalid_pretrade") from exc
         except ValueError as exc:
-            raise DomainError(
-                f"사기 전 확인을 계산할 수 없습니다: {exc}", code="invalid_pretrade"
-            ) from exc
+            log.warning("Before-buy check refused by the engine: %s", exc)
+            raise DomainError(PRETRADE_FAILED_KO, code="invalid_pretrade") from exc
 
         caveats = list(result.caveats)
         # A caveat that is about one line of the check is also handed out by that line's code,
@@ -1435,10 +1467,24 @@ class CoachService:
         _, views = self._holding_views()
         if not views:
             raise DomainError(WHAT_IF_EMPTY_KO, code="invalid_what_if")
+        held = [h.symbol for h in views]
+        # The engine's own refusals, asked here first so the sentence comes from its Korean
+        # constants and never from an exception's text (ISSUE-086).
+        unknown = [s for s in chosen if s not in held]
+        if unknown:
+            names = ", ".join(engine.display_symbol(s) for s in unknown)
+            raise DomainError(
+                engine.WHAT_IF_UNKNOWN_SYMBOL_KO.format(symbols=names), code="invalid_what_if"
+            )
+        if not any(v > 0 for v in chosen.values()):
+            raise DomainError(engine.WHAT_IF_ALL_ZERO_KO, code="invalid_what_if")
         try:
-            chosen_weights = engine.what_if_weights(chosen, [h.symbol for h in views])
+            chosen_weights = engine.what_if_weights(chosen, held)
+        except engine.InputError as exc:
+            raise DomainError(exc.message_ko, code="invalid_what_if") from exc
         except ValueError as exc:
-            raise DomainError(str(exc), code="invalid_what_if") from exc
+            log.warning("what-if weights refused by the engine: %s", exc)
+            raise DomainError(WHAT_IF_INVALID_KO, code="invalid_what_if") from exc
 
         exp = engine.exposure(views, cash_krw)
         current = {x.symbol: x.weight_pct for x in engine.weights(views, cash_krw)}

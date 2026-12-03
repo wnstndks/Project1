@@ -1,3 +1,4 @@
+import logging
 import os
 from dataclasses import asdict
 
@@ -16,6 +17,12 @@ from app.services.statement_import import (
 )
 
 router = APIRouter(prefix="/imports", tags=["imports"])
+log = logging.getLogger(__name__)
+
+# The one sentence anyone may read when the photo reader is not ready (ISSUE-087): no provider,
+# model, setting or file name. How to set the reader up is in `.env.example` and the owner's
+# notes, never on screen; the reader's own reason goes to the log.
+READER_NOT_READY_KO = "사진 읽기가 아직 준비되지 않았어요. 직접 입력으로 넣어 주세요."
 
 
 @router.get("/status", response_model=ImportStatusOut)
@@ -23,18 +30,22 @@ def status(extractor: HoldingsExtractor = Depends(get_extractor)) -> ImportStatu
     settings = get_settings()
     engine = settings.import_extractor
     if isinstance(extractor, OllamaExtractor):
-        ready, problem = extractor.status()
+        ready, reason = extractor.status()
+        if not ready:
+            log.info("Local screenshot reader not ready: %s", reason)
         return ImportStatusOut(
-            configured=ready, engine=engine, model=settings.ollama_model, problem=problem
+            configured=ready,
+            engine=engine,
+            model=settings.ollama_model,
+            problem=None if ready else READER_NOT_READY_KO,
         )
     if engine == "claude":
         configured = settings.anthropic_api_key is not None or bool(
             os.environ.get("ANTHROPIC_API_KEY")
         )
-        # Plain words on screen; the setting's name is in `.env.example` for whoever sets it up.
-        problem = (
-            None if configured else "스크린샷을 읽을 Anthropic API 키가 아직 설정되지 않았어요."
-        )
+        if not configured:
+            log.info("Screenshot reader has no API key (see .env.example)")
+        problem = None if configured else READER_NOT_READY_KO
         return ImportStatusOut(
             configured=configured, engine=engine, model=settings.import_model, problem=problem
         )

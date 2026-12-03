@@ -7,6 +7,7 @@ depend on the wall clock. The artifacts directory is empty so no forecast model 
 """
 
 import math
+import re
 from dataclasses import replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -1539,7 +1540,7 @@ def test_what_if_rejects_weights_above_100_before_pricing_anything(client, provi
     quoted = count_calls(provider)
     res = what_if(client, {"AAPL": 70, "MSFT": 40})
     assert res.status_code == 422
-    assert "100%를 넘습니다" in res.json()["detail"] and "110" in res.json()["detail"]
+    assert "100%를 넘어요" in res.json()["detail"] and "110" in res.json()["detail"]
     assert res.json()["code"] == "invalid_what_if" and quoted == []
 
 
@@ -1671,3 +1672,115 @@ def test_pretrade_first_buy_note_counts_a_coin_in_days(client):
     stock = pretrade(client, "BBB", 300_000).json()
     [stock_note] = stock["line_notes_ko"]["total_risk"]
     assert f"최근 {days}거래일 고점" in stock_note
+
+
+# --- refusals as one plain Korean sentence (ISSUE-090) ----------------------------------------
+
+POLICY_FIELD_NAMES = (
+    "goal_krw",
+    "goal_date",
+    "monthly_contribution_krw",
+    "drawdown_tolerance_pct",
+    "max_position_weight_pct",
+    "max_crypto_weight_pct",
+    "max_total_risk_pct",
+    "rebalance_band_pt",
+    "target_stock_pct",
+    "target_crypto_pct",
+    "target_cash_pct",
+    "weights_pct",
+    "amount_krw",
+    "as_of",
+)
+
+
+def assert_plain_refusal(res):
+    """422 with one Korean sentence: no field name, no English, no typed-in value echoed."""
+    assert res.status_code == 422, res.text
+    detail = res.json()["detail"]
+    assert isinstance(detail, str), detail
+    assert re.search(r"[가-힣]", detail), detail
+    assert not re.search(r"[a-z]+_[a-z]+|Input should|Error|[A-Za-z]{3,}\s+[A-Za-z]{3,}", detail)
+    assert not any(name in detail for name in POLICY_FIELD_NAMES), detail
+    assert "'" not in detail and "abc" not in detail, detail
+    return detail
+
+
+@pytest.mark.parametrize(
+    "over,expected",
+    [
+        (
+            {"target_stock_pct": "50", "target_crypto_pct": "20", "target_cash_pct": "20"},
+            "합이 100",
+        ),
+        ({"goal_krw": "-1"}, "목표 금액"),
+        ({"drawdown_tolerance_pct": "150"}, "견딜 수 있는 하락"),
+        ({"rebalance_band_pt": "abc"}, "비중 맞추기 허용 차이"),
+        ({"goal_date": "not-a-date"}, "목표일"),
+        ({"monthly_contribution_krw": "-5"}, "월 적립"),
+    ],
+)
+def test_policy_refusals_are_plain_korean(client, over, expected):
+    detail = assert_plain_refusal(client.put("/api/coach/policy", json=policy_body(client, **over)))
+    assert expected in detail
+    assert client.get("/api/coach/policy").json()["policy_set"] is False
+
+
+@pytest.mark.parametrize(
+    "cash,expected",
+    [
+        ({"krw": "-1", "usd": "0", "as_of": "2026-10-01"}, "원화 현금"),
+        ({"krw": "0", "usd": "abc", "as_of": "2026-10-01"}, "달러 현금"),
+        ({"krw": "0", "usd": "0"}, "현금 기준일"),
+        ({"krw": "0", "usd": "0", "as_of": "abc"}, "현금 기준일"),
+    ],
+)
+def test_cash_refusals_are_plain_korean(client, cash, expected):
+    body = policy_body(client)
+    body["cash"] = cash
+    assert expected in assert_plain_refusal(client.put("/api/coach/policy", json=body))
+
+
+@pytest.mark.parametrize("symbol", ["", "   "])
+def test_pretrade_without_a_symbol_is_a_plain_refusal(client, symbol):
+    assert_plain_refusal(pretrade(client, symbol, 300_000))
+
+
+def test_pretrade_amount_that_is_not_a_number_is_a_plain_refusal(client):
+    assert "넣을 금액" in assert_plain_refusal(pretrade(client, "AAPL", "abc"))
+
+
+@pytest.mark.parametrize(
+    "weights",
+    [
+        {"AAPL": "abc", "MSFT": 10},
+        {"AAPL": -5, "MSFT": 10},
+        {"AAPL": 10, "NVDA": 10},  # NVDA is not held
+        {"AAPL": 0, "MSFT": 0},
+    ],
+)
+def test_what_if_refusals_are_plain_korean(client, weights):
+    seed_mixed(client)
+    assert_plain_refusal(what_if(client, weights))
+
+
+def test_broken_stored_rows_say_how_to_fix_them(client, db):
+    """A stored policy or cash row the engine no longer accepts: no raw reason, a way out."""
+    from app.services.coach import STORED_CASH_INVALID_KO, STORED_POLICY_INVALID_KO
+
+    put_policy(client)
+    row = db.get(PolicySettingsRow, 1)
+    row.policy_json = {**row.policy_json, "goal_krw": "-1"}
+    db.commit()
+    res = client.get("/api/coach/policy")
+    assert assert_plain_refusal(res) == STORED_POLICY_INVALID_KO
+    row.policy_json = {**row.policy_json, "goal_krw": None}
+    row.cash_json = {"krw": "x", "usd": "0", "as_of": "2026-10-01"}
+    db.commit()
+    assert assert_plain_refusal(client.get("/api/coach/policy")) == STORED_CASH_INVALID_KO
+
+
+def test_other_routes_keep_fastapis_own_validation_answer(client):
+    """Only the coach routes get the Korean sentence; elsewhere the answer is unchanged."""
+    res = client.get("/api/portfolio/sparklines", params={"days": "abc"})
+    assert res.status_code == 422 and isinstance(res.json()["detail"], list)

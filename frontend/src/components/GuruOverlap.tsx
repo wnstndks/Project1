@@ -37,7 +37,9 @@ export function GuruOverlap({ name, overlaps, missing }: { name: string; overlap
                   <Link to={`/assets/${encodeURIComponent(o.symbol)}`} className="font-semibold text-ink hover:underline">
                     {displaySymbol(o.symbol)}
                   </Link>
-                  <span className="truncate text-xs text-muted">{o.name}</span>
+                  <span className="truncate text-xs text-muted" data-company-name="">
+                    {o.name}
+                  </span>
                 </div>
                 <WeightBar label="내 비중" value={o.my_weight_pct} max={max} color={MINE} />
                 <WeightBar label={`${name} 비중`} value={o.guru_weight_pct} max={max} color={THEIRS} />
@@ -68,7 +70,8 @@ export function GuruOverlap({ name, overlaps, missing }: { name: string; overlap
                     className="inline-flex items-center gap-1 rounded-full bg-fill px-2.5 py-1 text-xs text-ink-2"
                     title="티커가 없는 종목 (사모·현금 등)"
                   >
-                    {m.name}
+                    {/* A company a fund holds, skipped by the screen check's provider-name count. */}
+                    <span data-company-name="">{m.name}</span>
                     <span className="num text-muted">{pct(m.weight_pct)}</span>
                   </span>
                 )}

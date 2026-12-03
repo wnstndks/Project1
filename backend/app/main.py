@@ -20,6 +20,7 @@ from app.api import (
     projection,
     rules,
     transactions,
+    validation,
 )
 from app.config import Settings, get_settings
 from app.data.assets import UnsupportedSymbolError
@@ -37,7 +38,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings = get_settings()
     production = settings.env == "production"
     app = FastAPI(
-        title="Asset Manager API",
+        title="Fondly API",
         version="0.1.0",
         # A public instance does not publish its API schema.
         docs_url=None if production else "/docs",
@@ -76,6 +77,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(MarketDataError)
     async def _market_data_error(_: Request, exc: MarketDataError) -> JSONResponse:
         return JSONResponse(status_code=502, content={"detail": str(exc)})
+
+    # Coach input refusals as one Korean sentence; other routes keep FastAPI's own (ISSUE-090).
+    validation.install(app)
 
     api = APIRouter(prefix="/api")
     for module in (

@@ -107,6 +107,15 @@ class Settings(BaseSettings):
     def _rules_blank_is_global(cls, v: object) -> object:
         return None if isinstance(v, str) and not v.strip() else v
 
+    @model_validator(mode="after")
+    def _moving_averages_in_order(self) -> "Settings":
+        # The short average must be the shorter window (ISSUE-089); equal is refused too. The
+        # message names the settings only, never their values (hide_input_in_errors). Coins
+        # have no moving-average settings of their own, so this is the only ordered pair.
+        if self.rules_ma_short >= self.rules_ma_long:
+            raise ValueError("AM_RULES_MA_SHORT must be less than AM_RULES_MA_LONG")
+        return self
+
     # --- end of rule check settings ---
 
     # --- Portfolio coach policy defaults (app/strategy/coach.py, DECISIONS.md D-033) ---

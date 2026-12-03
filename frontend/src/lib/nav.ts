@@ -177,7 +177,12 @@ export const THEME_OPTIONS: Options<Theme> = [
 
 /** Shell wording that is not about login (that stays in `lib/auth.ts`). */
 export const NAV_TEXT = {
-  brand: 'Asset Manager',
+  /** The app's name: fond (좋아하는) + fund (돈). Also index.html's <title> and the web manifest. */
+  brand: 'Fondly',
+  /** The one line under the name (login page, index.html's description). */
+  tagline: '돈이랑 친해지기',
+  /** The small mark beside the name: the favicon itself, decorative (the name is the link text). */
+  logoSrc: '/favicon.svg',
   primaryNav: '주요 메뉴',
   search: '종목 검색',
   menuTitle: '전체',

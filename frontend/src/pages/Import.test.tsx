@@ -211,9 +211,10 @@ describe('Import page: typing holdings in', () => {
       problem: 'AM_ANTHROPIC_API_KEY가 설정되지 않았습니다.',
     }
     const { container } = renderPage()
-    // Said in plain words: no screen shows a settings variable name.
-    expect(screen.getByText('사진을 읽을 Anthropic API 키가 아직 설정되지 않았어요.')).toBeInTheDocument()
-    expect(container.textContent).not.toContain('AM_')
+    // Said in plain words: no settings variable, provider, file or setup step (ISSUE-087).
+    expect(screen.getByText('사진 읽기가 아직 준비되지 않았어요. 직접 입력으로 넣어 주세요.')).toBeInTheDocument()
+    expect(container.textContent).not.toMatch(/AM_|Anthropic|Claude|\.env|backend|다시 시작/)
+    expect(container.querySelector('ol, code')).toBeNull()
     expect(screen.queryByRole('button', { name: '보유 종목 읽기' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '목록에 추가' })).toBeInTheDocument()
 
@@ -433,27 +434,37 @@ describe('Import page: who reads the photo, for the owner and for a guest', () =
     expect(screen.getByRole('checkbox', { name: 'AAA 가져오기' })).toBeChecked()
   })
 
-  it('keeps the setup steps for the owner exactly as they were', () => {
-    state.status = ollamaDown
-    renderPage(mine)
-    expect(screen.getByText('스크린샷 읽기 준비 필요')).toBeInTheDocument()
-    // One plain line instead of the server's message with its address (ISSUE-077).
-    expect(screen.getByText('이 PC의 사진 읽기 프로그램에 아직 연결하지 못했어요.')).toBeInTheDocument()
-    expect(screen.queryByText(/localhost|11434/)).not.toBeInTheDocument()
-    expect(screen.getByText('시작 메뉴에서 Ollama 앱을 실행합니다(무료, 내 PC에서 동작).')).toBeInTheDocument()
-    expect(screen.getByText('ollama pull demo-vision')).toBeInTheDocument()
-    expect(screen.queryByText(GUEST_UNAVAILABLE)).not.toBeInTheDocument()
-    cleanup()
-    state.status = keyMissing
-    renderPage(mine)
-    expect(screen.getByText('backend/.env')).toBeInTheDocument()
-    expect(screen.getByText('백엔드 서버를 다시 시작합니다.')).toBeInTheDocument()
+  it.each([
+    ['the local reader is not running', ollamaDown],
+    ['the reader key is missing', keyMissing],
+  ])('gives the owner one plain sentence and a way to the manual entry when %s (ISSUE-087)', (_, status) => {
+    state.status = status
+    const scrolled = vi.fn()
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scrolled
+    try {
+      const { container } = renderPage(mine)
+      expect(screen.getByTestId('reader-not-ready')).toHaveTextContent(
+        '사진 읽기가 아직 준비되지 않았어요. 직접 입력으로 넣어 주세요.',
+      )
+      // No setup steps, provider, model, file or address: they are for whoever runs the server.
+      expect(container.querySelector('ol, code')).toBeNull()
+      expect(container.textContent).not.toMatch(OWNER_ONLY)
+      expect(container.textContent).not.toMatch(/Anthropic|Claude|demo-vision|API 키|터미널|\.env/)
+      expect(screen.queryByText(status.problem as string)).not.toBeInTheDocument()
+      expect(screen.queryByText(GUEST_UNAVAILABLE)).not.toBeInTheDocument()
+      fireEvent.click(screen.getByRole('button', { name: '직접 입력하기 ›' }))
+      expect(scrolled).toHaveBeenCalled()
+      expect(scrolled.mock.contexts.at(-1)).toBe(container.querySelector('#manual'))
+    } finally {
+      Element.prototype.scrollIntoView = original
+    }
   })
 
   it('leaves the other readers\' lines alone in a room: they are true for a guest too', () => {
     state.status = { configured: true, engine: 'claude', model: 'claude-demo', problem: null }
     renderPage(room)
-    expect(screen.getByText('사진은 숫자를 읽기 위해 Anthropic API로 보내고, 이 앱에 저장하지 않아요.')).toBeInTheDocument()
+    expect(screen.getByText('사진은 숫자를 읽기 위해 바깥 AI 서비스로 보내고, 이 앱에 저장하지 않아요.')).toBeInTheDocument()
     expect(screen.queryByText(GUEST_LINE)).not.toBeInTheDocument()
     cleanup()
     state.status = ready

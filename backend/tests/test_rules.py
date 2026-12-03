@@ -889,3 +889,120 @@ def test_rule_sentences_never_put_an_ascii_dash_before_a_number():
                         assert hyphen_number.search(text) is None, text
     assert seen > 100
     assert rules_module.signed_ko(-0.04) == "0.0" and rules_module.signed_ko(-7.25) == "−7.2"
+
+
+# --- the short moving average is shorter than the long one (ISSUE-089) -----------------------
+
+
+def test_reversed_or_equal_moving_averages_are_refused_globally():
+    from dataclasses import replace
+
+    from app.strategy.rules import MovingAverageOrderError
+
+    assert issubclass(MovingAverageOrderError, ValueError)
+    for short, long in ((200, 20), (60, 60), (21, 20), (2, 2)):
+        with pytest.raises(MovingAverageOrderError) as info:
+            RuleSettings(ma_short=short, ma_long=long)
+        message = str(info.value)
+        assert "전역" in message and str(short) in message and str(long) in message, message
+        e = info.value
+        assert (e.scope, e.symbol, e.short, e.long, e.scope_ko) == (
+            "global",
+            None,
+            short,
+            long,
+            "전역",
+        )
+    # Changing one of the two later is checked the same way (`replace` re-runs the check).
+    with pytest.raises(MovingAverageOrderError):
+        replace(RuleSettings(), ma_long=20)
+    with pytest.raises(MovingAverageOrderError):
+        replace(RuleSettings(), ma_short=60)
+    # From the settings, too (`Settings` itself refuses the pair at startup; `model_copy`
+    # skips that validation, so this reaches the rules' own check).
+    unchecked = Settings(_env_file=None).model_copy(
+        update={"rules_ma_short": 60, "rules_ma_long": 20}
+    )
+    with pytest.raises(MovingAverageOrderError):
+        RuleSettings.from_config(unchecked)
+    # The edge just inside: short = long − 1.
+    for long in (3, 20, 60, 200):
+        r = RuleSettings(ma_short=long - 1, ma_long=long).resolve("AAA")
+        assert (r.ma_short, r.ma_long) == (long - 1, long)
+
+
+def test_moving_average_order_is_checked_on_every_resolved_layer():
+    """The order holds for the values in use after global → coin → symbol overrides. The
+    override layers have no moving-average fields today, so a reversal can only come from the
+    global pair; the per-layer check is what catches one if a layer gains them."""
+    from dataclasses import fields
+
+    from app.strategy.rules import MovingAverageOrderError, ResolvedRule, check_moving_average_order
+
+    for layer in (SymbolRule, AssetClassRule):
+        assert not {f.name for f in fields(layer)} & {"ma_short", "ma_long"}, layer
+    s = RuleSettings(
+        ma_short=59,
+        ma_long=60,
+        targets={"AAA": SymbolRule(cut_loss_pct=10.0), "BTC-USD": SymbolRule(add_step_pct=9.0)},
+        crypto=AssetClassRule(cut_loss_pct=30.0),
+    )
+    for symbol in ("", "AAA", "BTC-USD", "NVDA"):
+        for cls in (None, "stock", "crypto"):
+            r = s.resolve(symbol, cls)
+            assert r.ma_short < r.ma_long, (symbol, cls)
+    base = s.resolve("AAA")
+    # A symbol whose resolved pair is reversed (global 20/60, the symbol's long 10): refused
+    # with that symbol's name.
+    with pytest.raises(MovingAverageOrderError) as info:
+        check_moving_average_order(replace_rule(base, ma_short=20, ma_long=10), "symbol", "BTC-USD")
+    e = info.value
+    assert (e.scope, e.symbol, e.short, e.long, e.scope_ko) == ("symbol", "BTC-USD", 20, 10, "BTC")
+    assert str(e) == "BTC 규칙의 짧은 평균 기간(20일)이 긴 평균 기간(10일)보다 짧아야 해요"
+    # The coin layer: refused with "코인", equal counts too.
+    with pytest.raises(MovingAverageOrderError) as info:
+        check_moving_average_order(replace_rule(base, ma_short=20, ma_long=20), "crypto")
+    e = info.value
+    assert (e.scope, e.symbol, e.scope_ko) == ("crypto", None, "코인") and "코인" in str(e)
+    # Just inside passes.
+    check_moving_average_order(replace_rule(base, ma_short=19, ma_long=20), "symbol", "AAA")
+    assert isinstance(base, ResolvedRule)
+
+
+def replace_rule(rule, **changes):
+    from dataclasses import replace
+
+    return replace(rule, **changes)
+
+
+def test_default_and_preset_moving_averages_pass_the_order_check():
+    from app.strategy import coach
+
+    settings = Settings(_env_file=None)
+    base = RuleSettings.from_config(settings)
+    assert base.ma_short < base.ma_long
+    assert RuleSettings().ma_short < RuleSettings().ma_long
+    for name in coach.PRESETS:
+        r = coach.preset_rule_settings(name, settings, base)
+        assert r.ma_short < r.ma_long, name
+        for symbol, cls in (("", None), ("", "crypto"), ("AAA", "stock")):
+            resolved = r.resolve(symbol, cls)
+            assert resolved.ma_short < resolved.ma_long, (name, symbol, cls)
+
+
+def test_settings_refuse_reversed_moving_averages_at_startup_without_printing_values():
+    """ISSUE-089 at startup: `AM_RULES_MA_SHORT` ≥ `AM_RULES_MA_LONG` fails like any other bad
+    setting, naming the settings but not their values (hide_input_in_errors)."""
+    import re
+
+    for short, long in ((60, 60), (200, 20), (61, 60)):
+        with pytest.raises(ValidationError) as info:
+            Settings(_env_file=None, rules_ma_short=short, rules_ma_long=long)
+        text = re.sub(r"https?://\S+", "", str(info.value))  # the docs link holds a version
+        assert "AM_RULES_MA_SHORT" in text and "AM_RULES_MA_LONG" in text, text
+        for value in {short, long}:
+            assert re.search(rf"(?<!\d){value}(?!\d)", text) is None, (value, text)
+    # Defaults and the edge just inside start.
+    s = Settings(_env_file=None)
+    assert s.rules_ma_short < s.rules_ma_long
+    assert Settings(_env_file=None, rules_ma_short=59, rules_ma_long=60).rules_ma_short == 59

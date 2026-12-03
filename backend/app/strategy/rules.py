@@ -163,6 +163,39 @@ def _or(override: float | None, base: float) -> float:
     return override if override is not None else base
 
 
+MovingAverageScope = Literal["global", "crypto", "symbol"]
+MA_SCOPE_LABELS_KO: dict[str, str] = {"global": "전역", "crypto": "코인"}
+
+
+class MovingAverageOrderError(ValueError):
+    """The short moving average is not shorter than the long one for the values in use at
+    some layer (ISSUE-089). `scope` is "global" / "crypto" / "symbol", `symbol` the ticker
+    for a symbol layer (else None), `short`/`long` the two resolved day counts, `scope_ko`
+    the layer as the message names it ("전역", "코인", "BTC")."""
+
+    def __init__(self, scope: MovingAverageScope, short: int, long: int, symbol: str | None):
+        self.scope = scope
+        self.symbol = symbol
+        self.short = short
+        self.long = long
+        self.scope_ko = (
+            display_symbol(symbol) if scope == "symbol" and symbol else MA_SCOPE_LABELS_KO[scope]
+        )
+        super().__init__(
+            f"{self.scope_ko} 규칙의 짧은 평균 기간({short}일)이 긴 평균 기간({long}일)보다 "
+            "짧아야 해요"
+        )
+
+
+def check_moving_average_order(
+    rule: "ResolvedRule", scope: MovingAverageScope = "global", symbol: str | None = None
+) -> None:
+    """MovingAverageOrderError unless `rule.ma_short < rule.ma_long` (equal is refused too:
+    "above the 20-day average" and "below the 60-day average" are two different windows)."""
+    if not rule.ma_short < rule.ma_long:
+        raise MovingAverageOrderError(scope, rule.ma_short, rule.ma_long, symbol)
+
+
 @dataclass(frozen=True)
 class RuleSettings:
     """The user's rules. Percentages are of the average cost (or of the recent high), day
@@ -208,6 +241,14 @@ class RuleSettings:
                     _check_pct(f"targets[{symbol}].{name}", value)
             if rule.add_max_steps is not None:
                 _check_count(f"targets[{symbol}].add_max_steps", rule.add_max_steps, 0)
+        # The two averages in the order their names say, for the values in use after each
+        # override layer (global → coin → symbol). Only the global pair exists today; the
+        # layers are checked so a layer that gains its own pair cannot reverse it silently.
+        check_moving_average_order(self.resolve(""), "global")
+        check_moving_average_order(self.resolve("", "crypto"), "crypto")
+        for symbol in sorted(self.targets):
+            for cls in (None, "crypto"):
+                check_moving_average_order(self.resolve(symbol, cls), "symbol", symbol)
 
     @classmethod
     def from_config(

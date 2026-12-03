@@ -164,3 +164,11 @@ describe('shell wording', () => {
     expect(NAV_TEXT.search).toBe('종목 검색')
   })
 })
+
+describe('app name', () => {
+  it('is Fondly, with its one line and the favicon as its mark', () => {
+    expect(NAV_TEXT.brand).toBe('Fondly')
+    expect(NAV_TEXT.tagline).toBe('돈이랑 친해지기')
+    expect(NAV_TEXT.logoSrc).toBe('/favicon.svg')
+  })
+})

@@ -2533,3 +2533,23 @@ ISSUE: 062~067을 `ISSUES.md`에 적었다(해결은 담당 팀원).
 - ISSUE-073~076·078 회귀 없음(옛 이름 0, `below_stop` 조건 그대로, 거래 내역 `text-ink`).
 - 결론: 077·080·class_drift·관문·화면 점검 통과. 079는 원문 0이나 새 문제 083·084. 081 일부 실패. 새 문제 ISSUE-082~085 → 수정 뒤 5회차.
 - 재현: 스크래치 `verify-L5\`(`notes.md`, `fuzz_pretrade.py`, `fuzz_round.py`, `edge_band0.py`, `textdump.mjs`, `interact.mjs`, `collect_errors.py`, `et\run.ts`·`run2.ts`, `run8005.sh`, `run8006.sh`, `screens\`, `demo390\`·`demo770\`·`saved390\`·`saved770\`·`real390\`·`real770\`).
+
+## 계획 L 2차·M-B — verifier 5회차 (2026-12-02~03)
+
+(verifier는 저장소에 쓰지 않고 최종 보고에 적었고, 리드가 Edit로 옮김. 중간에 세션이 세 번 다시 시작됐고 커밋 46b3afa 기준으로 마무리.)
+
+- 대상: be20329 → 46b3afa(ISSUE-081~085 수정 + 홈 보유 종목 평균단가·현재가).
+- 게이트: 백엔드 pytest 3,468, ruff check·format(229파일), shifted_clock +1·+45·+400 각 3,468(test_shifted_clock 간헐 실패 다시 없음, 백엔드는 커밋 전 트리에서 돌렸고 그 뒤 백엔드 변경 없음 — API 타입 md5 같음). 프론트(46b3afa) tsc 0, vitest 71파일 872, oxlint 0/0(179파일), build 0, gen:api 재생성 md5 변화 없음 → 통과.
+- ISSUE-082: 엔진을 보기 전에 정의한 규칙(`RULES_082.txt`)으로 240,591문장(직접 호출 + 무작위 장부 2만 개 pretrade 54,924줄 + violations 31,046줄). 판정·칩·부호 위반 0, 4회차 재현은 "0.01%포인트 많아요 (허용 ±0%포인트) · 벗어나요"·기준 넘음 → 통과. 가장자리: 7자리 이상 허용폭 103건(ISSUE-088).
+- ISSUE-083: 422 9종이 서버 한국어 문장 그대로 화면에(390 거래 폼에서 과매도·통화 섞기 확인). `nothing_to_import`·`no_screenshot`은 pydantic이 먼저 막아 API로는 닿지 않음. 시험 반대 검사 13개 중 9개 검출, `str(exc)`·지역 변수·`.format`·`%` 4종 미검출(실제 15곳 미수집) → 통과(ISSUE-086).
+- ISSUE-084: 죽은 프록시 8031에서 아는 종목 502 한국어. `/`·`/portfolio`·`/rules`·`/coach`·`/learn`·`/pretrade`·`/assets/VOO`는 "지금 정보를 가져오지 못했어요", 티커 안내 0·"거래 기록이 없어" 0, `/learn`은 "내 기록을 읽지 못해…". 모르는 티커 안내는 종목 상세에서만(ZZZZQ·QQZZX·APPLE) → 통과.
+- ISSUE-085: 습관·월간 리뷰·체크리스트·위반 목록·가격 단서·사기 전 확인 문장 390·770 확인, 하이픈 음수·"-0" 0. 화면 점검 ascii minus 0, 반대 검사 neg.html x3 exit 1 / clean.html 0 → 통과.
+- ISSUE-081: saved=false 8화면 × 390·770에서 `내가 정한|내가 저장한|내 정책|내 규칙(?! 점검)|발동한 기본 기준|서버 설정의 기본값` 0, 4회차 세 문장 바뀜. 프리셋 저장 뒤 "내가 정한" 문장 복원 → 통과.
+- 홈 평균단가·현재가: seed 9종목 × 원화·달러 × 390·640·770·1024 = 88번에서 평균단가가 종목 화면 "내 보유"와 모두 같음. 현재가는 주식 모두 같고 코인은 열어 본 시각 차이(같은 순간 API로는 `holdings.price_krw` = `KRW-ETH` quote). 손익 색·▲▼은 손익 칸에만, 화면 점검 0(폰 줄 84px) → 통과.
+- 회귀: 화면 점검 71 × 2회 전부 0. 텍스트 덤프 48화면에서 고지 1, `AM_`·모델 이름·danger 0. ISSUE-080 문장 그대로.
+- 실제 앱(8001·5173, GET만, saved=true): `/`·`/coach`·`/learn`·`/pretrade` × 390·770 오류 상자 0, 하이픈 음수 0, "내가 정한"은 저장 상태에 맞음, 홈 줄에 평균단가·현재가.
+- API 응답에 남은 원문(화면에는 없음): gurus "AM_SEC_USER_AGENT 미설정", news "GDELT rate limit…", imports/status 공급자 이름(화면 `/import`에 보임 → ISSUE-087), forecasts engine "lightgbm", 404 "Unknown symbol"(main.py, 의도대로), 422 "Invalid stock symbol", 오프라인 502 공급자 원문, pydantic 422.
+- 새 문제: ISSUE-086(시험 빈틈), 087(가져오기 키 안내에 공급자·파일 경로), 088(허용폭 7자리 이상), 089(이동평균 순서 검사 없음). 모두 낮음.
+- 규칙 위반 1건: 홈·종목 가격 비교 중 Bash 기본 작업 폴더가 저장소 루트라 `h.json`·`q1.json`·`q2.json`을 저장소 루트에 만들었다가 같은 명령에서 지웠다(verifier 스스로 보고, 리드가 실행 기록 검사로 확인, 직후 `git status` 변경 0). 실수 기록에 적음.
+- 결론: 081·082·083·084·085와 홈 평균단가 통과. 새 이슈 4건은 낮음.
+- 재현: 스크래치 `verify-L6\`(`RULES_082.txt`, `fuzz082.py`, `neg_error_messages.py`, `et\run3.ts`, `interact6.mjs`, `textdump.mjs`, `avgcost.mjs`, `avg_compare.py`, `crawl_api.py`, `run_be.sh`, `negsite\`, `unsaved*`·`saved*`·`offline390`·`unknown390`·`real*`, `sc_temp_unsaved`·`sc_temp_commit`).

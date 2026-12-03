@@ -9,7 +9,8 @@ import { describe, expect, it } from 'vitest'
  *   더 살지 볼 때 / 팔지 다시 볼 때 / 그대로 두기, and no sentence or comment may keep the old ones.
  * - Setting and model names (ISSUE-077): a beginner cannot act on `AM_…` or "LightGBM", so no
  *   string or JSX text names one. Comments may (they are for the next engineer). The data-source
- *   credit "Yahoo Finance" and the photo reader's "Anthropic API" are allowed in the files below.
+ *   credit "Yahoo Finance" is allowed in the files below. The photo reader is "바깥 AI 서비스",
+ *   with no company name (ISSUE-087).
  */
 const sources = import.meta.glob<string>(
   ['../**/*.{ts,tsx}', '!../**/*.test.{ts,tsx}', '!../**/*.fixtures.ts', '!../api/schema.d.ts'],
@@ -18,13 +19,12 @@ const sources = import.meta.glob<string>(
 
 const OLD_RULE_NAMES = /손절 검토|추세 이탈|이익 보전|추매 검토|매도 검토|관망/
 const SETTING_NAME = /AM_[A-Z]/
-const MODEL_NAMES = /LightGBM|yfinance|GDELT|FinBERT|HGB|Yahoo|Anthropic/
+const MODEL_NAMES = /LightGBM|yfinance|GDELT|FinBERT|HGB|Yahoo|Anthropic|Claude|Ollama|OpenAI/
 
 /** Each allowed name, the only files it may appear in, and why. */
 const ALLOWED_NAMES: { phrase: string; files: string[]; why: string }[] = [
   // Paths as the glob gives them: `./` for this folder (src/lib), `../` for the others.
   { phrase: 'Yahoo Finance', files: ['./nav.ts', '../components/CorporateActions.tsx'], why: 'data-source credit' },
-  { phrase: 'Anthropic API', files: ['./importPage.ts', '../pages/Import.tsx'], why: 'where the photo goes, and the key it needs' },
   {
     phrase: 'yfinance|Yahoo|Upbit|Ollama|Claude|Anthropic|GDELT|FinBERT|LightGBM|OpenFIGI',
     files: ['./errorText.ts'],

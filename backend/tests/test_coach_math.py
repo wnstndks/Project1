@@ -22,6 +22,7 @@ import math
 import os
 import re
 from datetime import date, timedelta
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -1878,8 +1879,9 @@ class TestPretradeStopLineTotal:
     def test_a_total_above_100_percent_of_the_holdings_is_refused(self, risk):
         # The loss at the stop lines cannot be more than what is held. 1e308 used to pass as
         # a finite number and come back as inf (R/100 × H overflows): reported, now refused.
-        with pytest.raises(ValueError, match="total_risk_pct_equity"):
+        with pytest.raises(coach.InputError) as exc:
             pretrade(book(), None, "BBB", 10_000, risk=risk)
+        assert_input_error(exc.value, "total_risk_pct_equity")
 
     def test_a_total_of_exactly_100_is_accepted_and_finite(self):
         r = pretrade(book(), None, "BBB", 10_000, cut=10, risk=100.0)
@@ -2466,38 +2468,41 @@ class TestPretradeAgainstARecomputation:
 
 
 class TestPretradeFailsClosed:
+    # What the user types in (symbol, amount, cash, stop distance, stop total) is refused with
+    # `coach.InputError` naming its field (`field`); the service's own wiring (class, currency,
+    # cap, near, held-as) stays a plain English ValueError (`match`).
     @pytest.mark.parametrize(
-        "change,match",
+        "change,field,match",
         [
-            ({"buy": 0}, "buy_krw"),
-            ({"buy": -1}, "buy_krw"),
-            ({"buy": float("nan")}, "buy_krw"),
-            ({"buy": float("inf")}, "buy_krw"),
-            ({"cash": -1.0}, "cash_krw"),
-            ({"cash": float("nan")}, "cash_krw"),
-            ({"cash": float("inf")}, "cash_krw"),
-            ({"cap": -0.1}, "cap_pct_of"),
-            ({"cap": 100.1}, "cap_pct_of"),
-            ({"cap": float("nan")}, "cap_pct_of"),
-            ({"cut": -1}, "cut_loss_pct"),
-            ({"cut": float("nan")}, "cut_loss_pct"),
-            ({"cut": float("inf")}, "cut_loss_pct"),
-            ({"risk": -0.1}, "total_risk_pct_equity"),
-            ({"risk": float("nan")}, "total_risk_pct_equity"),
-            ({"risk": float("inf")}, "total_risk_pct_equity"),
-            ({"asset_class": "cash"}, "asset_class"),
-            ({"currency": "EUR"}, "currency"),
-            ({"currency": "KRW"}, "USD only"),  # BBB is a stock
-            ({"symbol": "AAA", "asset_class": "crypto"}, "held as stock"),
-            ({"symbol": "CCC", "currency": "USD"}, "held in KRW"),
-            ({"symbol": ""}, "symbol"),
-            ({"symbol": "   "}, "symbol"),
-            ({"near": 0.0}, "near"),
-            ({"near": 1.5}, "near"),
-            ({"near": float("nan")}, "near"),
+            ({"buy": 0}, "buy_krw", None),
+            ({"buy": -1}, "buy_krw", None),
+            ({"buy": float("nan")}, "buy_krw", None),
+            ({"buy": float("inf")}, "buy_krw", None),
+            ({"cash": -1.0}, "cash_krw", None),
+            ({"cash": float("nan")}, "cash_krw", None),
+            ({"cash": float("inf")}, "cash_krw", None),
+            ({"cap": -0.1}, None, "cap_pct_of"),
+            ({"cap": 100.1}, None, "cap_pct_of"),
+            ({"cap": float("nan")}, None, "cap_pct_of"),
+            ({"cut": -1}, "cut_loss_pct", None),
+            ({"cut": float("nan")}, "cut_loss_pct", None),
+            ({"cut": float("inf")}, "cut_loss_pct", None),
+            ({"risk": -0.1}, "total_risk_pct_equity", None),
+            ({"risk": float("nan")}, "total_risk_pct_equity", None),
+            ({"risk": float("inf")}, "total_risk_pct_equity", None),
+            ({"asset_class": "cash"}, None, "asset_class"),
+            ({"currency": "EUR"}, None, "currency"),
+            ({"currency": "KRW"}, None, "USD only"),  # BBB is a stock
+            ({"symbol": "AAA", "asset_class": "crypto"}, None, "held as stock"),
+            ({"symbol": "CCC", "currency": "USD"}, None, "held in KRW"),
+            ({"symbol": ""}, "symbol", None),
+            ({"symbol": "   "}, "symbol", None),
+            ({"near": 0.0}, None, "near"),
+            ({"near": 1.5}, None, "near"),
+            ({"near": float("nan")}, None, "near"),
         ],
     )
-    def test_each_documented_refusal(self, change, match):
+    def test_each_documented_refusal(self, change, field, match):
         # A valid call (BBB, 10,000 from 250,000 of cash) with one thing changed.
         symbol = change.get("symbol", "BBB")
         asset_class, currency = KIND.get(symbol, KIND["BBB"])
@@ -2513,15 +2518,20 @@ class TestPretradeFailsClosed:
         }
         args.update({k: v for k, v in change.items() if k not in ("buy", "cut", "risk")})
         cash, cap = args.pop("cash"), args.pop("cap")
-        with pytest.raises(ValueError, match=match):
+        with pytest.raises(ValueError) as exc:
             pretrade_check(book(), cash, PRE_POLICY, lambda s: cap, **args)
+        if field is not None:
+            assert_input_error(exc.value, field)
+        else:
+            assert not isinstance(exc.value, coach.InputError), exc.value
+            assert re.search(match, str(exc.value)), str(exc.value)
 
     @pytest.mark.parametrize("symbol", [" AAA", "AAA ", "\tAAA", "aaa", "Aaa", "bbb", "ccc"])
     def test_a_symbol_that_is_not_in_its_resolved_form_is_refused(self, symbol):
         # "aaa" against a held AAA (48% of equity, cap 20) used to pass as a new symbol with
         # a weight of 0 and an "ok" cap line: reported, now refused.
         asset_class, currency = KIND[symbol.strip().upper()]
-        with pytest.raises(ValueError, match="symbol"):
+        with pytest.raises(coach.InputError) as exc:
             pretrade_check(
                 book(),
                 250_000,
@@ -2534,6 +2544,7 @@ class TestPretradeFailsClosed:
                 cut_loss_pct=10,
                 total_risk_pct_equity=5,
             )
+        assert_input_error(exc.value, "symbol")
 
     def test_a_lower_case_symbol_that_matches_no_holding_is_a_new_symbol(self):
         # Only whitespace and case-only matches of a held symbol are refused: with CCC not
@@ -2560,8 +2571,9 @@ class TestPretradeFailsClosed:
     @pytest.mark.parametrize("cut", [0, 100, 150])
     def test_a_stop_distance_of_0_or_100_is_refused_too(self, cut):
         # The open interval (0, 100): 0 and 100 are refused too (the docstring now says so).
-        with pytest.raises(ValueError, match="cut_loss_pct"):
+        with pytest.raises(coach.InputError) as exc:
             pretrade(book(), None, "BBB", 10_000, cut=cut)
+        assert_input_error(exc.value, "cut_loss_pct")
 
     def test_nothing_is_changed_in_the_holdings(self):
         holdings = book()
@@ -3564,3 +3576,165 @@ class TestPretradeClassWordsAtTheBandEdge:
             "현금 사면 10.0% · 목표 20.0%보다 10.0%포인트 적어요 (허용 ±10%포인트, 지금 20.0%)"
         )
         self.assert_reads_as_chip(r)
+
+
+# ISSUE-088: bands with seven or more decimals. The rules below were written before reading
+# the engine (evaluation-engineer, scratch eval-fix6/RULES.txt) and judge the words by reading
+# the printed numbers back; no expected sentence is copied from the engine.
+#   b = actual band, d = |drift|, B = the number in band_pt_ko(b), X = the number in the words,
+#   u_B / u_X = one unit in the last printed decimal of B / X.
+#   R0  |B − b| < u_B                       (the band text does not contradict the band)
+#   R1  over, "X%포인트 많아요/적어요":  X > B and |X − d| ≤ u_X / 2   (reads outside, rounds d)
+#   R2  over, "X%포인트 넘게 …":        B ≤ X ≤ d               ("more than X" is true and outside)
+#   R3  inside, "X%포인트 …":           X ≤ B and |X − d| < u_X  (reads inside, within a unit)
+#       "같아요" only when d == 0; "거의 같아요" carries no number.
+#   R4  "많아요" when the weight is above the target, "적어요" below.
+_GAP_WORDS = re.compile(
+    r"목표 [\d.]+%(?:와 (?P<same>거의 )?같아요|보다 (?:(?P<n>\d+(?:\.\d+)?)%포인트 "
+    r"(?P<more>넘게 )?|(?P<little>조금 ))(?P<dir>많아요|적어요))"
+)
+_BAND_TEXT = re.compile(r"\d+(?:\.\d+)?")
+
+
+def _unit(text: str) -> Decimal:
+    """One unit in the last printed decimal: "5.032922" → 0.000001, "10" → 1."""
+    return Decimal(1).scaleb(-len(text.partition(".")[2]))
+
+
+def assert_band_words_hold(drift: float, band: float, *, inside: bool) -> str:
+    """Check R0–R4 for one gap and return the words (for the failure message only)."""
+    b, d = Decimal(band), Decimal(abs(drift))
+    band_text = coach.band_pt_ko(band)
+    assert _BAND_TEXT.fullmatch(band_text), band_text
+    big_b, u_b = Decimal(band_text), _unit(band_text)
+    assert abs(big_b - b) < u_b, f"R0: band {band!r} printed ±{band_text}"
+
+    words = coach.drift_pt_ko(drift, 50.0, band, inside=inside)
+    m = _GAP_WORDS.search(words)
+    assert m is not None, words
+    assert "-" not in words, words
+    ctx = f"drift {drift!r}, band {band!r} (±{band_text}): {words}"
+    if m["dir"] is not None:
+        assert m["dir"] == ("많아요" if drift > 0 else "적어요"), f"R4: {ctx}"
+    if m["n"] is None:
+        if m["little"]:
+            assert not inside and big_b == 0, f"조금: {ctx}"
+        elif m["same"]:
+            assert inside, f"거의 같아요 while over: {ctx}"
+        else:
+            assert inside and d == 0, f"같아요: {ctx}"
+        return words
+    x, u_x = Decimal(m["n"]), _unit(m["n"])
+    if not inside and m["more"]:
+        assert big_b <= x <= d, f"R2: {ctx}"
+    elif not inside:
+        assert x > big_b and abs(x - d) <= u_x / 2, f"R1: {ctx}"
+    else:
+        assert not m["more"], f"넘게 while inside: {ctx}"
+        assert x <= big_b and abs(x - d) < u_x, f"R3: {ctx}"
+    return words
+
+
+class TestBandWordsWithManyDecimals:
+    """ISSUE-088 hand cases (inputs fixed before reading the engine, RULES.txt A–D), then a
+    seeded sweep over 7–10 decimal bands with the gap a hair either side of the band."""
+
+    def test_issue_088_reproduction_over(self):
+        # b = 5.032922998279121, d = b + 1e-9: over. Rounding the band text up to 5.032923
+        # puts it above d, and "5.032923%포인트 넘게" would claim more than the actual gap.
+        b, d = 5.032922998279121, 5.032922999279121
+        assert d > b
+        assert_band_words_hold(d, b, inside=False)
+        assert_band_words_hold(-d, b, inside=False)
+
+    def test_seven_decimal_band_over(self):
+        assert_band_words_hold(1.23456781, 1.2345678, inside=False)
+        assert_band_words_hold(-1.23456781, 1.2345678, inside=False)
+
+    def test_seven_decimal_band_inside(self):
+        assert_band_words_hold(1.23456779, 1.2345678, inside=True)
+        assert_band_words_hold(-1.23456779, 1.2345678, inside=True)
+
+    def test_ten_decimal_band_over(self):
+        assert_band_words_hold(2.71828182841, 2.7182818284, inside=False)
+        assert_band_words_hold(-2.71828182841, 2.7182818284, inside=False)
+
+    def test_ten_decimal_band_inside(self):
+        assert_band_words_hold(2.71828182839, 2.7182818284, inside=True)
+        assert_band_words_hold(-2.71828182839, 2.7182818284, inside=True)
+
+    def test_band_that_would_round_up_to_the_next_integer(self):
+        # b = 9.9999999 printed to six decimals rounds to "10", above d = 9.99999991.
+        assert_band_words_hold(9.99999991, 9.9999999, inside=False)
+        assert_band_words_hold(9.99999989, 9.9999999, inside=True)
+
+    def test_seeded_sweep_of_long_bands_either_side_of_the_edge(self):
+        rng = np.random.default_rng(20261203)
+        failures = []
+        for _ in range(3000):
+            decimals = int(rng.integers(7, 11))
+            band = round(float(rng.uniform(0.001, 30.0)), decimals)
+            step = float(10.0 ** rng.uniform(-12, -5))
+            for gap, inside in ((band + step, False), (max(band - step, 0.0), True)):
+                sign = 1.0 if rng.random() < 0.5 else -1.0
+                try:
+                    assert_band_words_hold(sign * gap, band, inside=inside)
+                except AssertionError as exc:
+                    failures.append(str(exc).splitlines()[0])
+        assert failures == [], f"{len(failures)} of 6000 failed, e.g. {failures[:3]}"
+
+
+_HANGUL = re.compile(r"[가-힣]")
+
+
+def assert_input_error(err: BaseException, field: str) -> None:
+    """A refusal of what the user typed in: `coach.InputError` naming `field`, worded as one
+    Korean sentence ending in "요" that does not show the engine's field name."""
+    assert isinstance(err, coach.InputError), repr(err)
+    assert err.field == field, (err.field, field)
+    assert str(err) == err.message_ko
+    assert _HANGUL.search(err.message_ko) and err.message_ko.endswith("요"), err.message_ko
+    assert field not in err.message_ko, err.message_ko
+
+
+class TestPretradeInputBoundariesUnchanged:
+    """The InputError switch changed the words of the before-buy refusals, not where they
+    start (hand bounds from the HEAD engine, evaluation-engineer): buy ≥ 1 won, stop distance
+    in the open interval (0, 100), stop total in [0, 100], cash ≥ 0. Just inside is accepted,
+    just outside is refused naming the field. BBB is not held, so no stop basis is involved."""
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [
+            {"buy": 1.0},
+            {"cut": 1e-9},
+            {"cut": 99.999999},
+            {"risk": 0.0},
+            {"risk": 100.0},
+            {"cash": 0.0},
+        ],
+    )
+    def test_just_inside_is_accepted(self, kwargs):
+        cash = kwargs.pop("cash", 250_000.0)
+        buy = kwargs.pop("buy", 10_000.0)
+        r = pretrade(book(), cash, "BBB", buy, **kwargs)
+        assert math.isfinite(r.weight_after_pct)
+
+    @pytest.mark.parametrize(
+        "kwargs,field",
+        [
+            ({"buy": 0.999999}, "buy_krw"),
+            ({"cut": 0.0}, "cut_loss_pct"),
+            ({"cut": 100.0}, "cut_loss_pct"),
+            ({"risk": -1e-9}, "total_risk_pct_equity"),
+            ({"risk": 100.000001}, "total_risk_pct_equity"),
+            ({"cash": -1e-9}, "cash_krw"),
+            ({"buy": True}, "buy_krw"),
+        ],
+    )
+    def test_just_outside_is_refused_naming_the_field(self, kwargs, field):
+        cash = kwargs.pop("cash", 250_000.0)
+        buy = kwargs.pop("buy", 10_000.0)
+        with pytest.raises(coach.InputError) as exc:
+            pretrade(book(), cash, "BBB", buy, **kwargs)
+        assert_input_error(exc.value, field)
