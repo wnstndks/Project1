@@ -319,7 +319,7 @@ def test_nothing_held_answers_empty_instead_of_failing(client, model, provider):
     # The other routes that share the inference answer as they do for any unheld symbol
     # and for a portfolio worth nothing.
     one = client.get("/api/forecasts/AAPL")
-    assert one.status_code == 404 and "보유 종목이 아니라" in one.json()["detail"]
+    assert one.status_code == 404 and "보유하지 않은 종목" in one.json()["detail"]
     portfolio = client.get("/api/forecasts/portfolio")
     assert portfolio.status_code == 200
     body = portfolio.json()

@@ -33,16 +33,45 @@ QTY_STEP = Decimal("1e-8")
 FxLookup = Callable[[date], Decimal]
 
 
+def _qty_ko(quantity: Decimal) -> str:
+    """A quantity as a reader writes it: "99,999", "0.5" (no trailing zeros, no exponent)."""
+    return f"{quantity.normalize():,f}"
+
+
+def _unit_ko(asset_type: AssetType) -> str:
+    return "개" if asset_type == AssetType.CRYPTO else "주"
+
+
+def _name_ko(symbol: str) -> str:
+    """The name a reader knows: "BTC-USD" → "BTC"."""
+    return symbol.removesuffix("-USD")
+
+
 class OversellError(DomainError):
-    def __init__(self, symbol: str, trade_date: date, held: Decimal, selling: Decimal) -> None:
+    """A sell larger than what was held that day. The message is for the reader, who fixes the
+    quantity or the date (ISSUE-083): "2026-11-20에 VOO 99,999주를 팔 수 없어요. …"."""
+
+    def __init__(
+        self,
+        symbol: str,
+        trade_date: date,
+        held: Decimal,
+        selling: Decimal,
+        asset_type: AssetType = AssetType.STOCK,
+    ) -> None:
+        unit = _unit_ko(asset_type)
         super().__init__(
-            f"Cannot sell {selling} {symbol} on {trade_date}: only {held} held at that point"
+            f"{trade_date.isoformat()}에 {_name_ko(symbol)} {_qty_ko(selling)}{unit}를 팔 수 "
+            f"없어요. 그날 가진 수량은 {_qty_ko(held)}{unit}예요. 수량이나 날짜를 확인해 주세요."
         )
         self.symbol = symbol
 
 
 class MixedCurrencyError(DomainError):
     pass
+
+
+_CURRENCY_KO = {Currency.USD: "달러", Currency.KRW: "원화"}
 
 
 @dataclass
@@ -82,9 +111,9 @@ class Position:
             self.currency = currency
         elif currency != self.currency:
             raise MixedCurrencyError(
-                f"{tx.symbol} is currently held in {self.currency}, so a {currency} trade "
-                "cannot be mixed in. Convert the existing trades on the asset page, "
-                "or close the position first"
+                f"{_name_ko(tx.symbol)} 보유분은 지금 {_CURRENCY_KO[self.currency]}로 기록되어 "
+                f"있어 {_CURRENCY_KO[currency]} 거래를 함께 넣을 수 없어요. 종목 화면에서 기존 "
+                "거래의 통화를 바꾸거나, 먼저 모두 판 뒤에 다시 기록해 주세요."
             )
         self.trades += 1
         self.fees_paid += tx.fee
@@ -106,7 +135,9 @@ class Position:
             return
 
         if tx.quantity > self.quantity:
-            raise OversellError(tx.symbol, tx.trade_date, self.quantity, tx.quantity)
+            raise OversellError(
+                tx.symbol, tx.trade_date, self.quantity, tx.quantity, self.asset_type
+            )
         share = tx.quantity / self.quantity
         released_usd = self.cost_basis * share
         released_krw = self.cost_basis_krw * share

@@ -5,7 +5,8 @@ import {
   CASH_LABELS_KO,
   CASH_NOTE_KO,
   COACH_FOOTER_KO,
-  COACH_INTRO_KO,
+  coachIntro,
+  coachRowCaption,
   defaultsToForm,
   formToPolicyPayload,
   killSwitchChip,
@@ -17,6 +18,11 @@ import {
   policyToForm,
   targetSum,
 } from './coach'
+import { type StandardState, UNKNOWN_STANDARD } from './standard'
+
+// `GET /api/coach/presets`' `saved`: a chosen standard, the default one, and not known yet.
+const MINE: StandardState = { saved: true, defaultLabel: '보통' }
+const DEFAULT: StandardState = { saved: false, defaultLabel: '보통' }
 
 // Synthetic policy only (public repo): nothing from a real account.
 const fields: CoachPolicy['policy'] = {
@@ -164,8 +170,9 @@ describe('wording', () => {
     expect(liveTradingChip(false).description).not.toMatch(/AM_/)
     expect(liveTradingChip(true).label).toBe('실매매 켜짐')
     const banned = /사세요|파세요|오를|예상 수익/
+    const intros = [MINE, DEFAULT, UNKNOWN_STANDARD].map(coachIntro)
     const sentences = [
-      COACH_INTRO_KO,
+      ...intros,
       COACH_FOOTER_KO,
       CASH_NOTE_KO,
       KILL_SWITCH_RESET_CONFIRM_KO,
@@ -176,10 +183,25 @@ describe('wording', () => {
     ]
     for (const s of sentences) expect(s).not.toMatch(banned)
     // "추천" appears only in the disclaimer that says there is none.
-    for (const s of sentences.filter((s) => s !== COACH_INTRO_KO)) expect(s).not.toContain('추천')
-    expect(COACH_INTRO_KO).toContain('예측이나 종목 추천이 아니며')
+    for (const s of sentences.filter((s) => !intros.includes(s))) expect(s).not.toContain('추천')
+    for (const s of intros) expect(s).toContain('예측이나 종목 추천이 아니며')
     // "Not advice" is the frame footer's, once per screen (ISSUE-077); the page keeps its fee note.
     expect(COACH_FOOTER_KO).not.toContain('투자 조언')
     expect(COACH_FOOTER_KO).toContain('수수료·세금')
+  })
+})
+
+describe('whose policy the coach names (D-040)', () => {
+  it('says "내가 정한" only once a standard was saved, the default name before that, nobody while unknown', () => {
+    const tail = ' 예측이나 종목 추천이 아니며, 모든 숫자는 근거를 함께 적습니다.'
+    expect(coachIntro(MINE)).toBe(`내가 정한 정책을 기준으로 지금 상태를 점검합니다.${tail}`)
+    expect(coachIntro(DEFAULT)).toBe(`기본 기준(보통)으로 지금 상태를 점검합니다.${tail}`)
+    expect(coachIntro(UNKNOWN_STANDARD)).toBe(`점검 기준과 지금 상태를 견줘 봅니다.${tail}`)
+    expect(coachRowCaption(MINE)).toBe('내가 정한 정책 기준의 점검이에요.')
+    expect(coachRowCaption(DEFAULT)).toBe('기본 기준(보통)으로 본 점검이에요.')
+    expect(coachRowCaption(UNKNOWN_STANDARD)).toBe('정책 기준의 점검이에요.')
+    for (const s of [coachIntro(DEFAULT), coachIntro(UNKNOWN_STANDARD), coachRowCaption(DEFAULT), coachRowCaption(UNKNOWN_STANDARD)]) {
+      expect(s).not.toContain('내가 정한')
+    }
   })
 })

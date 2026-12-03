@@ -193,7 +193,7 @@ export function Pretrade() {
       </Card>
 
       {check.error ? (
-        <ErrorBox error={check.error} />
+        <ErrorBox error={check.error} context="symbol" />
       ) : !asked ? (
         <p className="py-6 text-center text-sm text-ink-2">{PRETRADE_EMPTY_KO}</p>
       ) : !check.data ? (

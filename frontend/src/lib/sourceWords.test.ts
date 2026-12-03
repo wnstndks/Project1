@@ -16,7 +16,7 @@ const sources = import.meta.glob<string>(
   { query: '?raw', import: 'default', eager: true },
 )
 
-const OLD_RULE_NAMES = /손절 검토|추세 이탈|이익 보전|추매 검토|매도 검토/
+const OLD_RULE_NAMES = /손절 검토|추세 이탈|이익 보전|추매 검토|매도 검토|관망/
 const SETTING_NAME = /AM_[A-Z]/
 const MODEL_NAMES = /LightGBM|yfinance|GDELT|FinBERT|HGB|Yahoo|Anthropic/
 
@@ -25,6 +25,11 @@ const ALLOWED_NAMES: { phrase: string; files: string[]; why: string }[] = [
   // Paths as the glob gives them: `./` for this folder (src/lib), `../` for the others.
   { phrase: 'Yahoo Finance', files: ['./nav.ts', '../components/CorporateActions.tsx'], why: 'data-source credit' },
   { phrase: 'Anthropic API', files: ['./importPage.ts', '../pages/Import.tsx'], why: 'where the photo goes, and the key it needs' },
+  {
+    phrase: 'yfinance|Yahoo|Upbit|Ollama|Claude|Anthropic|GDELT|FinBERT|LightGBM|OpenFIGI',
+    files: ['./errorText.ts'],
+    why: 'the names a raw error message is recognised by, so it is never drawn (ISSUE-079)',
+  },
 ]
 
 /**

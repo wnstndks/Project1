@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { LearnSkills, LearnWeek, LessonList } from '../api/client'
 import { ApiError } from '../api/client'
-import { BANNED_WORDS_RE, GRADE_WORDS_RE } from '../lib/learn'
+import { ERROR_TEXT } from '../lib/errorText'
+import { BANNED_WORDS_RE, FIRST_TOPICS_NOTHING_SEEN_KO, FIRST_TOPICS_UNREAD_KO, GRADE_WORDS_RE } from '../lib/learn'
+import { ownStandardClaims } from '../testing/ownStandardWords'
 import { Learn } from './Learn'
 
 // Synthetic values only (AAA/BBB).
@@ -59,6 +61,7 @@ const week: LearnWeek = {
   errors: [],
   caveats: [],
   disclaimer_ko: '투자 조언이 아닙니다.',
+  standard_saved: true,
 }
 
 type Q<T> = { data?: T; error?: unknown; isLoading?: boolean }
@@ -123,18 +126,20 @@ describe('Learn page', () => {
     expect(within(list).getAllByRole('link')).toHaveLength(3)
   })
 
-  it('shows the basics-first topics with the default note while there is no evidence, and hides the other sections', () => {
+  it('says the record could not be read when the evidence routes fail, never "no record" (ISSUE-084)', () => {
     renderPage()
     const first = card('먼저 볼 주제')
-    expect(within(first).getByText('거래 기록이 없어 기초부터 순서대로 보여 드려요.')).toBeInTheDocument()
+    expect(within(first).getByText(FIRST_TOPICS_UNREAD_KO)).toBeInTheDocument()
     const links = within(first).getAllByRole('link')
     expect(links.map((l) => l.getAttribute('href'))).toEqual([
       '/learn/diversification-basics',
       '/learn/chasing-buys',
       '/learn/earnings-week',
     ])
-    expect(screen.queryByRole('heading', { name: '이번 주 볼 것' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: '내 기록으로 본 습관' })).not.toBeInTheDocument()
+    // The failure is said in plain words in each section, apart from the basics list.
+    expect(within(card('이번 주 볼 것')).getByRole('alert')).toHaveTextContent(ERROR_TEXT.upstream)
+    expect(within(card('내 기록으로 본 습관')).getByRole('alert')).toHaveTextContent(ERROR_TEXT.upstream)
+    expect(document.body.textContent).not.toMatch(/거래 기록이 없어/)
   })
 
   it('renders the week list and the habit evidence in server order when they are there', () => {
@@ -184,7 +189,8 @@ describe('Learn page', () => {
             code: 'class_drift', label_ko: '목표 비중에서 벗어남', level: 'insufficient', level_ko: '기록 부족', sample_n: 3, min_sample: 1,
             window_start: null, window_end: '2026-11-02',
             lines: [{ text_ko: '지금 주식 70.0% · 코인 30.0%', value: null, n: 3, trade_ids: [], symbols: [] }],
-            lesson_ids: ['rebalancing-bands'], caveat_ko: '정책을 아직 적지 않았어요.', excluded_suspicious: 0,
+            // The server's caveat for class drift without a saved policy (`skills.NO_TARGET_CHOSEN_KO`).
+            lesson_ids: ['rebalancing-bands'], caveat_ko: '아직 목표 비중을 고르지 않았어요', excluded_suspicious: 0,
           },
         ],
       },
@@ -195,7 +201,7 @@ describe('Learn page', () => {
     // Its period differs from the section's, so it is said beside it.
     expect(within(habits).getByText('표본 3건 · 오늘 기준')).toBeInTheDocument()
     expect(within(habits).getByText('지금 주식 70.0% · 코인 30.0% (3건)')).toBeInTheDocument()
-    expect(within(habits).getByText('정책을 아직 적지 않았어요.')).toBeInTheDocument()
+    expect(within(habits).getByText('아직 목표 비중을 고르지 않았어요')).toBeInTheDocument()
     expect(within(habits).queryByText(/표본 0건/)).not.toBeInTheDocument()
   })
 
@@ -268,7 +274,8 @@ describe('Learn page', () => {
     cleanup()
     state.lessons = { error: new Error('서버 오류') }
     renderPage()
-    expect(screen.getByRole('alert')).toHaveTextContent('서버 오류')
+    // The week and habits sections fail too in this state and say so in their own cards.
+    expect(within(card('전체 공부 목록')).getByRole('alert')).toHaveTextContent('서버 오류')
   })
 
   it('never shows an advice word, a grading word or an arrow', () => {
@@ -280,5 +287,68 @@ describe('Learn page', () => {
     expect(text).not.toMatch(GRADE_WORDS_RE)
     expect(text).not.toMatch(/[▲▼]/)
     expect(document.body.querySelector('[class*="text-gain"], [class*="text-loss"]')).toBeNull()
+  })
+
+  it('calls a fired rule the default standard until one is saved, and hides raw calendar errors (ISSUE-081, ISSUE-079)', () => {
+    const fired = {
+      kind: 'rule_triggered',
+      severity: 'now' as const,
+      title_ko: 'AAA 손절선 아래',
+      detail_ko: '기본 기준(보통)의 조건에 들어왔어요. 규칙 페이지에서 무엇이 걸렸는지와 발동가를 확인하기',
+      route: '/rules',
+      date: null,
+      symbol: 'AAA',
+      lesson_id: null,
+      estimated: false,
+    }
+    state.week = { data: { ...week, items: [fired], errors: ['AAA: calendar request failed: 503'], standard_saved: false } }
+    renderPage()
+    const text = card('이번 주 볼 것').textContent ?? ''
+    expect(text).toContain('기본 기준에 걸림')
+    expect(text).not.toContain('내 규칙에 걸림')
+    expect(text).not.toContain('request failed')
+    cleanup()
+    state.week = { data: { ...week, items: [fired], standard_saved: true } }
+    renderPage()
+    expect(card('이번 주 볼 것').textContent).toContain('내 규칙에 걸림')
+  })
+})
+
+describe('Learn page: loading, failure and no standard (ISSUE-081, ISSUE-084)', () => {
+  beforeEach(resetState)
+  afterEach(cleanup)
+
+  it('waits while the record loads instead of saying there is no record', () => {
+    state.skills = { isLoading: true }
+    state.week = { isLoading: true }
+    renderPage()
+    expect(screen.queryByRole('heading', { name: '먼저 볼 주제' })).not.toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/거래 기록이 없어/)
+  })
+
+  it('tells a record with nothing seen from an empty one', () => {
+    state.skills = { data: { ...skills, empty: false, first_topics: [], first_topics_source: 'default' } }
+    state.week = { data: week }
+    renderPage()
+    expect(within(card('먼저 볼 주제')).getByText(FIRST_TOPICS_NOTHING_SEEN_KO)).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/거래 기록이 없어 기초부터/)
+  })
+
+  it('claims no rule as the reader\'s own before a standard was chosen', () => {
+    const fired = {
+      kind: 'rule_triggered',
+      severity: 'now' as const,
+      title_ko: 'AAA 손절선 아래',
+      detail_ko: '기본 기준(보통)의 조건에 들어왔어요. 규칙 페이지에서 무엇이 걸렸는지와 발동가를 확인하기',
+      route: '/rules',
+      date: null,
+      symbol: 'AAA',
+      lesson_id: null,
+      estimated: false,
+    }
+    state.skills = { data: skills }
+    state.week = { data: { ...week, items: [...week.items, fired], standard_saved: false } }
+    renderPage()
+    expect(ownStandardClaims(card('이번 주 볼 것').textContent ?? '')).toEqual([])
   })
 })

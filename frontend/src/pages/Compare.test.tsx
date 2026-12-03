@@ -63,7 +63,7 @@ const congressStatus: CongressStatus = {
   docs_failed: 0,
   docs_pending: 0,
   trades: 0,
-  coverage_note: '하원 공시입니다. 투자 조언이 아닙니다.',
+  coverage_note: '하원 공시입니다. 상원은 포함되지 않습니다.',
 }
 
 const renderPage = (path = '/compare') =>
@@ -155,5 +155,22 @@ describe('Compare page', () => {
     renderPage()
     expect(screen.queryByText(/설정이 하나 필요해요/)).toBeNull()
     expect(screen.getByText('보유한 주식이 없어 보여 줄 거래가 없습니다.')).toBeInTheDocument()
+  })
+
+  it('says a failed refresh in plain words, never the source reason (ISSUE-079)', () => {
+    state.compare = {
+      data: {
+        syncing: false,
+        gurus: [
+          item(guru('fund-a', '펀드 A (ARK)', { source: 'ark', synced_at: '2026-10-22T01:00:00Z', error: 'ARK request failed: HTTP 503', holdings_count: 5 })),
+          item(guru('fund-b', '펀드 B (ARK)', { source: 'ark', error: 'ARK request failed: HTTP 503' })),
+        ],
+      },
+    }
+    state.holdings = { data: [] }
+    renderPage()
+    // An investor with an error is not drawn as loaded (`isLoaded`), so both say nothing arrived.
+    expect(screen.getAllByText('자료를 받지 못했어요. 잠시 뒤 다시 시도해 주세요')).toHaveLength(2)
+    expect(document.body.textContent).not.toMatch(/request failed|HTTP 503/)
   })
 })

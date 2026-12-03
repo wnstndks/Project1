@@ -1383,3 +1383,26 @@ def test_module_is_pure():
         )
         for line in imports
     ), imports
+
+
+HYPHEN_NUMBER = re.compile(r"(?<![A-Za-z0-9])-\d")
+# A polite sentence ending followed by a space and the next sentence: the period is missing.
+RUN_ON = re.compile(r"(?:어요|아요|에요|예요|해요|돼요|워요|니다|세요|져요|봐요|줘요)\s+[가-힣]")
+
+
+def test_no_ascii_dash_before_a_number_and_sentences_end_before_the_next():
+    """ISSUE-085: what the screen shows writes "−" (or words), never "-12.3"; a constant
+    holding two sentences ends the first with a period."""
+    constants = [
+        (name, getattr(skills, name))
+        for name in dir(skills)
+        if name.endswith("_KO") and isinstance(getattr(skills, name), str)
+    ]
+    for name, s in constants:
+        assert HYPHEN_NUMBER.search(s) is None, (name, s)
+        assert RUN_ON.search(s) is None, (name, s)
+    for s in _all_generated():
+        assert HYPHEN_NUMBER.search(s) is None, s
+    # float noise below zero is "0.0", a real negative the Unicode minus
+    assert skills._pct(-1e-12) == "0.0" and skills._pct(-2.5) == "−2.5"
+    assert skills._g(-0.0) == "0" and skills._g(-3.0) == "−3" and skills._g(20.0) == "20"

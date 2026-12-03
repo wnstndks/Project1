@@ -63,7 +63,9 @@ LEVEL_LABELS_KO: dict[str, str] = {
 SKILL_LABELS_KO: dict[str, str] = {
     "concentration": "한 곳에 몰림",
     "oversizing": "한 번에 크게 걸기",
-    "rule_breaking": "정한 규칙 어기기",
+    # Holds whether or not a standard was ever chosen (D-040: before that the checks run on
+    # "기본 기준(보통)", which the user did not "set").
+    "rule_breaking": "점검 기준 어기기",
     "chasing": "급등 뒤 매수",
     "loss_holding": "손실은 오래, 이익은 빨리",
     "cost_blindness": "비용 무시",
@@ -88,8 +90,10 @@ SAMPLE_KO = "표본 {n}건"
 # Caveats attached to an evidence item.
 COST_BASIS_PROXY_KO = "매수 당시 평가액이 아니라 투자원금 기준으로 계산했습니다."
 NO_FEES_RECORDED_KO = "수수료가 적힌 거래가 절반이 안 돼 비용은 거래가 많았던 달로만 봤어요."
-NO_RULES_KO = "규칙과 정책을 아직 적지 않았어요."
-NO_POLICY_KO = "정책을 아직 적지 않았어요."
+# Neither a standard nor rules saved: the checks ran on the defaults (D-040). Same words as
+# the pre-trade note (`src/lib/pretrade.ts` "아직 기준을 고르지 않아 기본 기준(보통)과 견줬어요.").
+NO_RULES_KO = "아직 기준을 고르지 않아 기본 기준(보통)으로 봤어요."
+NO_POLICY_KO = "아직 기준을 고르지 않아 기본 기준(보통)을 썼어요."
 # Class drift without a saved policy: there is no target to drift from.
 NO_TARGET_CHOSEN_KO = "아직 목표 비중을 고르지 않았어요"
 # Kept for callers that still name it; no evidence line uses it since imports are left out
@@ -328,11 +332,17 @@ def _ratio(k: int, n: int) -> float:
 
 
 def _pct(x: float, digits: int = 1) -> str:
-    return f"{x:.{digits}f}"
+    """A share for a sentence. The figures passed here are not signed on purpose: float
+    noise below zero reads "0.0", never "-0.0", and a real negative gets the Unicode minus,
+    never an ASCII dash before a number (ISSUE-085)."""
+    text = f"{abs(x):.{digits}f}"
+    return f"−{text}" if x < 0 and float(text) != 0.0 else text
 
 
 def _g(x: float) -> str:
-    return f"{x:g}"
+    """A setting for a sentence ("20", "2.5"); a negative gets the Unicode minus."""
+    text = f"{abs(x):g}"
+    return f"−{text}" if x < 0 and float(text) != 0.0 else text
 
 
 def _level_for(sample_n: int, min_sample: int, *, strong: bool, some: bool) -> Level:

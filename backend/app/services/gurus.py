@@ -317,7 +317,7 @@ class GuruService:
     def _guru(self, guru_id: str) -> Guru:
         guru = find_guru(guru_id)
         if guru is None:
-            raise NotFoundError(f"Unknown investor {guru_id}")
+            raise NotFoundError("이 투자자를 찾지 못했어요. 투자자 목록에서 다시 골라 주세요.")
         return guru
 
     def _holding_counts(self) -> dict[str, int]:

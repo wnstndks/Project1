@@ -103,7 +103,7 @@ export function AssetDetail() {
       </div>
     )
   }
-  if (info.error) return <ErrorBox error={info.error} />
+  if (info.error) return <ErrorBox error={info.error} context="symbol" />
   if (!info.data) return <Muted>불러오는 중…</Muted>
 
   const coin = info.data.asset_type === 'crypto'
@@ -291,7 +291,7 @@ export function AssetDetail() {
           <dl className="divide-y divide-line">
             <InfoRow label="수량" value={qty} />
             <InfoRow
-              label="평균 단가"
+              label="평균단가"
               value={
                 <>
                   {format(pick(position.avg_cost, position.avg_cost_krw))}

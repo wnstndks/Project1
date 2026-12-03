@@ -15,6 +15,7 @@ import {
   DEFAULT_BENCHMARKS,
   toggleBenchmark,
 } from '../lib/benchmarks'
+import { ERROR_TEXT } from '../lib/errorText'
 import { displaySymbol } from '../lib/format'
 import { isLoaded, needsSecUserAgent, pct, SEC_SETUP_KO, sourceLabel } from '../lib/gurus'
 import { MIN_HISTORY_DAYS, historySpanDays } from '../lib/history'
@@ -218,8 +219,9 @@ function GuruCard({ item }: { item: GuruCompare }) {
     <section className="rounded-xl border border-line p-4">
       <GuruHeader guru={guru} />
       <div className="mt-3">
+        {/* The server's reason names the source or an HTTP code: plain words only (ISSUE-079). */}
         {guru.error && !loaded ? (
-          <p className="text-sm text-warn">{guru.error}</p>
+          <p className="text-sm text-warn">{ERROR_TEXT.fetchFailed}</p>
         ) : !loaded ? (
           <p className="text-sm text-muted">아직 자료가 없습니다.</p>
         ) : (
@@ -249,7 +251,7 @@ function GuruHeader({ guru }: { guru: Guru }) {
       </div>
       <p className="mt-1 text-xs text-ink-2">{guru.note}</p>
       {guru.sync_note && <p className="mt-1 text-xs text-muted">{guru.sync_note}</p>}
-      {guru.error && loaded && <p className="mt-1 text-xs text-warn">최근 갱신 실패: {guru.error}</p>}
+      {guru.error && loaded && <p className="mt-1 text-xs text-warn">{ERROR_TEXT.refreshFailed}</p>}
     </header>
   )
 }

@@ -6,6 +6,7 @@ import { ApiError } from '../api/client'
 import type { Holding } from '../api/client'
 import { CurrencyProvider } from '../lib/currency'
 import { daysAgo } from '../lib/format'
+import { ownStandardClaims } from '../testing/ownStandardWords'
 import { AssetDetail } from './AssetDetail'
 
 type Bar = { date: string; open: number; high: number; low: number; close: number; volume: number }
@@ -93,7 +94,9 @@ describe('AssetDetail: a symbol the server will not show', () => {
   it('keeps the error box for every other failure', () => {
     state.infoError = new ApiError(404, "Unknown symbol 'ZZZ'")
     renderAt('ZZZ')
-    expect(screen.getByRole('alert')).toHaveTextContent("Unknown symbol 'ZZZ'")
+    // One plain line with the ticker hint, never the server's English (ISSUE-079).
+    expect(screen.getByRole('alert')).toHaveTextContent('이 이름의 종목을 찾지 못했어요. 영어 티커(예: AAPL)로 검색해 보세요')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('Unknown symbol')
     expect(screen.queryByRole('link', { name: '홈에서 데모 종목 보기 →' })).not.toBeInTheDocument()
   })
 })
@@ -306,5 +309,21 @@ describe('AssetDetail: the first forecast horizon of a symbol not held', () => {
     state.history = [bar(2, 100), bar(1, 101)]
     renderAt('AAA', 'USD')
     expect(screen.getByText(/이 종목을 보유하면 다음 거래일·1주·1개월 뒤/)).toBeInTheDocument()
+  })
+})
+
+describe('AssetDetail: a provider outage, and words about whose rules (ISSUE-084, ISSUE-081)', () => {
+  it('says the price could not be fetched, never "search for another ticker", when the provider is down', () => {
+    state.infoError = new ApiError(502, 'AAA 시세를 지금 받지 못했어요. 잠시 뒤 다시 시도해 주세요')
+    renderAt('AAA')
+    expect(screen.getByRole('alert')).toHaveTextContent('지금 정보를 가져오지 못했어요')
+    expect(screen.getByRole('alert')).not.toHaveTextContent('티커')
+  })
+
+  it('claims no rule as the reader\'s own on the page (the rule card checks its own words)', () => {
+    state.info = { symbol: 'AAA', name: 'Triple A', asset_type: 'stock' }
+    state.fx = { price: 1400 }
+    renderAt('AAA')
+    expect(ownStandardClaims(document.body.textContent ?? '')).toEqual([])
   })
 })

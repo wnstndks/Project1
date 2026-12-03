@@ -60,5 +60,5 @@ def start_training(
 def training_status(symbol: str, jobs: TrainingJobs = Depends(get_training_jobs)):
     job = jobs.get(resolve_symbol(symbol))
     if job is None:
-        raise NotFoundError(f"No training job for {symbol}")
+        raise NotFoundError(f"{symbol} 학습 작업이 없어요.")
     return asdict(job)

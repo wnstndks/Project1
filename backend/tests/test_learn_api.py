@@ -664,3 +664,34 @@ def test_build_watch_rejects_bad_input_and_every_item_is_honest():
     assert [i.kind for i in linked] == ["kill_switch", "suspicious_trade", "cash_stale"]
     for i in linked:
         assert i.lesson_id == lessons_for_kinds().get(i.kind)
+
+
+# --- whose standard the rule items name (ISSUE-081) ---------------------------------------------
+
+
+def test_build_watch_names_the_default_standard_until_one_is_saved():
+    checks = [
+        check("AAA", "cut"),
+        check("BBB", cut_distance_pct=-4.0, add_distance_pct=-4.0),
+    ]
+    default = empty_watch(checks=checks, standard_saved=False)
+    details = {i.kind: i.detail_ko for i in default}
+    assert details["rule_triggered"].startswith("기본 기준(보통)의 조건에 들어왔어요")
+    assert details["rule_near_cut"].startswith("기본 기준(보통)의 손절선에 가까워요")
+    assert details["rule_near_add"].startswith("기본 기준(보통)의 추가 매수 가격에 가까워요")
+    text = json.dumps([i.__dict__ for i in default], ensure_ascii=False, default=str)
+    assert "내가 정한" not in text
+    # Once a standard is saved the same items say it is the user's own.
+    saved = {i.kind: i.detail_ko for i in empty_watch(checks=checks, standard_saved=True)}
+    assert saved["rule_triggered"].startswith("내가 정한 규칙의 조건에 들어왔어요")
+    assert saved["rule_near_cut"].startswith("내가 정한 손절선에 가까워요")
+
+
+def test_week_says_whether_a_standard_was_saved(client):
+    body = client.get("/api/learn/week").json()
+    assert body["standard_saved"] is False
+    assert client.get("/api/coach/presets").json()["saved"] is False
+    put_policy(client)
+    body = client.get("/api/learn/week").json()
+    assert body["standard_saved"] is True
+    assert client.get("/api/coach/presets").json()["saved"] is True

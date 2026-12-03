@@ -24,8 +24,8 @@ if TYPE_CHECKING:
 
 LSTM_UNAVAILABLE_CODE = "lstm_not_installed"
 LSTM_UNAVAILABLE_DETAIL = (
-    "이 서버에는 예전 LSTM 비교 모델(torch)이 설치되어 있지 않습니다. "
-    "화면의 예측은 /api/forecasts 를 씁니다"
+    "이 서버에는 예전 비교용 예측 모델(torch)이 설치되어 있지 않아요. "
+    "화면의 예측은 새 예측 엔진을 써요."
 )
 
 
@@ -69,9 +69,9 @@ def _load(artifacts_dir: Path, symbol: str) -> "LoadedModel":
     artifacts = _artifacts()
     run = artifacts.resolve(artifacts_dir, symbol)
     if run is None:
+        # How to train it from a shell is in CLAUDE.md; the reader only gets the button.
         raise NotFoundError(
-            f"No trained model for {symbol}. Train one with "
-            f"`py -m uv run python -m app.ml.train --symbol {symbol}` or the train button."
+            f"{symbol}의 예전 비교 모델이 아직 학습되지 않았어요. 학습 버튼으로 먼저 학습해 주세요."
         )
     key = (artifacts_dir, symbol)
     with _cache_lock:
@@ -196,7 +196,9 @@ class TrainingJobs:
         with self._lock:
             running = [j for j in self._jobs.values() if j.state == "running"]
             if running:
-                raise ConflictError(f"Training for {running[0].symbol} is already running")
+                raise ConflictError(
+                    f"{running[0].symbol} 학습이 이미 진행 중이에요. 끝난 뒤에 다시 해 주세요."
+                )
             job = TrainingJob(symbol)
             self._jobs[symbol] = job
 

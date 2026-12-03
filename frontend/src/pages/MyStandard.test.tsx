@@ -194,11 +194,13 @@ describe('내 기준', () => {
 })
 
 describe('standard figures', () => {
-  it('writes caps as plain percents and stop lines and falls with a minus', () => {
+  it('writes caps and the tolerated fall as plain percents and stop lines with a minus', () => {
     expect(standardFigure('max_position_weight_pct', 20)).toBe('20%')
     expect(standardFigure('max_crypto_weight_pct', 30)).toBe('30%')
     expect(standardFigure('cut_loss_pct', 15)).toBe('−15%')
-    expect(standardFigure('drawdown_tolerance_pct', 12.5)).toBe('−12.5%')
+    expect(standardFigure('crypto_cut_loss_pct', 25)).toBe('−25%')
+    // "견딜 수 있는 하락" already says it is a fall: `20%`, as on the stress card.
+    expect(standardFigure('drawdown_tolerance_pct', 12.5)).toBe('12.5%')
   })
 })
 

@@ -104,6 +104,18 @@ def is_reference_index(symbol: str) -> bool:
     return symbol.startswith("^")
 
 
+def is_built_in_symbol(symbol: str) -> bool:
+    """A series the app itself relies on and that is known to exist: the USD/KRW rate, the
+    four coins, their Upbit won markets and the internal indexes. When the provider answers
+    nothing for one of these, the provider failed; the symbol is not unknown (ISSUE-084)."""
+    return (
+        symbol == FX_USDKRW
+        or symbol in CRYPTO_ASSETS
+        or symbol in UPBIT_MARKETS.values()
+        or symbol in INTERNAL_INDEXES
+    )
+
+
 def has_fundamentals(symbol: str) -> bool:
     """Whether the asset can have financial statements (DECISIONS.md D-036).
 

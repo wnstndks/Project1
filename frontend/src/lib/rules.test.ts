@@ -17,16 +17,22 @@ import {
   probPhrase,
   reviewGroupPhrase,
   reviewGroups,
-  RULES_FOOTNOTE_KO,
   ruleChip,
   ruleChipKind,
-  RULES_ROW_CAPTION_KO,
+  ruleChipTitle,
   rulesAttention,
+  rulesFootnote,
+  rulesRowCaption,
   settingsToForm,
   STOP_DISTANCE_NOTE_KO,
   STOP_LINE_CODE,
   stopDistancePhrase,
 } from './rules'
+import { type StandardState, UNKNOWN_STANDARD } from './standard'
+
+// `GET /api/coach/presets`' `saved`: a chosen standard, the default one, and not known yet.
+const MINE: StandardState = { saved: true, defaultLabel: '보통' }
+const DEFAULT: StandardState = { saved: false, defaultLabel: '보통' }
 
 const settings: RuleSettings = {
   global: {
@@ -187,7 +193,8 @@ describe('the stop-distance sentence', () => {
 })
 
 describe('home row', () => {
-  const CAPTION = '내가 정한 규칙의 점검 결과예요'
+  // Without a known standard (the default argument) the caption names nobody's rules (D-040).
+  const CAPTION = '규칙 점검 결과예요'
 
   it('leads with the holdings past the stop line, in the warning tone, and names the rest in the caption', () => {
     expect(
@@ -243,8 +250,8 @@ describe('home row', () => {
   it('leaves the total out when the backend has none, and never calls the row a signal', () => {
     const row = rulesAttention({ checks: [stopCheck, trendCheck], total_risk_pct_equity: null })
     expect(row?.note).toBeUndefined()
-    expect(row?.caption).toContain(RULES_ROW_CAPTION_KO)
-    expect(RULES_ROW_CAPTION_KO).toBe(CAPTION)
+    expect(row?.caption).toContain(rulesRowCaption(UNKNOWN_STANDARD))
+    expect(rulesRowCaption(UNKNOWN_STANDARD)).toBe(CAPTION)
     expect(`${row?.name} ${row?.caption}`).not.toMatch(/신호|예측/)
   })
 
@@ -311,11 +318,14 @@ describe('probability wording', () => {
   })
 
   it('keeps the required disclosures in the footnote, and leaves "not advice" to the page footer', () => {
-    for (const s of ['예측이 아니라', "'우위 없음'", '다시 볼 때', '마감된 종가']) {
-      expect(RULES_FOOTNOTE_KO).toContain(s)
+    for (const std of [MINE, DEFAULT, UNKNOWN_STANDARD]) {
+      const note = rulesFootnote(std)
+      for (const s of ['예측이 아니라', "'우위 없음'", '다시 볼 때', '마감된 종가']) {
+        expect(note).toContain(s)
+      }
+      expect(note).not.toContain('투자 조언')
+      expect(note).not.toMatch(/갭|체결/)
     }
-    expect(RULES_FOOTNOTE_KO).not.toContain('투자 조언')
-    expect(RULES_FOOTNOTE_KO).not.toMatch(/갭|체결/)
   })
 })
 
@@ -394,9 +404,37 @@ describe('settings form', () => {
     expect(() => formToPayload(form)).toThrow('손절선 (평균단가 대비 −%): 값을 입력하세요')
     form.global.cut_loss_pct = '15'
     form.global.ma_long = '60.5'
-    expect(() => formToPayload(form)).toThrow('장기 이동평균 (거래일 수): 정수를 입력하세요')
+    expect(() => formToPayload(form)).toThrow('장기 이동평균 (주식은 거래일, 코인은 일): 정수를 입력하세요')
     form.global.ma_long = '60'
     form.targets.OLD.add_max_steps = 'x'
     expect(() => formToPayload(form)).toThrow('OLD 최대 횟수: 정수를 입력하세요')
+  })
+})
+
+describe('whose rules the check names (D-040)', () => {
+  it('says "내가 정한" only once a standard was saved, the default name before that, nobody while unknown', () => {
+    expect(rulesRowCaption(MINE)).toBe('내가 정한 규칙의 점검 결과예요')
+    expect(rulesRowCaption(DEFAULT)).toBe('기본 기준(보통)으로 점검한 결과예요')
+    expect(rulesRowCaption(UNKNOWN_STANDARD)).toBe('규칙 점검 결과예요')
+    expect(ruleChipTitle(MINE)).toBe('내가 정한 규칙의 점검 결과예요. 예측이 아닙니다.')
+    expect(ruleChipTitle(DEFAULT)).toBe('기본 기준(보통)으로 점검한 결과예요. 예측이 아닙니다.')
+    expect(ruleChipTitle(UNKNOWN_STANDARD)).toBe('규칙 점검 결과예요. 예측이 아닙니다.')
+    expect(rulesFootnote(MINE)).toMatch(/^규칙 점검은 예측이 아니라 내가 정한 규칙의 결과예요\. /)
+    expect(rulesFootnote(DEFAULT)).toMatch(/^규칙 점검은 예측이 아니라 기본 기준\(보통\)으로 점검한 결과예요\. /)
+    expect(rulesFootnote(UNKNOWN_STANDARD)).toMatch(/^규칙 점검은 예측이 아니라 정해 둔 손절·추매 규칙의 결과예요\. /)
+  })
+
+  it('puts the same words in the home row caption, and never "내가 정한" for the default', () => {
+    expect(rulesAttention({ checks: [stopCheck] }, MINE)?.caption).toBe('내가 정한 규칙의 점검 결과예요')
+    expect(rulesAttention({ checks: [stopCheck, trendCheck] }, DEFAULT)?.caption).toBe(
+      '60일 평균 아래 1종목 · 기본 기준(보통)으로 점검한 결과예요',
+    )
+    for (const s of [rulesRowCaption(DEFAULT), ruleChipTitle(DEFAULT), rulesFootnote(DEFAULT), rulesFootnote(UNKNOWN_STANDARD)]) {
+      expect(s).not.toContain('내가 정한')
+    }
+    // The footnote names the model's signal on purpose ("매매 신호는 지금 '우위 없음'"); the rest never.
+    for (const s of [rulesRowCaption(DEFAULT), ruleChipTitle(DEFAULT), rulesRowCaption(UNKNOWN_STANDARD)]) {
+      expect(s).not.toMatch(/신호/)
+    }
   })
 })

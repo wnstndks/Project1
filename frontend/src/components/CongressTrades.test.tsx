@@ -6,7 +6,8 @@ import type { CongressStatus, CongressTrade, CongressTrades as TradesOut } from 
 import { CongressMention, CongressTrades } from './CongressTrades'
 
 // Fictional members and tickers only (public repo): nothing from a real filing or a real account.
-const NOTE = '미국 하원 의원의 거래 공시입니다. 투자 조언이 아닙니다.'
+// "투자 조언이 아닙니다" is the frame footer's; the server's note no longer carries it (ISSUE-077).
+const NOTE = '미국 하원 의원의 거래 공시입니다. 상원은 포함되지 않습니다.'
 
 const state: {
   trades: { data?: TradesOut; error?: unknown }
@@ -170,7 +171,9 @@ describe('CongressTrades', () => {
     renderCard(['AAA'])
     expect(screen.getByText('9건은 스캔 문서라 읽지 못했습니다 · 469건 더 받는 중', { exact: false })).toBeInTheDocument()
     expect(screen.getByText(/최근 공시가 빠져 있을 수 있습니다/)).toBeInTheDocument()
-    expect(screen.getByText('최근 갱신 실패: HTTP 503')).toBeInTheDocument()
+    // The provider's reason is not drawn; one plain line says the last copy is shown (ISSUE-079).
+    expect(screen.getByText('최근 자료를 새로 받지 못했어요. 마지막으로 받은 자료를 보여 줘요')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('HTTP 503')
     const button = screen.getByRole('button', { name: '지금 받기' })
     expect(button).toBeEnabled()
     fireEvent.click(button)
@@ -201,6 +204,13 @@ describe('CongressTrades', () => {
     state.trades = { error: new Error('서버 오류') }
     renderCard(['AAA'])
     expect(screen.getByRole('alert')).toHaveTextContent('서버 오류')
+  })
+
+  it('says nothing arrived yet when the first sync failed', () => {
+    state.trades = { data: { syncing: false, status: status({ synced_at: null, error: 'Upbit request failed: x' }), trades: [] } }
+    renderCard(['AAA'])
+    expect(screen.getByText('자료를 받지 못했어요. 잠시 뒤 다시 시도해 주세요')).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('request failed')
   })
 })
 

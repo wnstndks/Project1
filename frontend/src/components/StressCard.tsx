@@ -23,7 +23,7 @@ import {
 import { formatKrw } from '../lib/format'
 import { StatusChip } from './StatusChip'
 import { Term } from './Term'
-import { CARD_BLEED, CARD_PX, Card, Disclosure } from './ui'
+import { CARD_BLEED, CARD_PX, Card, Disclosure, Skeleton } from './ui'
 
 // The keyboard focus ring of the footer link, as on the other pages' text links.
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
@@ -32,7 +32,8 @@ const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visi
  * "과거 폭락이 지금 내 돈에 오면" (plan M-B): five fixed past crashes applied to the money held
  * today, each against "견딜 수 있는 하락". Not a forecast and not advice: the figures are past
  * assumptions, so they are in plain ink with no gain/loss colour or arrow, and the server's own
- * sentences say so. Nothing is drawn while loading, on an error, or with nothing held.
+ * sentences say so. A placeholder holds its place while the first answer comes (it can take a
+ * while); nothing is drawn on an error or with nothing held.
  *
  * Each row has the same five lines (name and chip, period, money at the trough, the fall, the
  * reference series' recovery) so the rows line up (`data-even-height`). A row that could count
@@ -43,6 +44,18 @@ const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visi
 export function StressCard() {
   const q = useCoachStress()
   const d = q.data
+  // The first answer takes a while (long index histories): hold the card's place meanwhile.
+  if (q.isPending) {
+    return (
+      <Card title={T.loadingTitle}>
+        <div aria-busy="true" aria-label={T.loading}>
+          <Skeleton className="h-4 w-3/4" />
+          <Skeleton className="mt-3 h-24" />
+          <Skeleton className="mt-3 h-24" />
+        </div>
+      </Card>
+    )
+  }
   if (q.error || !d || d.empty || d.scenarios.length === 0) return null
   return (
     <Card title={d.title_ko}>

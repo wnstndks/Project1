@@ -55,8 +55,8 @@ def _run(artifacts_dir: Path) -> store.Run:
     path = store.resolve(artifacts_dir)
     if path is None:
         raise NotFoundError(
-            "예측 모델이 아직 학습되지 않았습니다. 학습을 시작하거나 "
-            "`py -m uv run python -m app.forecast.train`을 실행하세요.",
+            # The shell command for training is in CLAUDE.md; the reader gets the button.
+            "예측 모델이 아직 학습되지 않았어요. 학습 버튼으로 먼저 학습해 주세요.",
             code="not_trained",
         )
     with _lock:
@@ -350,10 +350,10 @@ class ForecastService:
         if mine.empty:
             if symbol in held:
                 raise DomainError(
-                    f"{symbol}은(는) 가격 이력이 짧아(300거래일 미만) 아직 예측하지 않습니다",
+                    f"{symbol}의 가격 기록이 아직 짧아(300거래일 미만) 예측하지 않아요.",
                     code="insufficient_history",
                 )
-            raise NotFoundError(f"{symbol}은(는) 보유 종목이 아니라 예측하지 않습니다")
+            raise NotFoundError(f"보유하지 않은 종목({symbol})은 예측하지 않아요.")
         bars = inputs.assets[symbol].bars
         base = float(bars["close"].iloc[-1])
         fallback: AssetClass = "crypto" if trades_every_day(symbol) else "stock"
@@ -522,7 +522,9 @@ class ForecastTraining:
 
         with self._lock:
             if self.job is not None and self.job.state == "running":
-                raise ConflictError("예측 모델 학습이 이미 진행 중입니다")
+                raise ConflictError(
+                    "예측 모델 학습이 이미 진행 중이에요. 끝난 뒤에 다시 확인해 주세요."
+                )
             job = self.job = ForecastJob()
 
         def run() -> None:

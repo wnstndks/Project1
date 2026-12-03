@@ -832,3 +832,60 @@ def test_coin_detail_counts_days_and_names_prices_in_the_position_currency():
         targets={"CCC-USD": SymbolRule(add_step_pct=10.0, add_max_steps=3)}
     ).validate_notes()
     assert any(n.startswith("CCC: ") for n in notes) and not any("CCC-USD" in n for n in notes)
+
+
+# --- no ASCII dash before a number in what the screen shows (ISSUE-085) ---------------------
+
+
+def _strings(value):
+    """Every string inside a result: dataclass fields, mappings and sequences, recursively."""
+    import dataclasses
+
+    if isinstance(value, str):
+        yield value
+    elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+        for f in dataclasses.fields(value):
+            yield from _strings(getattr(value, f.name))
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, list | tuple):
+        for v in value:
+            yield from _strings(v)
+
+
+def test_rule_sentences_never_put_an_ascii_dash_before_a_number():
+    """Over prices from far below to far above the average cost and the recent high, in each
+    currency and with the weight over its cap, no shown string has "-12.3" (an ASCII dash
+    reads as a dash, the app writes "−"), and the `*_KO` constants end their sentences."""
+    import re
+
+    from app.strategy import rules as rules_module
+
+    hyphen_number = re.compile(r"(?<![A-Za-z0-9])-\d")
+    run_on = re.compile(
+        r"(?:어요|아요|에요|예요|해요|돼요|워요|니다|세요|져요|봐요|줘요)\s+[가-힣]"
+    )
+    constants = [
+        (name, s)
+        for name in dir(rules_module)
+        if name.endswith("_KO")
+        for s in _strings(getattr(rules_module, name))
+    ]
+    assert constants
+    for name, s in constants:
+        assert hyphen_number.search(s) is None, (name, s)
+        assert run_on.search(s) is None, (name, s)
+    capped = LimitState(limits=RiskLimits(max_position_weight=0.2))
+    seen = 0
+    for history in (flat(100), RALLIED, bars([100.0] * 59 + [90.0] * 3)):
+        for price in (40.0, 70.0, 84.0, 85.0, 94.0, 99.9, 100.0, 119.0, 125.0, 160.0):
+            for currency in (None, "USD", "KRW"):
+                for weight, limits in ((10.0, NO_LIMITS), (35.0, capped)):
+                    view = PositionView("AAA", "stock", 3.0, 100.0, price, weight, 1, currency)
+                    check = evaluate(view, history, WIDE_STEPS, limits, equity=10_000.0)
+                    for text in _strings(check):
+                        seen += 1
+                        assert hyphen_number.search(text) is None, text
+    assert seen > 100
+    assert rules_module.signed_ko(-0.04) == "0.0" and rules_module.signed_ko(-7.25) == "−7.2"

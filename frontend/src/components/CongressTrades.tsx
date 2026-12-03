@@ -4,6 +4,7 @@ import type { CongressStatus, CongressTrade } from '../api/client'
 import { useCongressStatus, useCongressTrades, useSyncCongress } from '../api/hooks'
 import { AUTH_TEXT } from '../lib/auth'
 import { amountRange, distinctMembers, groupBySymbol, memberLine, sideLabel, type SymbolGroup } from '../lib/congress'
+import { ERROR_TEXT } from '../lib/errorText'
 import { displaySymbol, formatDate } from '../lib/format'
 import { useDemoMode } from '../lib/session'
 import { Card, Disclosure, ErrorBox, Skeleton } from './ui'
@@ -17,8 +18,8 @@ const TITLE = '내 종목을 최근 거래한 미국 하원 의원'
 
 /**
  * Compare-page card: House members' STOCK Act filings that name one of my tickers, grouped per
- * ticker, newest first. The backend's `coverage_note` (delay, amount bands, no Senate, not advice)
- * is shown as sent. Buys and sells are neutral badges: these are public filings, not signals, so
+ * ticker, newest first. The backend's `coverage_note` (delay, amount bands, family accounts, no
+ * Senate) is shown as sent; "not advice" is the frame footer's (ISSUE-077). Buys and sells are neutral badges: these are public filings, not signals, so
  * no gain/loss colour or ▲▼. `symbols` undefined means my holdings are still loading.
  */
 export function CongressTrades({ symbols, days = CONGRESS_DAYS }: { symbols: string[] | undefined; days?: number }) {
@@ -115,7 +116,10 @@ function StatusLines({ status }: { status: CongressStatus }) {
       {status.stale && (
         <p className="text-xs text-muted">마지막으로 받은 지 오래되어 최근 공시가 빠져 있을 수 있습니다.</p>
       )}
-      {status.error && <p className="text-xs text-warn">최근 갱신 실패: {status.error}</p>}
+      {/* The server's reason names the provider or an HTTP code: plain words only (ISSUE-079). */}
+      {status.error && (
+        <p className="text-xs text-warn">{status.synced_at ? ERROR_TEXT.refreshFailed : ERROR_TEXT.fetchFailed}</p>
+      )}
     </div>
   )
 }

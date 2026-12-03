@@ -13,6 +13,7 @@ from app.data.assets import (
     normalize_symbol,
 )
 from app.data.calendar import expected_dates
+from app.data.provider import MarketDataError
 from app.db.models import AssetType, Currency, Side, Transaction
 from app.schemas.transactions import TransactionIn
 from app.services.errors import DomainError
@@ -53,6 +54,13 @@ FILLED_WITH_MARKET_PRICE = (
     "평균단가를 입력하지 않아 현재가로 채웠어요. 수익률이 0%에서 시작하니 "
     "실제 평균단가를 알면 거래 내역에서 고치세요."
 )
+
+# A row whose ticker is known but whose current price could not be fetched right now.
+PRICE_NOT_NOW = "{symbol} 시세를 지금 받지 못했어요. 잠시 뒤 다시 확인해 주세요"
+# Refusals of a whole request, written for the reader (ISSUE-083).
+NO_SCREENSHOT = "스크린샷을 한 장 이상 올려 주세요"
+TOO_MANY_SCREENSHOTS = "스크린샷은 한 번에 {max}장까지 올릴 수 있어요"
+NOTHING_TO_COMMIT = "기록할 종목을 확인 목록에서 한 개 이상 골라 주세요"
 
 RowStatus = Literal["ok", "unsupported", "unknown", "invalid"]
 Diff = Literal["new", "same", "different"]
@@ -324,13 +332,15 @@ class StatementImportService:
 
     def preview(self, images: list[Image]) -> Preview:
         if not images:
-            raise DomainError("Upload at least one screenshot")
+            raise DomainError(NO_SCREENSHOT, code="no_screenshot")
         if len(images) > MAX_IMAGES:
-            raise DomainError(f"Upload at most {MAX_IMAGES} screenshots at a time")
+            raise DomainError(
+                TOO_MANY_SCREENSHOTS.format(max=MAX_IMAGES), code="too_many_screenshots"
+            )
         checked = []
         for img in images:
             if len(img.data) > MAX_IMAGE_BYTES:
-                raise DomainError("스크린샷은 한 장에 10MB 이하여야 합니다")
+                raise DomainError("스크린샷은 한 장에 10MB까지 올릴 수 있어요")
             # Trust the bytes, not the client's label; the vision model needs the real type.
             real = sniff_image_type(img.data)
             if real not in ALLOWED_TYPES:
@@ -356,7 +366,7 @@ class StatementImportService:
         Nothing is written: the user reviews the rows and commits them like any other.
         """
         if not rows:
-            raise DomainError("종목을 한 개 이상 입력하세요")
+            raise DomainError("종목을 한 개 이상 넣어 주세요")
         held = self._held()
         fx_today = Decimal(str(self.market.usd_krw().price))
         return Preview(broker=None, rows=[self._manual_row(r, held, fx_today) for r in rows])
@@ -384,7 +394,7 @@ class StatementImportService:
         as previewed, a past date would value the same dollars at that day's rate and change
         the won cost (ISSUE-069)."""
         if not rows:
-            raise DomainError("Nothing to import")
+            raise DomainError(NOTHING_TO_COMMIT, code="nothing_to_import")
         estimated = [date_estimated if r.date_estimated is None else r.date_estimated for r in rows]
         dates = []
         for r, rough in zip(rows, estimated, strict=True):
@@ -438,7 +448,7 @@ class StatementImportService:
     ) -> PreviewRow:
         # Stocks are recorded in dollars only (ledger rule); the form never offers won.
         if r.asset_type == AssetType.STOCK and r.currency != Currency.USD:
-            raise DomainError("주식은 달러(USD)로만 기록합니다")
+            raise DomainError("주식은 달러(USD)로만 기록해요. 통화를 달러로 바꿔 주세요")
         ticker = r.symbol.strip().upper()
         krw = r.currency == Currency.KRW
         try:
@@ -453,10 +463,13 @@ class StatementImportService:
             quoted = UPBIT_MARKETS[symbol] if krw else symbol
             try:
                 price = _quote_decimal(self.market.get_quote(quoted).price, r.currency)
-            except SymbolNotFoundError:
+            except (SymbolNotFoundError, MarketDataError):
+                # Unknown or the provider is down: either way this row has no price to fill.
+                name = symbol.removesuffix("-USD")
+                which = "원화 현재가" if krw else "현재가"
                 fill_failed = (
-                    f"{quoted} 현재가를 받지 못해 단가를 채우지 못했습니다. "
-                    "평균단가를 직접 입력하세요"
+                    f"{name} {which}를 지금 받지 못해 평균단가를 채우지 못했어요. "
+                    "평균단가를 직접 넣어 주세요"
                 )
         # Plain decimal strings (`_decimal` keeps digits and dots only; no exponents).
         shown = f"{price:f}" if price is not None else None
@@ -634,4 +647,8 @@ class StatementImportService:
             quote = self.market.get_quote(symbol)
         except SymbolNotFoundError:
             return symbol, "unknown", f"{symbol} 시세를 찾을 수 없습니다", None
+        except MarketDataError:
+            # A known ticker whose price did not arrive: not "unknown", and not worth failing
+            # every other row for.
+            return symbol, "invalid", PRICE_NOT_NOW.format(symbol=symbol), None
         return symbol, "ok", None, quote.price

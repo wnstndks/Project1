@@ -159,12 +159,12 @@ export function layoutHoldings(): Holding[] {
 
 /**
  * The rule checks the list joins by symbol, with only the fields a chip reads. One of each chip:
- * 관망, 고점에서 내려옴, 손절선 아래, none (DDD), 60일 평균 아래 (the longest), 더 살지 볼 때.
+ * 그대로 두기, 고점에서 내려옴, 손절선 아래, none (DDD), 60일 평균 아래 (the longest), 더 살지 볼 때.
  * The labels are the server's (`strategy/rules.py`).
  */
 export const LAYOUT_RULE_CHECKS = {
   checks: [
-    { symbol: 'AAA', status: 'hold', chip_ko: '관망', label_ko: '관망', below_stop: false, triggers: [] },
+    { symbol: 'AAA', status: 'hold', chip_ko: '그대로 두기', label_ko: '그대로 두기', below_stop: false, triggers: [] },
     { symbol: 'BBB-USD', status: 'cut', chip_ko: '팔지 다시 볼 때', label_ko: '고점에서 내려옴', below_stop: false, triggers: [{ code: 'trailing_stop' }] },
     { symbol: 'CCC', status: 'cut', chip_ko: '팔지 다시 볼 때', label_ko: '손절선 아래', below_stop: true, triggers: [{ code: 'cut_loss' }] },
     { symbol: 'EEE', status: 'cut', chip_ko: '팔지 다시 볼 때', label_ko: '60일 평균 아래', below_stop: false, triggers: [{ code: 'below_ma' }] },

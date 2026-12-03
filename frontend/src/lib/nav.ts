@@ -153,7 +153,7 @@ export const MENU_GROUPS: readonly MenuGroup[] = [
     title: '더 깊이 보기',
     links: [
       { to: '/rules', icon: 'rules', title: '내 규칙 점검', description: '손절·추매 규칙을 정하고 점검해요' },
-      { to: '/coach', icon: 'coach', title: '포트폴리오 코치', description: '내 정책과 지금 상태를 견줘요' },
+      { to: '/coach', icon: 'coach', title: '포트폴리오 코치', description: '점검 기준과 지금 상태를 견줘요' },
       { to: '/compare', icon: 'compare', title: '투자자 비교', description: '유명 투자자와 내 종목을 견줘 봐요' },
       { to: '/projection', icon: 'projection', title: '장기 시뮬레이션', description: '가정을 넣어 먼 미래 자산을 그려 봐요' },
       { to: '/portfolio', icon: 'portfolio', title: '내 자산 자세히', description: '손익 구성과 자산 추이, 비중을 봐요' },

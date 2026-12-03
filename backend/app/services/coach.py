@@ -14,6 +14,7 @@ like the ledger. Validation goes through the engine's `Policy` / `CashRecord` da
 their ValueError becomes a 422.
 """
 
+import logging
 import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -59,6 +60,8 @@ from app.strategy.risk import Book, RiskLimits, apply_decision, kill_switch_trig
 from app.strategy.rules import BLOCK_LABELS, RuleSettings
 
 # A hand-entered cash balance older than this is flagged (D-033 §5).
+log = logging.getLogger(__name__)
+
 CASH_STALE_DAYS = 30
 SUM_TOLERANCE = Decimal("0.000001")
 HUNDRED = Decimal("100")
@@ -361,6 +364,13 @@ class CoachService:
     def _row(self) -> PolicySettingsRow | None:
         return self.db.get(PolicySettingsRow, 1)
 
+    def standard_saved(self) -> bool:
+        """The user saved a standard of their own (a preset, the policy form or the rule form).
+        False means every number on screen is the app's default ("기본 기준"), so a screen must
+        not call it "내가 정한 기준" (D-040, ISSUE-081). `presets()["saved"]` and the learn
+        page's week list both read this."""
+        return self._row() is not None or self.db.get(RuleSettingsRow, 1) is not None
+
     def get_policy(self) -> dict:
         """The stored policy, or the defaults while nothing is stored. Keys missing from an
         older row take their default; a value the current engine cannot read is reported,
@@ -506,10 +516,8 @@ class CoachService:
             "current": engine.matching_preset(policy, rules, self.settings),
             "default": engine.DEFAULT_PRESET,
             "policy_set": policy_set,
-            # The user saved a standard of their own (a preset, the policy form or the rule
-            # form). False means every number on screen is the app's default ("기본 기준"),
-            # so a screen must not call it "내가 정한 기준".
-            "saved": policy_set or self.db.get(RuleSettingsRow, 1) is not None,
+            # See `standard_saved`: False means every number on screen is the default.
+            "saved": self.standard_saved(),
             "presets": items,
             "drawdown_tolerance_explain_ko": engine.DRAWDOWN_TOLERANCE_EXPLAIN_KO,
         }
@@ -675,12 +683,15 @@ class CoachService:
         price actually paid)."""
         try:
             rows = self.market.get_history(qsym, start, final_only=True)
+        # A short plain fragment ("X: {reason}. …", "지난 가격을 불러오지 못했어요: {reason}"):
+        # it reaches the screen, so no exception name (ISSUE-084); the raw one is logged.
         except SymbolNotFoundError:
-            return None, "시세를 찾을 수 없습니다"
+            return None, "시세를 찾지 못했어요"
         except MarketDataError as exc:
-            return None, f"시세를 받지 못했습니다 ({type(exc).__name__})"
+            log.warning("Coach: price history for %s failed: %s", qsym, exc)
+            return None, "시세를 지금 받지 못했어요"
         if not rows:
-            return None, "확정된 일봉이 없습니다"
+            return None, "마감된 일별 시세가 아직 없어요"
         raw = not adjusted or qsym.startswith("KRW-") or qsym == FX_USDKRW
         return _series(
             (r.close if raw else r.adj_close for r in rows), (r.date for r in rows)
@@ -1337,7 +1348,8 @@ class CoachService:
                 day_unit=engine.day_unit_ko(_asset_class(asset_type_of(symbol))),
             ), None
         except ValueError as exc:
-            return None, f"계산할 수 없습니다 ({exc})"
+            log.warning("Coach: price facts for %s refused: %s", symbol, exc)
+            return None, "가격 기록이 맞지 않아 계산하지 못했어요"
 
     def _price_facts(self, symbol: str, currency: str, amount: float, today: date) -> dict:
         """The "이 종목의 지난 가격" part of the before-buy check (`price_facts_for`).
@@ -1369,14 +1381,13 @@ class CoachService:
         """Whether a line is one of those `PretradeCheck.already_outside` counts: outside
         the policy before the buy and after it, and not made worse by it. The engine keeps
         only the count, so the line is read back from its own fields the way the engine
-        defines them: a cap or the stop-line total is outside when it is "over"; a class is
-        outside its band when it is not "ok" ("warn" there means outside but nearer the
-        target), and its `status_before` is "over" exactly when it was outside before.
-        `pretrade` refuses to answer if these flags do not add up to the engine's count."""
+        defines them: every line, a class band included, is outside when its status is
+        "over" (a class outside its band after the buy is "over" even when the buy brings it
+        nearer the target; that is its `effect` "better"), and `status_before` is "over"
+        exactly when it was outside before. `pretrade` refuses to answer if these flags do
+        not add up to the engine's count."""
         if c.status_before != "over" or c.effect == "worse":
             return False
-        if c.code == "class_drift":
-            return c.status in ("warn", "over")
         return c.status == "over"
 
     def what_if(self, symbols: Sequence[str], weights_pct: Sequence[float]) -> dict:

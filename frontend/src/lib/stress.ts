@@ -36,6 +36,9 @@ export const STRESS_TEXT = {
   fetchError: '일부 과거 시세를 지금 가져오지 못했어요',
   /** The footer link to the lesson on past booms and busts. */
   learnMore: '과거 폭락을 더 알아보기 ›',
+  /** The card's title while the first answer is on its way (the server sends the real one). */
+  loadingTitle: '과거 폭락이 지금 내 돈에 오면',
+  loading: '과거 폭락 계산을 불러오는 중',
 } as const
 
 /** The lesson the card's footer links to (backend `app/learn/content/past_booms_and_busts.py`). */
@@ -100,21 +103,35 @@ export function recoveryDetail(s: StressScenario): string {
   return `${index}: ${r.label_ko}`
 }
 
-/** One included holding: `AAA · 실제로 겪은 값` or `AAA · 비슷한 지수로 대신 계산 (S&P500…)`. */
+/**
+ * A holding by ticker and, for an ETF the catalog knows, its Korean name without the trailing
+ * "(운용사)": `VOO 미국 대형주 500`. A beginner does not know what an ETF ticker holds.
+ */
+export function holdingName(h: Pick<StressHolding, 'symbol' | 'name_ko'>): string {
+  const ticker = displaySymbol(h.symbol)
+  const name = h.name_ko ? shortSeriesName(h.name_ko) : ''
+  return name ? `${ticker} ${name}` : ticker
+}
+
+/**
+ * One included holding: `AAA · 실제로 겪은 값` or `BBB · 비슷한 지수로 대신 계산: S&P500(미국 큰 회사
+ * 500곳)`. The series name carries its own explanation in brackets, so it follows a colon rather
+ * than sitting in a second pair of brackets.
+ */
 export function includedLine(h: StressHolding): string {
-  const source = h.path !== 'own' && h.source_name_ko ? ` (${h.source_name_ko})` : ''
-  return `${displaySymbol(h.symbol)} · ${h.path_label_ko}${source}`
+  const source = h.path !== 'own' && h.source_name_ko ? `: ${h.source_name_ko}` : ''
+  return `${holdingName(h)} · ${h.path_label_ko}${source}`
 }
 
 /** One holding left out: `AAA · 그때는 없던 자산`. */
-export const excludedLine = (h: StressHolding) => `${displaySymbol(h.symbol)} · ${h.missing_label_ko ?? h.path_label_ko}`
+export const excludedLine = (h: StressHolding) => `${holdingName(h)} · ${h.missing_label_ko ?? h.path_label_ko}`
 
 /** `AAA −1,234원`: the included holding that loses the most won in the window. */
 export function biggestLine(s: StressScenario): string | null {
   if (!s.biggest_drop) return null
   const h = s.holdings.find((x) => x.symbol === s.biggest_drop)
   if (!h || h.drop_krw === null) return null
-  return `${displaySymbol(h.symbol)} ${signed(-h.drop_krw, formatKrw)}`
+  return `${holdingName(h)} ${signed(-h.drop_krw, formatKrw)}`
 }
 
 export const statusOf = (s: StressScenario): StatusCode => s.status

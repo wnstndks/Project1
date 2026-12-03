@@ -659,7 +659,7 @@ def test_patterns_flag_averaging_down_below_the_stop_and_a_quick_rebuy(client):
     by_code = {p["code"]: p for p in body["patterns"]}
     down = by_code["averaging_down_below_cut"]
     assert down["count"] == 1 and down["trades"][0]["date"] == "2026-09-10"
-    assert "-30.0%" in down["trades"][0]["detail"]
+    assert "평균단가보다 30.0% 낮은 가격" in down["trades"][0]["detail"]
     rebuy = by_code["quick_rebuy_after_loss"]
     assert rebuy["count"] == 1 and rebuy["trades"][0]["date"] == "2026-09-20"
     assert rebuy["trades"][0]["value"] == 5  # days after the losing sell
@@ -1001,7 +1001,7 @@ def test_pretrade_without_past_prices_still_answers_and_says_why(client, monkeyp
 
     def no_goog(self, qsym, start, *, adjusted=True):
         if qsym == "TSLA":
-            return None, "시세를 찾을 수 없습니다"
+            return None, "시세를 찾지 못했어요"
         return real(self, qsym, start, adjusted=adjusted)
 
     monkeypatch.setattr(CoachService, "_bars", no_goog)
@@ -1009,7 +1009,7 @@ def test_pretrade_without_past_prices_still_answers_and_says_why(client, monkeyp
     assert res.status_code == 200
     facts = res.json()["price_facts"]
     assert facts["usable"] is False and facts["sentences_ko"] == []
-    assert facts["reason_ko"] == "지난 가격을 불러오지 못했어요: 시세를 찾을 수 없습니다"
+    assert facts["reason_ko"] == "지난 가격을 불러오지 못했어요: 시세를 찾지 못했어요"
     # Nothing else is computed from another symbol in its place.
     assert res.json()["symbol"] == "TSLA"
 
@@ -1268,8 +1268,10 @@ def item(code, status_before, status, effect) -> PretradeItem:
         ("position_cap", "warn", "over", "worse", False),
         ("total_risk", "over", "over", "same", True),
         ("total_risk", "ok", "ok", "same", False),
-        # A class: outside its band is "over", or "warn" when the buy brings it nearer.
-        ("class_drift", "over", "warn", "better", True),
+        # A class: outside its band after the buy is always "over", nearer the target or not
+        # (nearer is `effect` "better").
+        ("class_drift", "over", "over", "better", True),
+        ("class_drift", "over", "warn", "better", False),
         ("class_drift", "over", "over", "same", True),
         ("class_drift", "over", "over", "worse", False),
         ("class_drift", "over", "ok", "better", False),

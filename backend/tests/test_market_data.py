@@ -474,3 +474,95 @@ def test_strict_usd_krw_lookup_raises_instead_of_substituting(db, provider, cloc
         lookup(TODAY + timedelta(days=30))  # last known rate is too old
     # The display lookup keeps falling back.
     assert svc.usd_krw_lookup(date(2026, 9, 1))(date(2026, 8, 1)) > 0
+
+
+# --- a silent provider: unknown ticker vs provider failure (ISSUE-084) ------------------------
+
+
+def _silent_for(provider, *symbols):
+    """The provider answers nothing for these symbols, as yfinance does when offline."""
+    provider.unknown.update(symbols)
+
+
+@pytest.mark.parametrize("symbol", ["KRW=X", "BTC-USD", "KRW-BTC", "^GSPC"])
+def test_silence_for_a_built_in_series_is_a_provider_failure(service, provider, symbol):
+    from app.data.provider import MarketDataError
+    from app.services.market_data import PriceUnavailableError
+
+    _silent_for(provider, symbol)
+    for call in (lambda: service.get_quote(symbol), lambda: service.get_history(symbol, TODAY)):
+        with pytest.raises(PriceUnavailableError) as info:
+            call()
+        assert isinstance(info.value, MarketDataError)
+        assert not isinstance(info.value, SymbolNotFoundError)
+        assert "Unknown symbol" not in str(info.value)
+
+
+def test_silence_for_a_cached_symbol_is_a_provider_failure(service, provider):
+    from app.services.market_data import PriceUnavailableError
+
+    cached = service.get_history("AAA", date(2026, 9, 1))
+    _silent_for(provider, "AAA")
+    with pytest.raises(PriceUnavailableError):
+        service.get_quote("AAA")
+    # The cached bars are still served; nothing is invented for the missing quote.
+    assert [b.date for b in service.get_history("AAA", date(2026, 9, 1))] == [
+        b.date for b in cached
+    ]
+
+
+def test_silence_for_a_ledger_symbol_without_cache_is_a_provider_failure(db, provider, clock):
+    from decimal import Decimal
+
+    from app.db.models import Currency, Side, Transaction
+    from app.services.market_data import PriceUnavailableError
+
+    db.add(
+        Transaction(
+            asset_type=AssetType.STOCK,
+            symbol="BBB",
+            side=Side.BUY,
+            trade_date=date(2026, 9, 1),
+            currency=Currency.USD,
+            quantity=Decimal("1"),
+            price=Decimal("10"),
+        )
+    )
+    db.commit()
+    _silent_for(provider, "BBB")
+    svc = MarketDataService(db, provider, QuoteCache(), now=clock)
+    with pytest.raises(PriceUnavailableError):
+        svc.get_quote("BBB")
+    with pytest.raises(PriceUnavailableError):
+        svc.get_history("BBB", date(2026, 9, 1))
+
+
+def test_a_symbol_nobody_knows_is_still_not_found(service, provider):
+    _silent_for(provider, "CCC")
+    with pytest.raises(SymbolNotFoundError):
+        service.get_quote("CCC")
+    with pytest.raises(SymbolNotFoundError):
+        service.get_history("CCC", date(2026, 9, 1))
+
+
+def test_get_quotes_tells_the_two_apart(service, provider):
+    from app.services.market_data import PriceUnavailableError
+
+    assert set(service.get_quotes(["AAA", "KRW=X"])) == {"AAA", "KRW=X"}
+    _silent_for(provider, "KRW=X")
+    service.quote_cache = QuoteCache()
+    with pytest.raises(PriceUnavailableError):
+        service.get_quotes(["AAA", "KRW=X"])
+    with pytest.raises(SymbolNotFoundError):
+        service.get_quotes(["AAA", "ZZZZ"])
+
+
+def test_endpoints_answer_502_in_korean_when_the_provider_is_silent(client, provider):
+    _silent_for(provider, "KRW=X", "BTC-USD")
+    for path in ("/api/market/fx/usdkrw", "/api/market/btc/quote"):
+        res = client.get(path)
+        assert res.status_code == 502, path
+        detail = res.json()["detail"]
+        assert "Unknown symbol" not in detail and "지금 받지 못했어요" in detail
+    # A ticker nobody has seen is still a 404 the screen turns into the ticker hint.
+    assert client.get("/api/market/ZZZZ/quote").status_code == 404

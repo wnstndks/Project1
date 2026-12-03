@@ -97,9 +97,9 @@ class TransactionService:
         """
         txs = list(self.db.scalars(select(Transaction).where(Transaction.symbol == symbol)))
         if not txs:
-            raise NotFoundError(f"No transactions for {symbol}")
+            raise NotFoundError(f"{symbol.removesuffix('-USD')} 거래 기록이 없어요.")
         if any(t.asset_type != AssetType.CRYPTO for t in txs) and to == Currency.KRW:
-            raise DomainError("Only coins can be held in KRW")
+            raise DomainError("원화로는 코인만 기록할 수 있어요. 미국 주식은 달러로 기록해 주세요.")
         fx_on = self.market.usd_krw_lookup(min(t.trade_date for t in txs))
         for t in txs:
             current = t.currency or Currency.USD
@@ -149,22 +149,39 @@ class TransactionService:
     def _get(self, tx_id: int) -> Transaction:
         tx = self.db.get(Transaction, tx_id)
         if tx is None:
-            raise NotFoundError(f"Transaction {tx_id} not found")
+            raise NotFoundError(
+                "이 거래 기록을 찾지 못했어요. 화면을 새로 고쳐 다시 확인해 주세요."
+            )
         return tx
 
     def _clean(self, data: TransactionIn) -> dict:
+        # Every refusal here is something the reader fixes in the form, so each says what to
+        # change in plain Korean (ISSUE-083); `code` lets the screen branch without parsing.
         try:
             symbol = current_ticker(data.asset_type, normalize_symbol(data.asset_type, data.symbol))
         except ValueError as exc:
-            raise DomainError(str(exc)) from exc
+            if data.asset_type == AssetType.CRYPTO:
+                raise DomainError(
+                    "코인은 BTC·ETH·XRP·SOL 네 가지만 기록할 수 있어요.", code="unsupported_coin"
+                ) from exc
+            raise DomainError(
+                f"'{data.symbol.strip()}'은 종목 티커 모양이 아니에요. "
+                "영어 티커(예: AAPL)로 적어 주세요.",
+                code="invalid_symbol",
+            ) from exc
         if data.trade_date > self.today():
-            raise DomainError("trade_date cannot be in the future")
+            raise DomainError("거래일은 오늘보다 뒤일 수 없어요. 날짜를 확인해 주세요.")
         if data.currency == Currency.KRW and data.asset_type != AssetType.CRYPTO:
-            raise DomainError("US stocks are recorded in USD; KRW is for coins on Korean exchanges")
+            raise DomainError(
+                "미국 주식은 달러(USD)로 기록해요. 원화(KRW)는 국내 거래소에서 산 코인에만 써요."
+            )
         try:
             self.market.get_quote(quote_symbol(symbol, data.currency))
         except SymbolNotFoundError as exc:
-            raise DomainError(f"Unknown symbol '{symbol}'") from exc
+            raise DomainError(
+                f"'{symbol}' 종목을 찾지 못했어요. 영어 티커(예: AAPL)로 적어 주세요.",
+                code="unknown_symbol",
+            ) from exc
         return data.model_dump() | {"symbol": symbol}
 
     def _check_ledger(

@@ -10,8 +10,7 @@ import { GLOSSARY_PATH, GLOSSARY_TEXT } from '../lib/terms'
 import {
   EMPTY_WEEK_KO,
   EVIDENCE_NOTE_KO,
-  FIRST_TOPICS_DEFAULT_NOTE_KO,
-  FIRST_TOPICS_NOTE_KO,
+  firstTopicsNote,
   LEARN_FOOTER_KO,
   LEARN_HONESTY_KO,
   LEARN_INTRO_KO,
@@ -27,8 +26,8 @@ import {
   skillLine,
   skillsHeaderPhrase,
   skillWindowNote,
-  WATCH_KIND_LABELS_KO,
   watchItemPhrase,
+  watchKindLabel,
   watchRows,
 } from '../lib/learn'
 
@@ -71,9 +70,9 @@ export function Learn() {
         </span>
       </Link>
 
-      <WeekSection week={week.data} loading={week.isLoading} />
-      <SkillsSection skills={skills.data} loading={skills.isLoading} lessons={lessons.data} />
-      <FirstTopicsCard skills={skills.data} lessons={lessons.data} />
+      <WeekSection week={week.data} loading={week.isLoading} error={week.error} />
+      <SkillsSection skills={skills.data} loading={skills.isLoading} error={skills.error} lessons={lessons.data} />
+      <FirstTopicsCard skills={skills.data} failed={!!skills.error && !skills.data} lessons={lessons.data} />
 
       <SectionState title="전체 공부 목록" error={lessons.error} loading={!lessons.data && !lessons.error}>
         {lessons.data && <LessonListBody data={lessons.data} />}
@@ -100,10 +99,17 @@ function SectionState({ title, error, loading, children }: {
 
 // --- this week --------------------------------------------------------------------------------------
 
-/** Hidden until the week route answers (it lands with the next work package); a failure hides it too. */
-function WeekSection({ week, loading }: { week: LearnWeek | undefined; loading: boolean }) {
+/** A skeleton while loading; a failure says so in plain words (ISSUE-084), never "nothing this week". */
+function WeekSection({ week, loading, error }: { week: LearnWeek | undefined; loading: boolean; error: unknown }) {
   if (loading) return <Skeleton className="h-24" />
-  if (!week) return null
+  if (!week) {
+    if (!error) return null
+    return (
+      <Card title="이번 주 볼 것">
+        <ErrorBox error={error} />
+      </Card>
+    )
+  }
   return (
     <Card title="이번 주 볼 것">
       {week.items.length === 0 ? (
@@ -116,7 +122,7 @@ function WeekSection({ week, loading }: { week: LearnWeek | undefined; loading: 
                 <span className={`rounded-md px-2 py-0.5 text-[13px] font-semibold ${SEVERITY_TONE[row.severity]}`}>
                   {SEVERITY_LABELS_KO[row.severity]}
                 </span>
-                <span className="text-[13px] text-muted">{WATCH_KIND_LABELS_KO[row.kind] ?? row.kind}</span>
+                <span className="text-[13px] text-muted">{watchKindLabel(row.kind, week.standard_saved)}</span>
                 <span className="num text-[15px] font-semibold text-ink">{row.title}</span>
                 {row.detail && <span className="basis-full text-sm text-ink-2">{row.detail}</span>}
                 {row.route && (
@@ -131,24 +137,26 @@ function WeekSection({ week, loading }: { week: LearnWeek | undefined; loading: 
                 )}
               </li>
             ) : (
-              <WatchLine key={row.key} item={row.item} />
+              <WatchLine key={row.key} item={row.item} standardSaved={week.standard_saved} />
             ),
           )}
         </ul>
       )}
-      <Caveats items={[...week.caveats, ...week.errors]} />
+      {/* `week.errors` are the calendar source's raw reasons; the "일정 갱신 실패" line already says
+          which holdings missed an update, in plain words (ISSUE-079). */}
+      <Caveats items={week.caveats} />
     </Card>
   )
 }
 
 /** One server item as it is: severity, kind, date and title, detail, and its links. */
-function WatchLine({ item }: { item: LearnWeek['items'][number] }) {
+function WatchLine({ item, standardSaved }: { item: LearnWeek['items'][number]; standardSaved: boolean }) {
   return (
     <li className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-3">
       <span className={`rounded-md px-2 py-0.5 text-[13px] font-semibold ${SEVERITY_TONE[item.severity]}`}>
         {SEVERITY_LABELS_KO[item.severity]}
       </span>
-      <span className="text-[13px] text-muted">{WATCH_KIND_LABELS_KO[item.kind] ?? item.kind}</span>
+      <span className="text-[13px] text-muted">{watchKindLabel(item.kind, standardSaved)}</span>
       <span className="num text-[15px] font-semibold text-ink">
         {watchItemPhrase(item)}
         {item.estimated && <span className="ml-1 text-[13px] font-normal text-muted">(추정)</span>}
@@ -175,14 +183,25 @@ function WatchLine({ item }: { item: LearnWeek['items'][number] }) {
 
 // --- habits in my records ---------------------------------------------------------------------------
 
-/** Hidden until the skills route answers (next work package); server order is kept as it is. */
-function SkillsSection({ skills, loading, lessons }: {
+/**
+ * Server order is kept as it is. A failure says so in plain words and is never drawn as an empty
+ * record ("거래 기록이 없어 …", ISSUE-084).
+ */
+function SkillsSection({ skills, loading, error, lessons }: {
   skills: LearnSkills | undefined
   loading: boolean
+  error: unknown
   lessons: LessonList | undefined
 }) {
   if (loading) return <Skeleton className="h-24" />
-  if (!skills) return null
+  if (!skills) {
+    if (!error) return null
+    return (
+      <Card title="내 기록으로 본 습관">
+        <ErrorBox error={error} />
+      </Card>
+    )
+  }
   const shared = sharedSkillCaveats(skills)
   return (
     <Card title="내 기록으로 본 습관">
@@ -241,15 +260,22 @@ function SkillsSection({ skills, loading, lessons }: {
  * Three topics to read first: from the habit ranking when the evidence is there, else the
  * basics-first order the lesson list carries. "Read first", never "recommended".
  */
-function FirstTopicsCard({ skills, lessons }: { skills: LearnSkills | undefined; lessons: LessonList | undefined }) {
+function FirstTopicsCard({ skills, failed, lessons }: {
+  skills: LearnSkills | undefined
+  failed: boolean
+  lessons: LessonList | undefined
+}) {
   if (!lessons) return null
+  // While the record loads the card waits: the basics order would claim there is no record.
+  const note = firstTopicsNote(skills, failed)
+  if (note === null) return null
   const ranked = skills && skills.first_topics_source === 'ranking' && skills.first_topics.length > 0
   const ids = ranked ? skills.first_topics : lessons.default_first_topics
   const items = ids.map((id) => lessons.lessons.find((l) => l.id === id)).filter((l) => l !== undefined)
   if (items.length === 0) return null
   return (
     <Card title="먼저 볼 주제">
-      <p className="mb-2 text-sm text-ink-2">{ranked ? FIRST_TOPICS_NOTE_KO : FIRST_TOPICS_DEFAULT_NOTE_KO}</p>
+      <p className="mb-2 text-sm text-ink-2">{note}</p>
       <div className="divide-y divide-line">
         {items.map((l, i) => (
           <ListRow

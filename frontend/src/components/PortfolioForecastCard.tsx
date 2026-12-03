@@ -214,8 +214,8 @@ export function PortfolioForecastCard({ usdKrw }: { usdKrw: number }) {
               ` 업비트 코인은 김치 프리미엄(현재 ${premia
                 .map(([s, p]) => `${s.replace('-USD', '')} ${formatPct(p * 100)}`)
                 .join(', ')})이 평균으로 돌아가는 움직임까지 반영했습니다.`}
-            {data.excluded.length > 0 && ` 시세가 부족해 제외: ${data.excluded.join(', ')}.`} 참고용이며 투자
-            조언이 아닙니다.
+            {data.excluded.length > 0 && ` 시세가 부족해 제외: ${data.excluded.join(', ')}.`} 참고용으로만
+            보세요.
           </p>
         </div>
       </Disclosure>

@@ -13,6 +13,7 @@ import type {
   WhatIfInput,
 } from '../api/client'
 import { CurrencyProvider } from '../lib/currency'
+import { ownStandardClaims } from '../testing/ownStandardWords'
 import { Coach } from './Coach'
 
 // Synthetic values only. The defaults mirror the settings the backend derives them from:
@@ -148,7 +149,8 @@ const rebalance: CoachRebalance = {
   ],
   after: { weights: [{ symbol: 'AAA', weight_pct: 20 }, { symbol: 'BBB-USD', weight_pct: 20 }], cash_krw: 24_000_000, cash_pct: null },
   notes: ['현금 기록이 없어 매도 대금 범위에서만 매수를 계산했습니다'],
-  headline_ko: '내 정책과 지금 비중의 차이예요. 예측이 아니고, 주문은 내지 않습니다.',
+  // The server's neutral headline (`strategy/coach.REBALANCE_HEADLINE_KO`), said to anyone.
+  headline_ko: '점검 기준과 지금 비중의 차이예요. 예측이 아니고, 주문은 내지 않습니다.',
   disclaimer_ko: '투자 조언이 아닙니다. 수수료·세금 미포함.',
 }
 
@@ -216,7 +218,9 @@ const state: {
   review: Q<CoachReview>
   reviewMonth?: string
   whatIfInput?: WhatIfInput
-} = { policy: unset, check: undefined, diagnosis: {}, rebalance: {}, patterns: {}, review: {} }
+  // `GET /api/coach/presets`' `saved` (D-040).
+  saved: boolean | null
+} = { policy: unset, check: undefined, diagnosis: {}, rebalance: {}, patterns: {}, review: {}, saved: false }
 const save = vi.fn(async (body: CoachPolicyInput) => body)
 const reset = vi.fn()
 
@@ -237,6 +241,7 @@ vi.mock('../api/hooks', () => ({
     state.whatIfInput = input
     return { data: undefined, error: null, isPlaceholderData: false, refetch: vi.fn() }
   },
+  useStandardState: () => ({ saved: state.saved, defaultLabel: '보통' }),
 }))
 
 const renderPage = () =>
@@ -262,6 +267,7 @@ function resetState() {
   state.patterns = { data: { ...patterns, empty: true } }
   state.review = { data: { ...review, empty: true } }
   state.whatIfInput = undefined
+  state.saved = false
 }
 
 describe('Coach page: policy form', () => {
@@ -272,7 +278,7 @@ describe('Coach page: policy form', () => {
     renderPage()
     expect(screen.getByRole('heading', { name: '포트폴리오 코치' })).toBeInTheDocument()
     expect(screen.getByText(/예측이나 종목 추천이 아니며/)).toBeInTheDocument()
-    expect(screen.getByRole('status')).toHaveTextContent('기본값을 보여 줍니다')
+    expect(screen.getByRole('status')).toHaveTextContent('기본 기준(보통)의 값을 보여 드려요')
     expect(field('한 종목 최대 비중 (%)')).toHaveValue('20')
     expect(field('주식 목표 비중 (%)')).toHaveValue('80')
     expect(field('목표 금액 (만원)')).toHaveValue('')
@@ -425,7 +431,7 @@ describe('Coach page: checks', () => {
     expect(screen.getByText('±1,000만원')).toBeInTheDocument()
     expect(screen.getByText(/10번 중 7번 안/)).toBeInTheDocument()
     expect(screen.getByText('−31.4%')).toBeInTheDocument()
-    expect(screen.getByText(/견딜 수 있다고 적은 값은 −20%이고, 그보다 깊어요/)).toBeInTheDocument()
+    expect(screen.getByText(/견딜 수 있는 하락은 20%이고, 그보다 깊어요/)).toBeInTheDocument()
     expect(screen.getByText('정책 위반 1건')).toBeInTheDocument()
     expect(screen.getByText(/AAA 비중 70.0%가 한 종목 최대 비중 20%를 넘어요/)).toBeInTheDocument()
     // Violations in the shared status words: past my line, could not check, or a plain note.
@@ -443,7 +449,7 @@ describe('Coach page: checks', () => {
     expect(within(table).getAllByText('0.42')).toHaveLength(2) // symmetric, a number in every cell
     expect(screen.getByText(/SPY가 1% 움직일 때 평균 1.10% 움직였어요/)).toBeInTheDocument()
     expect(screen.getByText('−9.1%')).toBeInTheDocument()
-    expect(screen.getByText(/지금 고점 대비 −2.2% · 견딜 수 있는 하락 −20%/)).toBeInTheDocument()
+    expect(screen.getByText(/지금 고점 대비 −2.2% · 견딜 수 있는 하락 20%/)).toBeInTheDocument()
     // Checklists built from the diagnosis and the rule check.
     expect(screen.getByText('사기 전에')).toBeInTheDocument()
     expect(screen.getByText('손실 중일 때')).toBeInTheDocument()
@@ -454,7 +460,8 @@ describe('Coach page: checks', () => {
     expect(screen.getByText(/현금을 적지 않아 확인할 수 없어요/)).toBeInTheDocument()
     // Checklist lines in the same four words; the reminder line has none.
     expect(screen.getByText('확인 못 함 · 현금 여유')).toBeInTheDocument()
-    expect(screen.getByText('기준 넘음 · 발동한 내 규칙')).toBeInTheDocument()
+    // No standard saved in this fixture: the default's rules, never "내 규칙" (D-040).
+    expect(screen.getByText('기준 넘음 · 기본 기준(보통)에서 걸린 규칙')).toBeInTheDocument()
     expect(screen.getByText('판단 크기 줄이기')).toHaveClass('bg-fill')
   })
 
@@ -498,7 +505,7 @@ describe('Coach page: checks', () => {
   it('renders the rebalance table with 줄이기 wording, blocked reasons and the headline', () => {
     state.rebalance = { data: rebalance }
     renderPage()
-    expect(screen.getByText('내 정책과 지금 비중의 차이예요. 예측이 아니고, 주문은 내지 않습니다.')).toBeInTheDocument()
+    expect(screen.getByText('점검 기준과 지금 비중의 차이예요. 예측이 아니고, 주문은 내지 않습니다.')).toBeInTheDocument()
     expect(screen.getByText('줄이기 2,000만원 · 약 49.38주')).toBeInTheDocument()
     expect(screen.getByText('줄이기 400만원 · 약 0.05개')).toBeInTheDocument()
     // "If sold" P&L is an assumption: sign only, no colour, no arrow (N-COACH-3).
@@ -586,5 +593,84 @@ describe('Coach page: checks', () => {
     expect(screen.getByText(caveat)).toBeInTheDocument()
     expect(screen.queryByText(/습관 점검에 걸린 거래 0건/)).not.toBeInTheDocument()
     expect(screen.queryByText('이 달에는 없어요.')).not.toBeInTheDocument()
+  })
+})
+
+describe('Coach page: whose policy the intro names (D-040)', () => {
+  beforeEach(resetState)
+  afterEach(cleanup)
+
+  it('names the default standard before one was chosen, never "내가 정한"', () => {
+    renderPage()
+    expect(screen.getByText(/^기본 기준\(보통\)으로 지금 상태를 점검합니다\./)).toBeInTheDocument()
+    expect(screen.queryByText(/내가 정한 정책/)).not.toBeInTheDocument()
+  })
+
+  it('says "내가 정한 정책" once a standard was saved, and names nobody while it is unknown', () => {
+    state.saved = true
+    renderPage()
+    expect(screen.getByText(/^내가 정한 정책을 기준으로 지금 상태를 점검합니다\./)).toBeInTheDocument()
+    cleanup()
+    state.saved = null
+    renderPage()
+    expect(screen.getByText(/^점검 기준과 지금 상태를 견줘 봅니다\./)).toBeInTheDocument()
+    expect(screen.queryByText(/내가 정한 정책/)).not.toBeInTheDocument()
+  })
+
+  it('names the no-violation line, the in-loss rule line and the checklist note the same way', () => {
+    const rest = ' 규칙 점검에서 조합한 확인 목록이에요. 무엇을 살지 말지는 정하지 않습니다.'
+    const cases: [boolean | null, string, string, string][] = [
+      [true, '내 정책을 벗어난 항목이 없어요.', '발동한 내 규칙', `내 정책과${rest}`],
+      [false, '기본 기준(보통)을 벗어난 항목이 없어요.', '기본 기준(보통)에서 걸린 규칙', `기본 기준(보통)의 정책과${rest}`],
+      [null, '정책 기준을 벗어난 항목이 없어요.', '발동한 규칙', `정책과${rest}`],
+    ]
+    for (const [saved, none, fired, note] of cases) {
+      resetState()
+      state.saved = saved
+      state.diagnosis = { data: { ...diagnosis, violations: [] } }
+      state.check = { kill_switch: killOff, live_trading: false, checks: [] } as unknown as RuleCheckAll
+      renderPage()
+      expect(screen.getByText(none)).toBeInTheDocument()
+      expect(screen.getByText(new RegExp(`· ${fired.replace(/[()]/g, '\\$&')}$`))).toBeInTheDocument()
+      expect(screen.getByText(note)).toBeInTheDocument()
+      // ("저장하면 내 정책이 됩니다" in the unsaved-form note is about after saving, so it may stay.)
+      if (saved !== true) expect(document.body.textContent).not.toMatch(/내 정책(을|과)|발동한 내 규칙|내가 정한 정책/)
+      cleanup()
+    }
+  })
+})
+
+describe('Coach page: before a standard was chosen, every section drawn (ISSUE-081, ISSUE-085)', () => {
+  beforeEach(resetState)
+  afterEach(cleanup)
+
+  it('claims no policy or rule as the reader\'s own anywhere on the page', () => {
+    state.saved = false
+    state.diagnosis = { data: diagnosis }
+    state.rebalance = { data: rebalance }
+    state.patterns = { data: patterns }
+    state.review = { data: review }
+    state.check = {
+      kill_switch: killOff,
+      live_trading: false,
+      checks: [{ status: 'cut', chip_ko: '팔지 다시 볼 때', label_ko: '손절선 아래', below_stop: true, triggers: [{ code: 'cut_loss' }] }],
+    } as unknown as RuleCheckAll
+    renderPage()
+    expect(ownStandardClaims(document.body.textContent ?? '')).toEqual([])
+  })
+
+  it('writes a fall in the month review with a real minus, never an ASCII hyphen', () => {
+    state.review = {
+      data: {
+        ...review,
+        change_krw: -4_749_897,
+        benchmarks: [{ ...review.benchmarks[0], change_krw: -1_500_000 }],
+      },
+    }
+    renderPage()
+    const text = document.body.textContent ?? ''
+    expect(text).toContain('−4,749,897원')
+    expect(text).toContain('−1,500,000원')
+    expect(text).not.toMatch(/(?<![A-Za-z0-9])-\d/)
   })
 })

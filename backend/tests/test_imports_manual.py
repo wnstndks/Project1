@@ -163,7 +163,10 @@ def test_missing_won_price_fails_that_row_only(client, provider):
         },
     ).json()
     failed, typed = body["rows"]
-    assert failed["status"] == "invalid" and "KRW-SOL" in failed["message"]
+    # The Upbit market is a known series, so a missing price is "not now", in plain words.
+    assert failed["status"] == "invalid"
+    assert failed["message"].startswith("SOL 원화 현재가를 지금 받지 못해")
+    assert "KRW-" not in failed["message"]
     assert failed["currency"] == "KRW" and failed["avg_price"] is None
     assert typed["status"] == "ok" and typed["avg_price"] == 200_000
 

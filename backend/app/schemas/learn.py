@@ -236,3 +236,6 @@ class WeekOut(BaseModel):
     errors: list[str]
     caveats: list[str]
     disclaimer_ko: str
+    # `GET /api/coach/presets`' `saved`: False means the rule items are the default standard's
+    # ("기본 기준(보통)"), and the screen does not call them "내 규칙" (ISSUE-081).
+    standard_saved: bool

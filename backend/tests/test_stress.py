@@ -664,3 +664,42 @@ def test_fx_stale_endpoint_is_still_no_fx(stale_end):
     assert res.fx_mode == "missing" and res.fx_ratio is None
     assert by_symbol(res, "AAA").missing_reason == "no_fx"
     assert res.status == "unknown"
+
+
+def test_shown_words_have_no_ascii_dash_before_a_number():
+    """ISSUE-085: the module's `*_KO` words and the strings of a report never print "-12.3"
+    (the app writes "−" or words), and a two-sentence constant ends the first with a period."""
+    import dataclasses
+    import re
+
+    hyphen_number = re.compile(r"(?<![A-Za-z0-9])-\d")
+    run_on = re.compile(
+        r"(?:어요|아요|에요|예요|해요|돼요|워요|니다|세요|져요|봐요|줘요)\s+[가-힣]"
+    )
+
+    def strings(value):
+        if isinstance(value, str):
+            yield value
+        elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+            for f in dataclasses.fields(value):
+                yield from strings(getattr(value, f.name))
+        elif isinstance(value, dict):
+            for v in value.values():
+                yield from strings(v)
+        elif isinstance(value, list | tuple):
+            for v in value:
+                yield from strings(v)
+
+    constants = [
+        s for name in dir(stress) if name.endswith("_KO") for s in strings(getattr(stress, name))
+    ]
+    assert len(constants) > 10
+    for s in constants:
+        assert hyphen_number.search(s) is None, s
+        assert run_on.search(s) is None, s
+    own = vshape(COVID.start, COVID.end, trough=50.0)
+    report = run([stock("AAA")], covid_series(AAA=own), covid_fx(), scenarios=[COVID])
+    shown = list(strings(report))
+    assert shown
+    for s in shown:
+        assert hyphen_number.search(s) is None, s

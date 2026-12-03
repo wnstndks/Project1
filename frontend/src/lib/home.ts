@@ -65,10 +65,27 @@ export const HOLDINGS_TEXT = {
   /** The holding's share of the total, the server's `weight` (percent): `비중 41%`. */
   weight: '비중',
   weightColumn: '비중',
+  /**
+   * What I paid per share (or coin) on average, beside what one is worth now, so the two can be
+   * compared at a glance (user request 2026-12-02). One name each: "평균단가", "현재가".
+   */
+  avgCost: '평균단가',
+  price: '현재가',
+  costColumn: '평균단가 · 현재가',
   /** Average cost 20x off the price (`isSuspiciousCost`): the link under the row. */
   costCheck: '단가 확인',
   costCheckLink: '단가 확인 필요 · 거래에서 수정',
 } as const
+
+/**
+ * The one line under the holdings list that opens the "평균단가" card: the word is a button, so
+ * it cannot sit inside a row (each row is a link) or in the column names (hidden from screen
+ * readers), and one line for the list keeps the rows from repeating it.
+ */
+export const HOLDINGS_COST_NOTE: readonly TermSegment[] = [
+  { term: 'average-cost' },
+  '는 내가 산 값의 평균이에요. 현재가가 이보다 높으면 이익, 낮으면 손실이에요.',
+]
 
 /**
  * A row's weight as written: whole percent (`41%`), and `1% 미만` for a sliver above zero so it

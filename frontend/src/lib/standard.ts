@@ -98,10 +98,14 @@ export const STANDARD_FIGURE_LABELS = {
 
 export type StandardFigureKey = keyof typeof STANDARD_FIGURE_LABELS
 
-/** `20%`, or `−15%` for a distance below a price or a fall. */
+/**
+ * `20%`, or `−15%` for a stop line (a distance below the average price). "견딜 수 있는 하락" is a
+ * size of fall whose name already says "하락", so it is `20%` with no minus, as on the stress card
+ * and in the server's sentences ("견딜 수 있는 하락 30%보다 커요"): one way to write it.
+ */
 export function standardFigure(key: StandardFigureKey, value: number): string {
   const n = `${Number(value.toFixed(1))}%`
-  return key === 'max_position_weight_pct' || key === 'max_crypto_weight_pct' ? n : `−${n}`
+  return key === 'cut_loss_pct' || key === 'crypto_cut_loss_pct' ? `−${n}` : n
 }
 
 export const PRESET_ORDER: readonly CoachPresetName[] = ['careful', 'normal', 'bold']

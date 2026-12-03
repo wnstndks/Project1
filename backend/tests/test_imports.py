@@ -1,3 +1,4 @@
+import re
 from datetime import timedelta
 
 import pytest
@@ -740,3 +741,200 @@ def test_signed_decimal_keeps_the_sign(raw, expected):
     from app.services.statement_import import _signed_decimal
 
     assert _signed_decimal(raw) == (Decimal(expected) if expected is not None else None)
+
+
+# --- refusals the import page shows as they are (ISSUE-083) ---------------------------------
+
+# The same marks the frontend's `errorText.ts` refuses to draw: three English words in a row,
+# snake_case, backticks, setting names, provider and model names.
+_RAW_TRACE = re.compile(
+    r"[A-Za-z]+\s+[A-Za-z]+\s+[A-Za-z]+|[a-z]+_[a-z]|`|AM_[A-Z]|Error|Exception"
+    r"|yfinance|Yahoo|Upbit|Ollama|Claude|Anthropic|GDELT|FinBERT|OpenFIGI",
+    re.IGNORECASE,
+)
+_BANNED = re.compile(r"추천|사세요|파세요|오를|예상 수익|사고 나면|사고 난 뒤")
+
+
+def _plain_korean(message: str) -> bool:
+    return (
+        bool(re.search(r"[가-힣]", message))
+        and not _RAW_TRACE.search(message)
+        and not _BANNED.search(message)
+        and message.endswith("요")
+    )
+
+
+def test_every_import_refusal_is_one_plain_korean_sentence():
+    from app.services import screenshot_extractor as ex
+    from app.services import statement_import as si
+
+    messages = [
+        si.NO_SCREENSHOT,
+        si.TOO_MANY_SCREENSHOTS.format(max=si.MAX_IMAGES),
+        si.NOTHING_TO_COMMIT,
+        si.PRICE_NOT_NOW.format(symbol="AAA"),
+        ex.READER_NOT_SET_UP,
+        ex.IMAGE_NOT_READABLE,
+        ex.READER_BUSY,
+        ex.READER_DOWN,
+        ex.READER_UNREACHABLE,
+        ex.SCREENSHOT_DECLINED,
+        ex.RESULT_CUT_OFF,
+        ex.LOCAL_READER_NOT_RUNNING,
+        ex.LOCAL_READER_FAILED,
+        ex.LOCAL_MODEL_MISSING,
+        ex.RESULT_UNREADABLE,
+    ]
+    bad = [m for m in messages if not _plain_korean(m)]
+    assert bad == []
+
+
+def test_empty_and_oversized_requests_are_refused_in_korean():
+    from app.services.errors import DomainError
+    from app.services.screenshot_extractor import Image
+    from app.services.statement_import import (
+        MAX_IMAGES,
+        NO_SCREENSHOT,
+        NOTHING_TO_COMMIT,
+        StatementImportService,
+    )
+
+    # Each refusal comes before any dependency is used.
+    service = StatementImportService(None, None, None, None)  # type: ignore[arg-type]
+    with pytest.raises(DomainError, match=NO_SCREENSHOT) as info:
+        service.preview([])
+    assert info.value.code == "no_screenshot"
+    with pytest.raises(DomainError, match=f"{MAX_IMAGES}장까지") as info:
+        service.preview([Image(b"x", "image/png")] * (MAX_IMAGES + 1))
+    assert info.value.code == "too_many_screenshots"
+    with pytest.raises(DomainError, match=NOTHING_TO_COMMIT) as info:
+        service.commit([], TODAY)
+    assert info.value.code == "nothing_to_import"
+
+
+def test_empty_commit_answers_422_with_the_sentence(client):
+    from app.services.statement_import import NOTHING_TO_COMMIT
+
+    res = client.post("/api/imports/commit", json={"trade_date": "2026-10-16", "rows": []})
+    assert res.status_code == 422
+    if isinstance(res.json()["detail"], str):  # the service's refusal, not schema validation
+        assert res.json()["detail"] == NOTHING_TO_COMMIT
+
+
+class _RaisingClaude:
+    """Stands in for `anthropic.Anthropic`: `beta.messages.parse` raises or answers."""
+
+    def __init__(self, outcome) -> None:
+        self.outcome = outcome
+        self.beta = self
+        self.messages = self
+
+    def parse(self, **_):
+        if isinstance(self.outcome, BaseException):
+            raise self.outcome
+        return self.outcome
+
+
+def _claude_errors():
+    import anthropic
+    import httpx2
+
+    req = httpx2.Request("POST", "https://api.example.invalid/v1/messages")
+
+    def res(code):
+        return httpx2.Response(code, request=req)
+
+    return [
+        (TypeError("no credentials"), 422, "reader_not_configured"),
+        (anthropic.AuthenticationError("bad key", response=res(401), body=None), 422, None),
+        (anthropic.BadRequestError("image too big", response=res(400), body=None), 422, None),
+        (anthropic.RateLimitError("slow down", response=res(429), body=None), 502, "reader_busy"),
+        (anthropic.InternalServerError("boom", response=res(500), body=None), 502, None),
+        (anthropic.APIConnectionError(request=req), 502, "reader_unavailable"),
+    ]
+
+
+@pytest.mark.parametrize(("exc", "status", "code"), _claude_errors())
+def test_claude_reader_failures_are_plain_korean(exc, status, code):
+    from app.services.errors import DomainError
+    from app.services.screenshot_extractor import ClaudeExtractor, Image
+
+    ex = ClaudeExtractor("any-model", api_key="test-key")
+    ex.client = _RaisingClaude(exc)
+    with pytest.raises(DomainError) as info:
+        ex.extract([Image(b"png-bytes", "image/png")])
+    assert info.value.status_code == status
+    assert _plain_korean(str(info.value)), str(info.value)
+    if code is not None:
+        assert info.value.code == code
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "status"), [("refusal", 422), ("max_tokens", 502), ("end_turn", 502)]
+)
+def test_claude_reader_unusable_answers_are_plain_korean(stop_reason, status):
+    from types import SimpleNamespace
+
+    from app.services.errors import DomainError
+    from app.services.screenshot_extractor import ClaudeExtractor, Image
+
+    ex = ClaudeExtractor("any-model", api_key="test-key")
+    ex.client = _RaisingClaude(SimpleNamespace(stop_reason=stop_reason, parsed_output=None))
+    with pytest.raises(DomainError) as info:
+        ex.extract([Image(b"png-bytes", "image/png")])
+    assert info.value.status_code == status
+    assert _plain_korean(str(info.value)), str(info.value)
+
+
+def _ollama_failures():
+    import httpx2 as httpx
+
+    def connect_error(req):
+        raise httpx.ConnectError("refused", request=req)
+
+    def read_error(req):
+        raise httpx.ReadTimeout("slow", request=req)
+
+    return [
+        (connect_error, 502),
+        (read_error, 502),
+        (lambda req: httpx.Response(404, json={"error": "model not found"}), 422),
+        (lambda req: httpx.Response(500, text="out of memory"), 502),
+        (lambda req: httpx.Response(200, json={"message": {"content": "not json"}}), 502),
+        (lambda req: httpx.Response(200, json={"unexpected": True}), 502),
+    ]
+
+
+@pytest.mark.parametrize(("handler", "status"), _ollama_failures())
+def test_local_reader_failures_are_plain_korean(handler, status):
+    import httpx2 as httpx
+
+    from app.services.errors import DomainError
+    from app.services.screenshot_extractor import Image, OllamaExtractor
+
+    ex = OllamaExtractor("any-model")
+    ex.http = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(DomainError) as info:
+        ex.extract([Image(b"png-bytes", "image/png")])
+    assert info.value.status_code == status
+    assert _plain_korean(str(info.value)), str(info.value)
+    assert "any-model" not in str(info.value)
+
+
+def test_a_known_ticker_without_a_price_now_fails_that_row_only(client, extractor, provider):
+    """A ticker the cache knows but whose quote does not arrive is not "unknown"; the other
+    rows are still checked. (A held one fails the whole preview with 502 instead: the
+    current holdings need its price.)"""
+    from app.services.statement_import import PRICE_NOT_NOW
+
+    res = client.get("/api/market/AAA/history", params={"start": "2026-10-01"})
+    assert res.status_code == 200
+    provider.unknown.add("AAA")
+    extractor.statement = ExtractedStatement(
+        broker=None,
+        holdings=[holding("AAA", "AAA", "2", avg="10"), holding("BBB", "BBB", "1", avg="10")],
+    )
+    rows = upload(client).json()["rows"]
+    aaa, bbb = rows
+    assert aaa["status"] == "invalid" and aaa["message"] == PRICE_NOT_NOW.format(symbol="AAA")
+    assert bbb["status"] == "ok"

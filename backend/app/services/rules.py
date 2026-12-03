@@ -9,6 +9,7 @@ This is not a signal and places no orders; `AM_LIVE_TRADING` is read for display
 """
 
 import logging
+import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, fields
 from datetime import UTC, date, datetime, timedelta
@@ -62,6 +63,27 @@ log = logging.getLogger(__name__)
 BARS_LOOKBACK = timedelta(days=400)
 # The forecast horizon the reference probability is read from.
 REFERENCE_HORIZON = "1m"
+
+# What the screen says, in place of the engine's or the provider's own words (ISSUE-084): one
+# plain sentence each, with no symbol code, exception name or field name. The raw reason is
+# logged for the next engineer.
+HISTORY_NOT_FOUND_KO = "이 종목의 지난 시세를 찾지 못해 지금 가격으로만 점검했어요."
+HISTORY_UNAVAILABLE_KO = (
+    "지난 시세를 지금 받지 못해 지금 가격으로만 점검했어요. 잠시 뒤 다시 확인해 주세요."
+)
+HISTORY_EMPTY_KO = "아직 마감된 일별 시세가 없어 지금 가격으로만 점검했어요."
+SKIPPED_REASON_KO = (
+    "가격이나 평균단가를 확인할 수 없어 이 종목은 점검하지 못했어요. "
+    "거래 내역에서 단가를 확인해 주세요."
+)
+STORED_SETTINGS_INVALID_KO = (
+    "저장된 규칙 설정을 지금 기준으로 읽을 수 없어요. "
+    "규칙 화면에서 값을 확인하고 다시 저장해 주세요."
+)
+SETTINGS_INVALID_KO = (
+    "{where}맞지 않는 값이 있어요. 퍼센트 칸은 0보다 크고 100보다 작게, "
+    "날 수·횟수 칸은 정수로 적어 주세요."
+)
 
 GLOBAL_FIELDS = tuple(f.name for f in fields(RuleSettings) if f.name not in ("targets", "crypto"))
 CRYPTO_FIELDS = tuple(f.name for f in fields(AssetClassRule))
@@ -153,10 +175,8 @@ class RuleService:
         except (TypeError, ValueError) as exc:
             # A stored value the current engine rejects (its constraints changed, or the row
             # was edited by hand): say so instead of quietly falling back to the defaults.
-            raise DomainError(
-                f"저장된 규칙 설정을 적용할 수 없습니다 ({exc}). 규칙 페이지에서 다시 저장하세요.",
-                code="invalid_rule_settings",
-            ) from exc
+            log.warning("Stored rule settings rejected by the engine: %s", exc)
+            raise DomainError(STORED_SETTINGS_INVALID_KO, code="invalid_rule_settings") from exc
 
     def settings_payload(self) -> dict:
         row = self._row()
@@ -190,20 +210,29 @@ class RuleService:
             )
             parsed: dict[str, SymbolRule] = {}
             for raw, over in targets.items():
-                symbol = base_symbol(resolve_symbol(raw))
+                try:
+                    symbol = base_symbol(resolve_symbol(raw))
+                except ValueError as exc:
+                    raise DomainError(
+                        f"'{raw.strip()}'은 종목 티커 모양이 아니에요. "
+                        "영어 티커(예: AAPL)로 적어 주세요.",
+                        code="invalid_rule_settings",
+                    ) from exc
                 values = {
                     k: _num(v) for k, v in over.items() if k in SYMBOL_FIELDS and v is not None
                 }
                 if not values:
                     continue
                 if symbol in parsed:
-                    raise ValueError(f"{symbol} 규칙이 두 번 들어왔습니다")
+                    raise DomainError(
+                        f"{_display(symbol)} 규칙이 두 번 들어왔어요. 하나만 남겨 주세요.",
+                        code="invalid_rule_settings",
+                    )
                 parsed[symbol] = SymbolRule(**values)
             rules = RuleSettings(**kwargs, crypto=crypto, targets=parsed)
         except (TypeError, ValueError, KeyError) as exc:
-            raise DomainError(
-                f"규칙 설정이 잘못되었습니다: {exc}", code="invalid_rule_settings"
-            ) from exc
+            log.info("Rule settings rejected by the engine: %s", exc)
+            raise DomainError(_settings_problem_ko(exc), code="invalid_rule_settings") from exc
 
         row = self._row()
         if row is None:
@@ -265,7 +294,8 @@ class RuleService:
             except ValueError as exc:
                 # The engine fails closed on input it cannot judge (e.g. a zero average cost
                 # from a trade without an FX rate). Report it rather than invent a status.
-                skipped.append({"symbol": h.symbol, "reason": str(exc)})
+                log.warning("Rule check skipped %s: %s", h.symbol, exc)
+                skipped.append({"symbol": h.symbol, "reason": SKIPPED_REASON_KO})
         # Loss if every stop-loss were hit, as a share of total equity. Each check's share is
         # already against the equity in its own pricing currency, and the won and dollar
         # totals are the same holdings at today's rate, so the shares simply add up.
@@ -368,11 +398,13 @@ class RuleService:
         try:
             rows = self.market.get_history(qsym, today - BARS_LOOKBACK, final_only=True)
         except SymbolNotFoundError:
-            return None, f"{qsym}: 시세를 찾을 수 없습니다"
+            log.warning("Rule check: no price history for %s", qsym)
+            return None, HISTORY_NOT_FOUND_KO
         except MarketDataError as exc:
-            return None, f"{qsym}: 시세를 받지 못했습니다 ({type(exc).__name__})"
+            log.warning("Rule check: price history for %s failed: %s", qsym, exc)
+            return None, HISTORY_UNAVAILABLE_KO
         if not rows:
-            return None, f"{qsym}: 확정된 일봉이 없습니다"
+            return None, HISTORY_EMPTY_KO
         frame = pd.DataFrame(
             {
                 "date": [r.date for r in rows],
@@ -412,6 +444,25 @@ class RuleService:
         if p is None:
             return None, None, "invalid_quantiles"
         return p, prob_below_label(*args), "ok"
+
+
+def _display(symbol: str) -> str:
+    """The name a reader knows: "BTC-USD" → "BTC"."""
+    return symbol.removesuffix("-USD")
+
+
+def _settings_problem_ko(exc: Exception) -> str:
+    """The engine's refusal (`targets[AAPL].target_weight_pct must be …`) as one sentence that
+    says where to look: which symbol's rule or the coin rule, never the field name."""
+    text = str(exc)
+    target = re.search(r"targets\[([^\]]+)\]", text)
+    if target:
+        where = f"{_display(target.group(1))} 종목 규칙에 "
+    elif text.startswith("crypto."):
+        where = "코인 규칙에 "
+    else:
+        where = "규칙 설정에 "
+    return SETTINGS_INVALID_KO.format(where=where)
 
 
 def _global_dict(rules: RuleSettings) -> dict:

@@ -1684,7 +1684,7 @@ export interface components {
             trades: number;
             /**
              * Coverage Note
-             * @default 미국 하원 의원의 STOCK Act 거래 공시(PTR)입니다. 거래 뒤 최대 45일 지나 공시되고, 금액은 구간으로만 공개됩니다. 본인·배우자·자녀·공동 계좌 거래가 포함됩니다. 상원은 포함되지 않습니다. 투자 조언이 아닙니다.
+             * @default 미국 하원 의원의 STOCK Act 거래 공시(PTR)입니다. 거래 뒤 최대 45일 지나 공시되고, 금액은 구간으로만 공개됩니다. 본인·배우자·자녀·공동 계좌 거래가 포함됩니다. 상원은 포함되지 않습니다.
              */
             coverage_note: string;
         };
@@ -4558,6 +4558,8 @@ export interface components {
             caveats: string[];
             /** Disclaimer Ko */
             disclaimer_ko: string;
+            /** Standard Saved */
+            standard_saved: boolean;
         };
         /** WeightOut */
         WeightOut: {

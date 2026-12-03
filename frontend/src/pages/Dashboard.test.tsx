@@ -3,10 +3,13 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Holding, Summary } from '../api/client'
+import { ApiError } from '../api/errors'
 import { CurrencyProvider } from '../lib/currency'
+import { ERROR_TEXT } from '../lib/errorText'
 import { isoDate } from '../lib/format'
 import { HOLDINGS_TEXT } from '../lib/home'
 import { BANNED_WORDS_RE, GRADE_WORDS_RE } from '../lib/learn'
+import { ownStandardClaims } from '../testing/ownStandardWords'
 import { Dashboard } from './Dashboard'
 
 type Q = { data?: unknown; error?: unknown }
@@ -25,6 +28,8 @@ const state: Record<'summary' | 'holdings' | 'sparklines' | 'actions' | 'rules' 
 const heldForecasts: { calls: number; result: Q } = { calls: 0, result: {} }
 /** The symbols the hero asked the benchmark replay for. */
 const benchmarkCalls: string[][] = []
+/** `GET /api/coach/presets`' `saved` (D-040): saved unless a test says otherwise. */
+const standardState: { value: { saved: boolean | null; defaultLabel: string } } = { value: { saved: true, defaultLabel: '보통' } }
 
 // Only the hooks the short home may use. A hook that is not here (history, the portfolio
 // forecast, kimchi, gurus, held fundamentals, the study hooks) would throw if the page still asked
@@ -42,7 +47,7 @@ vi.mock('../api/hooks', () => ({
   useCoachDiagnosis: () => state.diagnosis,
   useLearnWeek: () => state.week,
   useAssetKinds: () => ({}),
-  useStandardState: () => ({ saved: true, defaultLabel: '보통' }),
+  useStandardState: () => standardState.value,
   useBenchmark: (symbols: string[]) => {
     benchmarkCalls.push(symbols)
     return state.benchmark
@@ -408,5 +413,41 @@ describe('Dashboard (first run)', () => {
     renderHome()
     expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['총 자산'])
     expect(screen.queryByText('사진 한 장으로 시작해요')).toBeNull()
+  })
+})
+
+describe('Dashboard: before a standard was chosen, and when the provider is down (ISSUE-081, ISSUE-084)', () => {
+  beforeEach(() => {
+    for (const key of Object.keys(state) as (keyof typeof state)[]) state[key] = {}
+    standardState.value = { saved: false, defaultLabel: '보통' }
+  })
+  afterEach(() => {
+    cleanup()
+    localStorage.clear()
+    standardState.value = { saved: true, defaultLabel: '보통' }
+  })
+
+  it('claims no rule or policy as the reader\'s own on home, attention rows included', () => {
+    loaded()
+    state.rules = {
+      data: {
+        checks: [{ symbol: 'AAA', weight_pct: 60, status: 'cut', label_ko: '손절선 아래', below_stop: true, stop_basis: 'avg_cost', triggers: [{ code: 'cut_loss' }] }],
+        total_risk_pct_equity: 1,
+      },
+    }
+    state.diagnosis = { data: { empty: false, policy_set: false, violations: [{ code: 'position_over_cap', label_ko: '한 종목 최대 비중 넘음', symbol: 'AAA', detail: 'AAA 60%' }] } }
+    renderHome()
+    expect(ownStandardClaims(document.body.textContent ?? '')).toEqual([])
+  })
+
+  it('never sends the reader to search for a ticker when the price provider is down', () => {
+    state.summary = { error: new ApiError(502, 'KRW=X 시세를 지금 받지 못했어요. 잠시 뒤 다시 시도해 주세요') }
+    renderHome()
+    expect(screen.getByRole('alert')).toHaveTextContent(ERROR_TEXT.upstream)
+    cleanup()
+    // An older server still answering 404 "Unknown symbol" for the exchange rate: not a ticker the reader typed.
+    state.summary = { error: new ApiError(404, "Unknown symbol 'KRW=X'") }
+    renderHome()
+    expect(screen.getByRole('alert')).not.toHaveTextContent('티커')
   })
 })

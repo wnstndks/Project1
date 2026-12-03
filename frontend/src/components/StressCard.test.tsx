@@ -151,7 +151,7 @@ const stress = (over: Partial<CoachStress> = {}): CoachStress => ({
   ...over,
 })
 
-const state: { q: { data?: CoachStress; error?: unknown } } = { q: {} }
+const state: { q: { data?: CoachStress; error?: unknown; isPending?: boolean } } = { q: {} }
 vi.mock('../api/hooks', () => ({ useCoachStress: () => state.q }))
 
 const row = (id: string) => document.querySelector(`[data-scenario="${id}"]`) as HTMLElement
@@ -162,13 +162,21 @@ describe('StressCard', () => {
   })
   afterEach(() => cleanup())
 
-  it('draws nothing while loading, on an error, or with nothing held', () => {
+  it('draws nothing on an error or with nothing held', () => {
     for (const q of [{}, { error: new Error('x') }, { data: stress({ empty: true, scenarios: [] }) }]) {
       state.q = q
       const { container } = render(<StressCard />, { wrapper: MemoryRouter })
       expect(container).toBeEmptyDOMElement()
       cleanup()
     }
+  })
+
+  it('holds its place with a placeholder while the first answer is on its way', () => {
+    state.q = { isPending: true }
+    const { container } = render(<StressCard />, { wrapper: MemoryRouter })
+    expect(screen.getByRole('heading', { name: '과거 폭락이 지금 내 돈에 오면' })).toBeInTheDocument()
+    expect(container.querySelector('[aria-busy="true"] .animate-pulse')).not.toBeNull()
+    expect(container.querySelector('[data-scenario]')).toBeNull()
   })
 
   it('shows the server title and intro, the tolerance, and five even rows', () => {
@@ -215,7 +223,8 @@ describe('StressCard', () => {
     expect(gfc.getByText('자세히')).toBeInTheDocument()
     expect(row('gfc')).toHaveTextContent('가장 크게 줄어드는 종목: AAA −2,000,000원')
     expect(gfc.getByText('AAA · 실제로 겪은 값')).toBeInTheDocument()
-    expect(gfc.getByText('BBB · 비슷한 지수로 대신 계산 (S&P500(미국 큰 회사 500곳))')).toBeInTheDocument()
+    // No brackets inside brackets: the series name follows a colon.
+    expect(gfc.getByText('BBB · 비슷한 지수로 대신 계산: S&P500(미국 큰 회사 500곳)')).toBeInTheDocument()
     expect(row('gfc')).toHaveTextContent('2007년 10월의 고점을 2013년 3월에 다시 넘었어요.')
     const dot = within(row('dotcom'))
     expect(dot.getByText('CCC · 그때는 없던 자산')).toBeInTheDocument()
@@ -283,5 +292,22 @@ describe('StressCard', () => {
     )
     expect(within(row('gfc')).getByRole('button', { name: /S&P500이 회복하기까지/ })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '과거 폭락을 더 알아보기 ›' })).toHaveAttribute('href', '/learn/past-booms-and-busts')
+  })
+
+  it('names an ETF by its Korean name without the issuer, not by its ticker alone', () => {
+    const etf = holding('EEE', {
+      name_ko: '가짜 미국 대형주 500 (운용사 E)',
+      kind: 'index_etf',
+      path: 'proxy',
+      path_label_ko: '비슷한 지수로 대신 계산',
+      source: '^GSPC',
+      source_name_ko: 'S&P500(미국 큰 회사 500곳)',
+    })
+    state.q = { data: stress({ scenarios: [scenario('gfc', '금융위기', { holdings: [etf], biggest_drop: 'EEE' })] }) }
+    render(<StressCard />, { wrapper: MemoryRouter })
+    const gfc = within(row('gfc'))
+    expect(gfc.getByText('EEE 가짜 미국 대형주 500 · 비슷한 지수로 대신 계산: S&P500(미국 큰 회사 500곳)')).toBeInTheDocument()
+    expect(row('gfc')).toHaveTextContent('가장 크게 줄어드는 종목: EEE 가짜 미국 대형주 500 −2,000,000원')
+    expect(row('gfc').textContent).not.toMatch(/\([^)]*\(/)
   })
 })

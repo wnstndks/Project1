@@ -9,10 +9,16 @@
 //   3. an element that sticks out of the card it is in;
 //   4. rows that should all have one shape and do not: every element marked
 //      data-even-height="<group>" must be as high as the others of its group (a line that wraps
-//      in some rows only makes them differ), and its content must not be wider than the row.
+//      in some rows only makes them differ), and its content must not be wider than the row;
+//   5. words the drawn page must not carry (ISSUE-077, ISSUE-079): "투자 조언이 아닙니다" more than
+//      once (the frame's footer says it), a setting name (`AM_…`), or raw server/browser error text
+//      ("Unknown symbol", "Failed to fetch", …), or a negative figure written with the ASCII hyphen
+//      ("-4,749,897원"; a hyphen after a letter or digit, as in "KRW-BTC" or a date, does not count,
+//      ISSUE-085). Read from the rendered page, not the source, so a sentence split over JSX lines
+//      or a server message shown as sent is caught too.
 // It exits non-zero when a number is cut, something sticks out of its card, a page scrolls
-// sideways, or marked rows differ. Text that is cut with every digit still showing is listed and
-// counted but does not fail.
+// sideways, marked rows differ, or check 5 finds anything. Text that is cut with every digit still
+// showing is listed and counted but does not fail.
 //
 // Usage:
 //   node scripts/screen-check.mjs [outDir] [--base http://localhost:5173] [--widths 390,640,770,1024]
@@ -226,6 +232,20 @@ const SETTLED = `(() => {
 })()`
 
 /**
+ * Raw server or browser error text a screen must never show (ISSUE-079): the error box and the
+ * status lines draw plain Korean lines from `src/lib/errorText.ts` instead. Matched as written.
+ */
+const RAW_ERROR_PHRASES = [
+  'Unknown symbol',
+  'Invalid stock symbol',
+  'Failed to fetch',
+  'Internal Server Error',
+  'Input should be',
+  'request failed',
+  'info failed',
+]
+
+/**
  * The probe. It returns numbers, tag names and class names only (never text), so nothing from
  * the ledger reaches the log. Coordinates are CSS pixels. `__WIDTH__` is the width that was asked
  * for: a phone-emulating Chrome zooms out to fit a page that is too wide, and then `innerWidth`
@@ -357,6 +377,22 @@ const PROBE = `(() => {
     spill: g.spill > 1 ? g.spill : 0,
   }))
 
+  // 5. Words that must not be on screen, read from the drawn page rather than the source (a
+  //    sentence split over JSX lines, or a server message shown as sent, escapes a source scan;
+  //    ISSUE-077 and ISSUE-079). The "not advice" notice is counted in what is drawn (innerText:
+  //    a closed fold does not count); setting names and raw error text are looked for in all the
+  //    page's text, folds included (textContent). Only counts and the names of the patterns that
+  //    matched leave the page, never the text itself.
+  const drawn = document.body.innerText
+  const whole = document.body.textContent
+  const notices = (drawn.match(/투자\\s*조언이\\s*아닙니다/g) || []).length
+  const settingNames = (whole.match(/AM_[A-Z]/g) || []).length
+  const RAW = ${JSON.stringify(RAW_ERROR_PHRASES)}
+  const rawErrors = RAW.filter((p) => whole.includes(p))
+  // A negative figure written with the ASCII hyphen ("-4,749,897원") instead of the real minus
+  // (ISSUE-085). Not after a letter or digit, so "KRW-BTC" and the date "2026-11-30" do not count.
+  const asciiMinus = (whole.match(/(?<![A-Za-z0-9])-\\d/g) || []).length
+
   return JSON.stringify({
     width: iw,
     height: document.documentElement.scrollHeight,
@@ -366,6 +402,10 @@ const PROBE = `(() => {
     stickOut: out.map(({ node, ...rest }) => rest),
     cards: cards.length,
     rows,
+    notices,
+    settingNames,
+    rawErrors,
+    asciiMinus,
   })
 })()`
 
@@ -463,7 +503,9 @@ async function main() {
         const numbersCut = probe.cut.filter((c) => c.number).length
         const unevenRows = probe.rows.filter((r) => r.uneven).length
         const rowSpill = probe.rows.filter((r) => r.spill).length
-        const entry = { route, ...probe, numbersCut, unevenRows, rowSpill, settled }
+        // More than one "not advice" notice: the frame's footer already says it once (D-040 2nd round).
+        const extraNotices = Math.max(0, probe.notices - 1)
+        const entry = { route, ...probe, numbersCut, unevenRows, rowSpill, extraNotices, settled }
         report.push(entry)
         if (opts.shots) {
           // A fixed bar (the bottom tabs) is painted at the bottom of the window, which in a
@@ -491,10 +533,15 @@ async function main() {
           probe.stickOut.length ? `OUT OF CARD x${probe.stickOut.length}` : '',
           unevenRows ? `ROWS UNEVEN x${unevenRows}` : '',
           rowSpill ? `ROW TOO WIDE x${rowSpill}` : '',
+          extraNotices ? `NOTICE x${probe.notices}` : '',
+          probe.settingNames ? `SETTING NAME x${probe.settingNames}` : '',
+          probe.rawErrors.length ? `RAW ERROR (${probe.rawErrors.join(' | ')})` : '',
+          probe.asciiMinus ? `ASCII MINUS x${probe.asciiMinus} (hyphen before a digit)` : '',
         ].filter(Boolean)
         console.log(
           `${route.padEnd(18)} @${String(width).padEnd(5)} height ${String(probe.height).padStart(6)}  sideways ${probe.pageOverflow > 1 ? probe.pageOverflow : 0}` +
-            `  cut ${probe.cut.length} (numbers ${numbersCut})  out of card ${probe.stickOut.length}${settled ? '' : '  [still loading]'}` +
+            `  cut ${probe.cut.length} (numbers ${numbersCut})  out of card ${probe.stickOut.length}` +
+            `  notices ${probe.notices}${settled ? '' : '  [still loading]'}` +
             (flags.length ? `   <-- ${flags.join(', ')}` : ''),
         )
         if (!settled && width === widths[0]) {
@@ -526,6 +573,10 @@ async function main() {
     outOfCard: checked.reduce((n, r) => n + r.stickOut.length, 0),
     unevenRows: checked.reduce((n, r) => n + r.unevenRows, 0),
     rowSpill: checked.reduce((n, r) => n + r.rowSpill, 0),
+    extraNotices: checked.filter((r) => r.extraNotices > 0).length,
+    settingNames: checked.reduce((n, r) => n + r.settingNames, 0),
+    rawErrors: checked.filter((r) => r.rawErrors.length > 0).length,
+    asciiMinus: checked.reduce((n, r) => n + (r.asciiMinus ?? 0), 0),
     stillLoading: checked.filter((r) => !r.settled).length,
   }
   writeFileSync(join(outDir, 'report.json'), JSON.stringify({ base: opts.base, jobs: opts.jobs, totals, pages: report }, null, 1))
@@ -541,13 +592,18 @@ async function main() {
     `${totals.pages} page x width checks${totals.skipped ? ` (${totals.skipped} route skipped)` : ''}: ` +
       `sideways scroll ${totals.sideways}, numbers cut ${totals.numbersCut}, out of card ${totals.outOfCard}, ` +
       `uneven rows ${totals.unevenRows}, rows too wide ${totals.rowSpill}, ` +
-      `other text cut ${totals.textCut - totals.numbersCut}${totals.stillLoading ? `, still loading ${totals.stillLoading}` : ''}`,
+      `pages with a second notice ${totals.extraNotices}, setting names ${totals.settingNames}, pages with raw errors ${totals.rawErrors}, ` +
+      `ascii minus ${totals.asciiMinus}, other text cut ${totals.textCut - totals.numbersCut}${totals.stillLoading ? `, still loading ${totals.stillLoading}` : ''}`,
   )
   console.log(`Captures and report.json: ${outDir}`)
-  const failed = totals.sideways + totals.numbersCut + totals.outOfCard + totals.unevenRows + totals.rowSpill > 0
+  const failed =
+    totals.sideways + totals.numbersCut + totals.outOfCard + totals.unevenRows + totals.rowSpill +
+      totals.extraNotices + totals.settingNames + totals.rawErrors + totals.asciiMinus >
+    0
   console.log(
     failed
-      ? 'FAILED: a number is cut, something sticks out of its card, a page scrolls sideways, or rows that should match do not.'
+      ? 'FAILED: a number is cut, something sticks out of its card, a page scrolls sideways, rows that should match do not, ' +
+          'or a page shows a second "not advice" notice, a setting name, raw error text or a negative figure with an ASCII hyphen.'
       : 'OK',
   )
   return failed ? 1 : 0

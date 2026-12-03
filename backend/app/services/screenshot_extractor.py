@@ -7,6 +7,7 @@ Tests use FakeExtractor.
 """
 
 import base64
+import logging
 from dataclasses import dataclass
 from typing import Literal, Protocol
 
@@ -15,6 +16,31 @@ import httpx2 as httpx
 from pydantic import BaseModel, Field, ValidationError
 
 from app.services.errors import DomainError, UpstreamError
+
+log = logging.getLogger(__name__)
+
+# What the import page shows when reading a screenshot fails (ISSUE-083): one plain sentence
+# that says what to do next, without setting names, provider or model names. The details go
+# to the log for whoever runs the server.
+READER_NOT_SET_UP = "사진 읽기 기능이 아직 설정되지 않았어요. 직접 입력으로 넣어 주세요"
+IMAGE_NOT_READABLE = "이 사진을 읽지 못했어요. 보유 종목 화면을 PNG나 JPEG로 다시 올려 주세요"
+READER_BUSY = "사진 읽기 요청이 몰려 잠시 쉬고 있어요. 1분쯤 뒤 다시 올려 주세요"
+READER_DOWN = (
+    "사진 읽기 서비스가 지금 답하지 않아요. 잠시 뒤 다시 올리거나 직접 입력으로 넣어 주세요"
+)
+READER_UNREACHABLE = "사진 읽기 서비스에 연결하지 못했어요. 인터넷 연결을 확인하고 다시 올려 주세요"
+SCREENSHOT_DECLINED = (
+    "이 사진은 읽을 수 없었어요. 보유 종목 부분만 담아 다시 올리거나 직접 입력으로 넣어 주세요"
+)
+RESULT_CUT_OFF = "사진에서 읽은 결과가 중간에 끊겼어요. 사진 수를 줄여 다시 올려 주세요"
+LOCAL_READER_NOT_RUNNING = (
+    "이 PC의 사진 읽기 프로그램이 꺼져 있어요. 프로그램을 켠 뒤 다시 올려 주세요"
+)
+LOCAL_READER_FAILED = "이 PC의 사진 읽기 프로그램이 답하지 못했어요. 잠시 뒤 다시 올려 주세요"
+LOCAL_MODEL_MISSING = (
+    "사진 읽기 모델이 아직 설치되지 않았어요. 가져오기 화면의 준비 안내를 따라 주세요"
+)
+RESULT_UNREADABLE = "사진에서 읽은 결과를 알아보지 못했어요. 잠시 뒤 다시 올려 주세요"
 
 
 class ExtractedHolding(BaseModel):
@@ -162,23 +188,29 @@ class ClaudeExtractor:
                 fallbacks="default",
             )
         except (anthropic.AuthenticationError, TypeError) as exc:
-            # The SDK raises TypeError when no credential source is configured at all.
-            raise DomainError(
-                "Anthropic API key is missing or invalid. Set AM_ANTHROPIC_API_KEY in backend/.env"
-            ) from exc
+            # The SDK raises TypeError when no credential source is configured at all. The
+            # setting to fill (AM_ANTHROPIC_API_KEY) is in `.env.example`, not on the screen.
+            log.warning("screenshot reader: API key missing or invalid (%s)", type(exc).__name__)
+            raise DomainError(READER_NOT_SET_UP, code="reader_not_configured") from exc
         except anthropic.BadRequestError as exc:
-            raise DomainError(f"The image could not be processed: {exc.message}") from exc
+            log.warning("screenshot reader: image rejected: %s", exc.message)
+            raise DomainError(IMAGE_NOT_READABLE, code="image_not_readable") from exc
         except anthropic.RateLimitError as exc:
-            raise UpstreamError("Claude API rate limit reached. Try again shortly.") from exc
+            log.warning("screenshot reader: rate limited")
+            raise UpstreamError(READER_BUSY, code="reader_busy") from exc
         except anthropic.APIStatusError as exc:
-            raise UpstreamError(f"Claude API error ({exc.status_code})") from exc
+            log.warning("screenshot reader: API error %s", exc.status_code)
+            raise UpstreamError(READER_DOWN, code="reader_unavailable") from exc
         except anthropic.APIConnectionError as exc:
-            raise UpstreamError("Could not reach the Claude API") from exc
+            log.warning("screenshot reader: connection failed: %s", exc)
+            raise UpstreamError(READER_UNREACHABLE, code="reader_unavailable") from exc
 
         if response.stop_reason == "refusal":
-            raise DomainError("The screenshot could not be read (request declined)")
+            log.warning("screenshot reader: request declined")
+            raise DomainError(SCREENSHOT_DECLINED, code="screenshot_declined")
         if response.stop_reason == "max_tokens" or response.parsed_output is None:
-            raise UpstreamError("Claude returned an incomplete result. Try fewer images.")
+            log.warning("screenshot reader: incomplete result (%s)", response.stop_reason)
+            raise UpstreamError(RESULT_CUT_OFF, code="reader_incomplete")
         return response.parsed_output
 
 
@@ -220,19 +252,23 @@ class OllamaExtractor:
         try:
             res = self.http.post(f"{self.base_url}/api/chat", json=body)
         except httpx.ConnectError as exc:
-            raise UpstreamError("Ollama가 실행 중이 아닙니다. Ollama 앱을 실행하세요.") from exc
+            log.warning("local screenshot reader: not running (%s)", exc)
+            raise UpstreamError(LOCAL_READER_NOT_RUNNING, code="reader_unavailable") from exc
         except httpx.HTTPError as exc:
-            raise UpstreamError(f"Ollama request failed: {exc}") from exc
+            log.warning("local screenshot reader: request failed: %s", exc)
+            raise UpstreamError(LOCAL_READER_FAILED, code="reader_unavailable") from exc
         if res.status_code == 404:
-            raise DomainError(f"Ollama 모델이 없습니다. `ollama pull {self.model}`을 실행하세요.")
+            # The pull command is on the import page's setup guide (`status().problem`).
+            log.warning("local screenshot reader: model %s not downloaded", self.model)
+            raise DomainError(LOCAL_MODEL_MISSING, code="reader_not_configured")
         if res.status_code != 200:
-            raise UpstreamError(f"Ollama error {res.status_code}: {res.text[:200]}")
+            log.warning("local screenshot reader: error %s: %s", res.status_code, res.text[:200])
+            raise UpstreamError(LOCAL_READER_FAILED, code="reader_unavailable")
         try:
             return ExtractedStatement.model_validate_json(res.json()["message"]["content"])
         except (KeyError, ValidationError) as exc:
-            raise UpstreamError(
-                "The local model returned an unreadable result. Try again."
-            ) from exc
+            log.warning("local screenshot reader: unreadable result: %s", exc)
+            raise UpstreamError(RESULT_UNREADABLE, code="reader_incomplete") from exc
 
 
 DEMO_STATEMENT = ExtractedStatement(

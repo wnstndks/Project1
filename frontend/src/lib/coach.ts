@@ -23,10 +23,22 @@ import type {
 } from '../api/client'
 import { displaySymbol, formatDate, formatKrw, formatKrwShort, formatQty, signed } from './format'
 import { reviewGroupPhrase, reviewGroups, stopDistancePhrase } from './rules'
+import { defaultStandardName, type StandardState, UNKNOWN_STANDARD } from './standard'
 import { againstLimit, STATUS_WORDS_KO, type StatusCode } from './status'
 
-export const COACH_INTRO_KO =
-  '내가 정한 정책을 기준으로 지금 상태를 점검합니다. 예측이나 종목 추천이 아니며, 모든 숫자는 근거를 함께 적습니다.'
+/** The tail every intro shares: what the coach is not. */
+const COACH_INTRO_TAIL_KO = ' 예측이나 종목 추천이 아니며, 모든 숫자는 근거를 함께 적습니다.'
+
+/**
+ * The coach page's intro, by whose standard it is (`GET /api/coach/presets`' `saved`): "내가 정한
+ * 정책" only once the user saved one; before that the default's name (D-040); while unknown, no
+ * owner at all.
+ */
+export function coachIntro(std: StandardState): string {
+  if (std.saved === true) return `내가 정한 정책을 기준으로 지금 상태를 점검합니다.${COACH_INTRO_TAIL_KO}`
+  if (std.saved === false) return `${defaultStandardName(std)}으로 지금 상태를 점검합니다.${COACH_INTRO_TAIL_KO}`
+  return `점검 기준과 지금 상태를 견줘 봅니다.${COACH_INTRO_TAIL_KO}`
+}
 
 /**
  * The page's own small print. "투자 조언이 아닙니다" is the app frame's footer, once per screen
@@ -48,7 +60,7 @@ export function withoutAdviceLine(text: string | null | undefined): string {
 
 export const CASH_NOTE_KO = '현금은 이 앱이 알 수 없어 직접 적습니다. 비우면 현금 없이 점검합니다.'
 
-export const DEFAULTS_NOTE_KO = '아직 정책을 저장하지 않아 서버 설정의 기본값을 보여 줍니다. 저장하면 내 정책이 됩니다.'
+export const DEFAULTS_NOTE_KO = '아직 기준을 고르지 않아 기본 기준(보통)의 값을 보여 드려요. 저장하면 이 값이 내 기준이 돼요.'
 
 /** Days after which a hand-entered cash balance counts as old (the backend's CASH_STALE_DAYS). */
 export const CASH_STALE_DAYS = 30
@@ -289,7 +301,9 @@ export function drawdownPhrase(
   const over = w.max_drawdown_pct > tolerancePct + 1e-9
   return {
     value: `−${pct1(w.max_drawdown_pct)}`,
-    text: `지금 구성으로 지난 ${windowLabel(w.name)}을 지났다면 가장 깊은 하락이에요${drawdownSpan(w)}. 내가 견딜 수 있다고 적은 값은 −${tolerancePct}%${
+    // No "내가 적은": before a standard is saved the tolerance is the default's (D-040). No minus
+    // on the tolerance either, one way across the app (lib/standard.ts `standardFigure`).
+    text: `지금 구성으로 지난 ${windowLabel(w.name)}을 지났다면 가장 깊은 하락이에요${drawdownSpan(w)}. 견딜 수 있는 하락은 ${tolerancePct}%${
       over ? '이고, 그보다 깊어요.' : '이고, 그 안이에요.'
     }`,
     over,
@@ -315,8 +329,15 @@ export function violationStatus(v: Pick<CoachViolation, 'severity' | 'code'>): S
   return undefined
 }
 
-/** Always shown on the home row: whose yardstick this is, and that it is not advice. */
-export const COACH_ROW_CAPTION_KO = '내가 정한 정책 기준의 점검이에요.'
+/**
+ * Always shown on the home row: whose yardstick this is. "내가 정한" only once a standard was
+ * saved; the default's name before that (D-040); no owner while unknown.
+ */
+export function coachRowCaption(std: StandardState): string {
+  if (std.saved === true) return '내가 정한 정책 기준의 점검이에요.'
+  if (std.saved === false) return `${defaultStandardName(std)}으로 본 점검이에요.`
+  return '정책 기준의 점검이에요.'
+}
 
 export type CoachAttention = { name: string; count: string | number; unit?: string; caption: string; warn: boolean }
 
@@ -328,12 +349,15 @@ export type CoachAttention = { name: string; count: string | number; unit?: stri
  * is not something to check, and when every row has nothing to say the whole card goes. The
  * coin share and the missing cash are on the coach page; the home row stays one line.
  */
-export function coachAttention(d: Partial<CoachDiagnosis> | undefined): CoachAttention | undefined {
+export function coachAttention(
+  d: Partial<CoachDiagnosis> | undefined,
+  std: StandardState = UNKNOWN_STANDARD,
+): CoachAttention | undefined {
   if (!d) return undefined
   if (d.empty) return undefined
   const warns = (d.violations ?? []).filter((v) => v.severity === 'warn').length
   if (warns === 0) return undefined
-  return { name: '정책 위반', count: warns, unit: '건', caption: COACH_ROW_CAPTION_KO, warn: true }
+  return { name: '정책 위반', count: warns, unit: '건', caption: coachRowCaption(std), warn: true }
 }
 
 /** `SPY가 1% 움직일 때 평균 1.20% 움직였어요 (…)`: the slope in the trade currency, past year. */
@@ -368,8 +392,14 @@ export function checklistStateWord(state: ChecklistState): string | undefined {
 }
 
 const round1 = (v: number) => Math.round(v * 10) / 10
-/** Percentage points with a real minus sign, in words: `−30%포인트`. */
-const fmtPt = (v: number) => `${v < 0 ? '−' : ''}${Math.abs(round1(v))}%포인트`
+/**
+ * The room left under a cap, in words (ISSUE-085): "여유 5%포인트", and past the cap "최대보다
+ * 30%포인트 많아요" — never a negative room ("여유 −30%포인트").
+ */
+const roomPt = (v: number) => {
+  const r = round1(v)
+  return r < 0 ? `최대보다 ${Math.abs(r)}%포인트 많아요` : `여유 ${Math.abs(r)}%포인트`
+}
 
 /** Before a buy: room under the caps, the stop-loss total, cash and the kill switch. */
 export function preBuyChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): ChecklistItem[] {
@@ -380,7 +410,7 @@ export function preBuyChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): Checkl
     items.push({
       label: '한 종목 최대 비중까지 여유',
       state: againstLimit(top.weight_pct, top.cap_pct),
-      detail: `가장 큰 종목 ${displaySymbol(top.symbol)} ${pct1(top.weight_pct)} · 최대 ${top.cap_pct}% · 여유 ${fmtPt(room)}`,
+      detail: `가장 큰 종목 ${displaySymbol(top.symbol)} ${pct1(top.weight_pct)} · 최대 ${top.cap_pct}% · ${roomPt(room)}`,
     })
   }
   const total = d.total_risk_pct_equity
@@ -400,7 +430,7 @@ export function preBuyChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): Checkl
   items.push({
     label: '코인 전체 비중까지 여유',
     state: againstLimit(crypto, cryptoCap),
-    detail: `코인 전체 ${pct1(crypto)} · 최대 ${cryptoCap}% · 여유 ${fmtPt(cryptoCap - crypto)}`,
+    detail: `코인 전체 ${pct1(crypto)} · 최대 ${cryptoCap}% · ${roomPt(cryptoCap - crypto)}`,
   })
   items.push(
     d.cash_krw === null
@@ -419,8 +449,37 @@ export function preBuyChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): Checkl
 /** No holding under a sell review: worded with the chips' current names (ISSUE-074). */
 export const NO_SELL_REVIEW_KO = "'팔지 다시 볼 때'인 종목이 없어요(손절선 아래·고점에서 내려옴·60일 평균 아래 모두 없음)."
 
+/**
+ * The checklist line about the rule check, by whose rules they are (`GET /api/coach/presets`'
+ * `saved`, D-040): "내" only once a standard was saved, the default's name before that, nobody's
+ * while it is unknown.
+ */
+export function firedRulesLabel(std: StandardState): string {
+  if (std.saved === true) return '발동한 내 규칙'
+  if (std.saved === false) return `${defaultStandardName(std)}에서 걸린 규칙`
+  return '발동한 규칙'
+}
+
+/** The diagnosis with no violation, by whose policy it is (D-040). */
+export function noViolationsLine(std: StandardState): string {
+  if (std.saved === true) return '내 정책을 벗어난 항목이 없어요.'
+  if (std.saved === false) return `${defaultStandardName(std)}을 벗어난 항목이 없어요.`
+  return '정책 기준을 벗어난 항목이 없어요.'
+}
+
+/** Under the two checklists: what they are made of, by whose policy it is (D-040). */
+export function checklistSourceLine(std: StandardState): string {
+  const whose =
+    std.saved === true ? '내 정책과' : std.saved === false ? `${defaultStandardName(std)}의 정책과` : '정책과'
+  return `${whose} 규칙 점검에서 조합한 확인 목록이에요. 무엇을 살지 말지는 정하지 않습니다.`
+}
+
 /** While losing: what the rules say, the real drawdown against the tolerance, the switch, and the principle. */
-export function inLossChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): ChecklistItem[] {
+export function inLossChecklist(
+  d: CoachDiagnosis,
+  rules?: RuleCheckAll,
+  std: StandardState = UNKNOWN_STANDARD,
+): ChecklistItem[] {
   const items: ChecklistItem[] = []
   if (rules) {
     // Counted and worded by the same function as the home row and the chips (`reviewGroups`),
@@ -428,7 +487,7 @@ export function inLossChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): Checkl
     // stop line is a warning here; a trend-only review is a note, as its gray chip is.
     const sells = reviewGroups(rules.checks).filter((g) => g.kind !== 'add')
     items.push({
-      label: '발동한 내 규칙',
+      label: firedRulesLabel(std),
       state: sells.some((g) => g.kind === 'stop') ? 'over' : sells.length > 0 ? 'note' : 'inside',
       detail:
         sells.length > 0
@@ -436,7 +495,7 @@ export function inLossChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): Checkl
           : NO_SELL_REVIEW_KO,
     })
   } else {
-    items.push({ label: '발동한 내 규칙', state: 'unknown', detail: '규칙 점검 결과를 아직 받지 못했어요.' })
+    items.push({ label: firedRulesLabel(std), state: 'unknown', detail: '규칙 점검 결과를 아직 받지 못했어요.' })
   }
   const actual = d.risk.actual
   const tolerance = Number(d.policy.drawdown_tolerance_pct)
@@ -445,7 +504,8 @@ export function inLossChecklist(d: CoachDiagnosis, rules?: RuleCheckAll): Checkl
       ? {
           label: DRAWDOWN_LINE_KO,
           state: againstLimit(actual.current_drawdown_pct, tolerance),
-          detail: `지금 고점 대비 −${pct1(actual.current_drawdown_pct)} · 견딜 수 있는 하락 −${tolerance}% (입금을 뺀 실제 추이 기준)`,
+          // "견딜 수 있는 하락 20%" with no minus, one way across the app (lib/standard.ts `standardFigure`).
+          detail: `지금 고점 대비 −${pct1(actual.current_drawdown_pct)} · 견딜 수 있는 하락 ${tolerance}% (입금을 뺀 실제 추이 기준)`,
         }
       : // Not computed (mis-priced trades, a refused curve, too short): the server's reason as
         // it is, as "could not check" rather than a pass or a warning.

@@ -22,6 +22,7 @@ import math
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime, timedelta
+from decimal import ROUND_FLOOR, Decimal
 from typing import TYPE_CHECKING, Literal
 
 import numpy as np
@@ -143,7 +144,7 @@ REMAINDER_ZERO_NOTE_KO = (
 )
 TWR_NEGATIVE_VALUE_KO = "{day}: 평가액이 음수라 입금을 뺀 수익 흐름을 계산할 수 없습니다"
 TWR_RETURN_FLOOR_KO = (
-    "{day}: 입금을 뺀 수익률이 -100% 이하라 입금을 뺀 수익 흐름을 계산할 수 없습니다"
+    "{day}: 입금을 뺀 수익률이 −100% 이하라 입금을 뺀 수익 흐름을 계산할 수 없습니다"
     "(단가가 틀린 거래가 있는지 거래 페이지에서 확인해 주세요)"
 )
 # "사기 전 확인" (`pretrade_check`): the buy the user types in against their own policy.
@@ -327,7 +328,77 @@ def _to_date(d: object) -> date:
 
 
 def _fmt_pct(x: float, digits: int = 1) -> str:
-    return f"{x:.{digits}f}%"
+    """A percentage as the sentences print it. The figures passed here are shares (never
+    signed on purpose); float noise below zero reads "0.0%", not "-0.0%", and a real negative
+    gets the Unicode minus, never an ASCII dash before a number (ISSUE-085)."""
+    text = f"{abs(x):.{digits}f}"
+    return f"−{text}%" if x < 0 and float(text) != 0.0 else f"{text}%"
+
+
+def band_pt_ko(band: float) -> str:
+    """A rebalance band as the sentences print it ("5", "2.5", "0", never "1e-05"). The
+    drift words compare their rounded gap against this same text (`drift_pt_ko`)."""
+    text = f"{band:.6f}".rstrip("0").rstrip(".")
+    return text or "0"
+
+
+# Digits the drift words may use before they fall back to words (ISSUE-082): "10.04%포인트"
+# is still readable, "10.0004%포인트" is not.
+_DRIFT_DIGITS = (1, 2)
+
+
+def drift_pt_ko(
+    drift: float, target_pct: float, band: float | None = None, *, inside: bool | None = None
+) -> str:
+    """How far a class weight is from its target, in words rather than a sign (an ASCII
+    "-11.9%포인트" read as a dash): "목표 70.0%보다 11.9%포인트 적어요" / "… 많아요".
+
+    With `band` (the "허용 ±N%포인트" printed beside it) the words never read against the
+    verdict `inside` (`abs(drift) <= band + PCT_TOL` unless the caller passes its own,
+    ISSUE-082). "같아요" is for a gap within PCT_TOL only; an inside gap that rounds to 0.0 is
+    "거의 같아요". An inside gap is printed at no more than the band text (one more digit if
+    rounding pushed it past, else the gap rounded down to the band text's decimals). An
+    outside gap is printed above the band text (one more digit: "10.04%포인트"), else in
+    words: "N%포인트 넘게 많아요", or "조금 많아요" against a band of 0.
+
+    Without `band` (no verdict beside it) the gap is printed to one digit, "같아요" within
+    PCT_TOL and "거의 같아요" when it rounds to 0.0."""
+    target = _fmt_pct(target_pct)
+    gap = abs(drift)
+    word = "많아요" if drift > 0 else "적어요"
+    if band is None:
+        if gap <= PCT_TOL:
+            return f"목표 {target}와 같아요"
+        size = f"{gap:.1f}"
+        if float(size) == 0.0:
+            return f"목표 {target}와 거의 같아요"
+        return f"목표 {target}보다 {size}%포인트 {word}"
+    if inside is None:
+        inside = gap <= band + PCT_TOL
+    band_text = band_pt_ko(band)
+    shown_band = float(band_text)
+    if inside:
+        if gap <= PCT_TOL:
+            return f"목표 {target}와 같아요"
+        for digits in _DRIFT_DIGITS:
+            size = f"{gap:.{digits}f}"
+            if float(size) == 0.0:
+                return f"목표 {target}와 거의 같아요"
+            if float(size) <= shown_band:
+                return f"목표 {target}보다 {size}%포인트 {word}"
+        # A band with three or more decimals that both roundings pass: the gap rounded down
+        # to the band text's decimals, never above the gap nor the band (12.585 against
+        # ±12.589 is "12.585", not the band's "12.589").
+        places = Decimal(1).scaleb(-max(len(band_text.partition(".")[2]), 1))
+        floored = min(Decimal(repr(gap)).quantize(places, ROUND_FLOOR), Decimal(band_text))
+        return f"목표 {target}보다 {floored:f}%포인트 {word}"
+    for digits in _DRIFT_DIGITS:
+        size = f"{gap:.{digits}f}"
+        if float(size) > shown_band:
+            return f"목표 {target}보다 {size}%포인트 {word}"
+    if shown_band == 0.0:
+        return f"목표 {target}보다 조금 {word}"
+    return f"목표 {target}보다 {band_text}%포인트 넘게 {word}"
 
 
 def window_label_ko(name: str) -> str:
@@ -1722,14 +1793,15 @@ def violations(
         if target is None or now is None:
             continue
         drift = now - target
-        if abs(drift) > policy.rebalance_band_pt + EPS:
+        band = policy.rebalance_band_pt
+        if abs(drift) > band + EPS:
+            gap_ko = drift_pt_ko(drift, target, band, inside=False)
             out.append(
                 _violation(
                     "class_drift",
                     "warn",
-                    f"{CLASS_LABELS_KO[cls]} 비중 {_fmt_pct(now)}가 목표 {_fmt_pct(target)}에서 "
-                    f"{drift:+.1f}%포인트 벗어났어요"
-                    f"(허용 ±{policy.rebalance_band_pt:g}%포인트)",
+                    f"{CLASS_LABELS_KO[cls]} 비중 {_fmt_pct(now)} · {gap_ko} "
+                    f"(허용 ±{band_pt_ko(band)}%포인트)",
                     now,
                     target,
                     cls,
@@ -1884,13 +1956,14 @@ def _held_buy_risk(basis: StopBasis, buy_krw: float, cut_pct: float) -> tuple[fl
 @dataclass(frozen=True)
 class PretradeItem:
     """One line of the before-buy check. `status`: "ok" (inside the policy), "warn" (inside
-    but in the last tenth before the limit; for `class_drift`, outside the band but nearer
-    the target than before the buy; `below_stop` is always "warn"), "over" (outside the
-    policy), "unknown" (an input is missing, so nothing is compared). `value` and `limit`
-    share a unit: percent of the base for the caps, class weights (limit = the class
-    target) and the stop-line risk; KRW for `cash` (value = the buy, limit = the recorded
-    cash); both None for `below_stop`. `subject` is the asset class of a `class_drift` line
-    and the symbol of `position_cap` and `below_stop`.
+    but in the last tenth before the limit; `class_drift` has no "warn": outside its band
+    after the buy is "over" even when the buy brings it nearer, which `effect` says;
+    `below_stop` is always "warn"), "over" (outside the policy), "unknown" (an input is
+    missing, so nothing is compared). `value` and `limit` share a unit: percent of the
+    base for the caps, class weights (limit = the class target) and the stop-line risk;
+    KRW for `cash` (value = the buy, limit = the recorded cash); both None for
+    `below_stop`. `subject` is the asset class of a `class_drift` line and the symbol of
+    `position_cap` and `below_stop`.
 
     `status` describes the state after the buy; the next two say what the buy itself did.
     `status_before` is the status the same check has on today's book, before the buy
@@ -1983,8 +2056,8 @@ class PretradeCheck:
       counted: this says what could be compared, the unknown lines stay in `checks`.
     - `already_outside`: how many checks were outside the policy before the buy and still
       are after it, without the buy making them worse (caps, stop-line total: "over" before
-      and after; `class_drift`: outside its band before and after, so a line that is "warn"
-      because it ends nearer its target counts too).
+      and after; `class_drift`: outside its band before and after, so a line the buy brings
+      nearer its target but leaves outside counts too).
     No number in the answer is ever NaN or infinite: `pretrade_check` raises ValueError
     instead of returning one.
     """
@@ -2061,7 +2134,10 @@ _STATUS_RANK: dict[str, int] = {"ok": 0, "unknown": 1, "warn": 2, "over": 3}
 
 
 def _won(x: float) -> str:
-    return f"{x:,.0f}원"
+    """A won amount; the amounts passed here are not signed on purpose, so float noise below
+    zero reads "0원" and a real negative the Unicode minus, never "-0원" (ISSUE-085)."""
+    text = f"{abs(x):,.0f}"
+    return f"−{text}원" if x < 0 and text != "0" else f"{text}원"
 
 
 def _won_excess(x: float) -> str:
@@ -2217,10 +2293,11 @@ def pretrade_check(
       a buy of exactly `room_krw` lands on the cap and is not over. "warn" starts strictly
       above `near` (90%) of the limit: exactly 90% is still "ok", exactly on the limit is
       "warn".
-    - `class_drift`: a drift of exactly the band is inside ("ok"). Outside the band it is
-      "warn" when the absolute distance to the target is smaller than before the buy, else
-      "over"; passing through the target to the far side counts as nearer when that
-      distance is smaller (+10 → −8 is "warn", +10 → −10 is "over").
+    - `class_drift`: a drift of exactly the band is inside ("ok"); outside the band after the
+      buy it is "over", nearer the target than before or not ("warn" is "기준 가까움", inside
+      the limit). Nearer is `effect` "better" (|after − target| smaller than before by more
+      than `PCT_TOL`); passing through the target to the far side counts as nearer when that
+      distance is smaller (+10 → −8 is "better", +10 → −10 is "same"), both "over".
     - With no holdings and no cash record `room_krw` is 0: any buy is 100% of the book. A
       cap of 100% gives `room_krw = None`.
     - A negative `room_after_krw` is how much this buy exceeds the largest buy that stays
@@ -2390,7 +2467,8 @@ def pretrade_check(
     if room is not None and room_after is not None:
         # Keyed on the statuses, so the words never contradict them over float noise.
         if _limit_status(weight_after, cap_pct, near_share) != "over":
-            detail += f" · 최대까지 {_won(room_after if room_after > 0 else 0.0)} 남음"
+            # "산 뒤": the room after this buy (the screen's head line is the room before it).
+            detail += f" · 산 뒤 최대까지 {_won(room_after if room_after > 0 else 0.0)} 남음"
         elif _limit_status(weight_before, cap_pct, near_share) == "over":
             # Above the cap before the buy: this one is won above the cap at today's equity.
             detail += f" · 지금도 최대보다 {_won_excess(max(-room, 0.0))} 많음"
@@ -2436,16 +2514,17 @@ def pretrade_check(
         inside = abs(drift) <= band + PCT_TOL
         inside_before = abs(drift_before) <= band + PCT_TOL
         classes.append(ClassAfter(cls, label, was, now, target, drift, inside))
-        status: CheckStatus = "ok"
-        if not inside:
-            status = "warn" if abs(drift) < abs(drift_before) - PCT_TOL else "over"
+        # Outside the band after the buy is "over", nearer the target or not: "warn" reads
+        # "기준 가까움" (inside, near the limit), which an outside line is not. That the buy
+        # brings it nearer is `effect` "better" and the text's tail (`_origin_note`).
+        status: CheckStatus = "ok" if inside else "over"
         add(
             "class_drift",
             status,
             "ok" if inside_before else "over",
             _effect(abs(drift_before), abs(drift)),
-            f"{label} 사면 {_fmt_pct(now)} · 목표 {_fmt_pct(target)} · "
-            f"차이 {drift:+.1f}%포인트 (허용 ±{band:g}%포인트, 지금 {_fmt_pct(was)})",
+            f"{label} 사면 {_fmt_pct(now)} · {drift_pt_ko(drift, target, band, inside=inside)} "
+            f"(허용 ±{band_pt_ko(band)}%포인트, 지금 {_fmt_pct(was)})",
             now,
             target,
             cls,
@@ -2845,7 +2924,10 @@ def averaging_down_below_cut(
                 _flag(
                     "averaging_down_below_cut",
                     t,
-                    f"평균단가보다 {drop:.1f}% 아래(손절선 −{cut:g}%)에서 추가 매수했습니다",
+                    # The fall in words, not a signed number: "-27.4% 아래" read as a
+                    # dash and said "below" twice (ISSUE-085).
+                    f"평균단가보다 {abs(drop):.1f}% 낮은 가격(손절선 −{cut:g}%)에서 "
+                    "추가 매수했습니다",
                     drop,
                 )
             )
@@ -2954,7 +3036,9 @@ def quick_rebuy_after_loss(trades: Iterable[TradeView], days: int = 10) -> list[
                     _flag(
                         "quick_rebuy_after_loss",
                         buy,
-                        f"{loss:.1f}%로 손실 매도한 {gap}일 뒤 같은 종목을 다시 샀습니다",
+                        # The loss in words, not "-12.3%로" (ASCII dash, ISSUE-085).
+                        f"평균단가보다 {abs(loss):.1f}% 낮은 가격에 손실 매도한 {gap}일 뒤 "
+                        "같은 종목을 다시 샀습니다",
                         float(gap),
                     )
                 )
@@ -2970,7 +3054,7 @@ PRICE_FACTS_YEAR_DAYS = 365
 PRICE_FACTS_FLAT_PCT = 0.05
 PRICE_FACTS_CAVEAT_KO = "지난 종가로 계산한 사실이에요. 과거는 미래를 보장하지 않습니다."
 PRICE_FACTS_SHORT_KO = "지난 시세가 {n}일치뿐이라 계산하지 못했어요({need}일치가 있어야 해요)"
-PRICE_FACTS_PARTIAL_KO = "1년치 시세가 없어 {first}부터 있는 시세로 계산했어요"
+PRICE_FACTS_PARTIAL_KO = "1년치 시세가 없어 {first}부터 있는 시세로 계산했어요."
 PRICE_FACTS_CHASING_TERM_KO = "급등 뒤 매수"
 
 
@@ -3057,7 +3141,7 @@ def chasing_sentence_ko(
 # the won one (`price_facts(..., closes_trade=...)`).
 PRICE_FACTS_BASIS_KO = (
     "오르내림(%)은 이 종목을 거래하는 통화의 가격으로 계산했어요(습관 점검과 같아요). "
-    "원화 금액은 그날 환율로 바꾼 값이에요"
+    "원화 금액은 그날 환율로 바꾼 값이에요."
 )
 
 
@@ -3571,6 +3655,7 @@ __all__ = [
     "DAY_UNIT_KO",
     "day_unit_ko",
     "display_symbol",
+    "drift_pt_ko",
     "is_imported",
     "PRESETS",
     "PRESET_NAMES",

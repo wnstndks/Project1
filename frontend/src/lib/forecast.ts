@@ -183,6 +183,13 @@ export const NO_EDGE_TERM_KO = '우위 없음'
 export const NO_EDGE_LINE_KO =
   '이 앱의 예측은 가격이 위로 갈지 아래로 갈지를 단순한 통계 기준보다 잘 맞힌다는 것을 아직 보여 주지 못했어요. 그래서 숫자와 범위는 아래에 접어 두었어요.'
 
+/**
+ * Under the training button while a run goes. The job's log lines are for the engineer (English,
+ * settings, file paths), so a line is shown only when it is a plain Korean sentence
+ * (`isReadableKorean`, lib/errorText.ts) and this one stands in for the rest (ISSUE-079).
+ */
+export const TRAINING_PROGRESS_KO = '예측 모델을 학습하는 중이에요. 몇 분 걸릴 수 있어요'
+
 /** Under the chart when the fan is folded away. */
 export const BAND_FOLDED_KO = "예측 범위는 아래 '이 예측, 믿을 만한가요?' 안에 접어 두었어요."
 

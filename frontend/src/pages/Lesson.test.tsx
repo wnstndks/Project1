@@ -69,6 +69,7 @@ const week: LearnWeek = {
   errors: [],
   caveats: [],
   disclaimer_ko: '투자 조언이 아닙니다.',
+  standard_saved: true,
 }
 
 type Q<T> = { data?: T; error?: unknown; isLoading?: boolean }

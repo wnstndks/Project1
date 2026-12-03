@@ -3,6 +3,9 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { RuleCheck, RuleCheckAll } from '../api/client'
+import { RULE_HISTORY_MISSING_KO, RULE_SKIPPED_KO } from '../lib/rules'
+import type { StandardState } from '../lib/standard'
+import { ownStandardClaims } from '../testing/ownStandardWords'
 import { RuleCard } from './RuleCard'
 
 // Demo numbers only: a $100 stock bought at $100 and a won coin, nothing from a real account.
@@ -162,8 +165,12 @@ const data: RuleCheckAll = {
   checked_at: '2026-10-23T01:00:00',
 }
 
+// `GET /api/coach/presets`' `saved` (D-040): a saved standard unless a test says otherwise.
+const standard: { state: StandardState } = { state: { saved: true, defaultLabel: '보통' } }
+
 vi.mock('../api/hooks', () => ({
   useRuleCheck: () => ({ data, error: null }),
+  useStandardState: () => standard.state,
 }))
 
 function renderCard(symbol: string, fx?: number) {
@@ -289,9 +296,10 @@ describe('RuleCard', () => {
     expect(document.body.textContent).not.toContain('0.0%포인트')
   })
 
-  it('reports a skipped symbol with the engine reason', () => {
+  it('reports a skipped symbol in plain words, never the engine reason (ISSUE-084)', () => {
     renderCard('CCC')
-    expect(screen.getByText(/점검하지 못했습니다: avg_cost and price/)).toBeInTheDocument()
+    expect(screen.getByText(RULE_SKIPPED_KO)).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain('avg_cost')
     // Held, though its rules could not be checked: the before-buy check is still one tap away.
     expect(screen.getByRole('link', { name: '더 사기 전에 확인 ›' })).toHaveAttribute('href', '/pretrade?symbol=CCC')
   })
@@ -309,7 +317,7 @@ describe('RuleCard', () => {
 
   it('drops "더" from the link for a symbol that is not held yet', () => {
     renderCard('ZZZ')
-    expect(screen.getByText('이 종목의 규칙 점검 결과가 없습니다.')).toBeInTheDocument()
+    expect(screen.getByText('이 종목의 규칙 점검 결과가 없어요.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '사기 전에 확인 ›' })).toHaveAttribute('href', '/pretrade?symbol=ZZZ')
     expect(screen.queryByRole('link', { name: '더 사기 전에 확인 ›' })).toBeNull()
   })
@@ -338,5 +346,59 @@ describe('RuleCard', () => {
     renderCard('AAA', 1400)
     const stockFold = screen.getByText('다른 손절선 보기').closest('details') as HTMLElement
     expect(within(stockFold).getByText(/최근 60거래일 중 가장 높았던 값/)).toBeInTheDocument()
+  })
+
+  it('names the default standard, never "내가 정한", before one was chosen, and nobody while unknown (D-040)', () => {
+    try {
+      standard.state = { saved: false, defaultLabel: '보통' }
+      renderCard('AAA', 1400)
+      expect(screen.getByText(/규칙 점검은 예측이 아니라 기본 기준\(보통\)으로 점검한 결과예요/)).toBeInTheDocument()
+      expect(screen.getByText('그대로 두기')).toHaveAttribute('title', '기본 기준(보통)으로 점검한 결과예요. 예측이 아닙니다.')
+      expect(document.body.textContent).not.toContain('내가 정한')
+      cleanup()
+      standard.state = { saved: null, defaultLabel: '보통' }
+      renderCard('AAA', 1400)
+      expect(screen.getByText(/규칙 점검은 예측이 아니라 정해 둔 손절·추매 규칙의 결과예요/)).toBeInTheDocument()
+      expect(screen.getByText('그대로 두기')).toHaveAttribute('title', '규칙 점검 결과예요. 예측이 아닙니다.')
+      expect(document.body.textContent).not.toContain('내가 정한')
+      cleanup()
+      standard.state = { saved: true, defaultLabel: '보통' }
+      renderCard('AAA', 1400)
+      expect(screen.getByText('그대로 두기')).toHaveAttribute('title', '내가 정한 규칙의 점검 결과예요. 예측이 아닙니다.')
+    } finally {
+      standard.state = { saved: true, defaultLabel: '보통' }
+    }
+  })
+})
+
+describe('RuleCard problem lines (ISSUE-084)', () => {
+  afterEach(() => cleanup())
+
+  it("shows the server's plain history sentence, and a fixed line instead of an old raw one", () => {
+    const plain = '지난 시세를 지금 받지 못해 지금 가격으로만 점검했어요. 잠시 뒤 다시 확인해 주세요.'
+    data.checks.push({ ...stock, symbol: 'YYY', history_error: plain }, { ...stock, symbol: 'ZZZ', history_error: 'KRW-ZZZ: 시세를 받지 못했습니다 (MarketDataError)' })
+    try {
+      renderCard('YYY')
+      expect(screen.getByText(plain)).toBeInTheDocument()
+      cleanup()
+      renderCard('ZZZ')
+      expect(screen.getByText(RULE_HISTORY_MISSING_KO)).toBeInTheDocument()
+      expect(document.body.textContent).not.toMatch(/MarketDataError|KRW-ZZZ/)
+    } finally {
+      data.checks.splice(-2, 2)
+    }
+  })
+
+  it('claims no rule as the reader\'s own on the asset page card before a standard was chosen (ISSUE-081)', () => {
+    try {
+      standard.state = { saved: false, defaultLabel: '보통' }
+      for (const symbol of ['AAA', 'BBB-USD', 'DDD', 'CCC']) {
+        renderCard(symbol, 1400)
+        expect(ownStandardClaims(document.body.textContent ?? ''), symbol).toEqual([])
+        cleanup()
+      }
+    } finally {
+      standard.state = { saved: true, defaultLabel: '보통' }
+    }
   })
 })

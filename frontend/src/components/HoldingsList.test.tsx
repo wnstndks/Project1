@@ -14,7 +14,7 @@ import { HoldingsCard, HoldingsList } from './HoldingsList'
 const RULE_CHECKS = {
   checks: [
     { symbol: 'AAA', status: 'cut', chip_ko: '팔지 다시 볼 때', label_ko: '손절선 아래', triggers: [{ code: 'cut_loss' }] },
-    { symbol: 'BBB-USD', status: 'hold', chip_ko: '관망', label_ko: '관망', triggers: [] },
+    { symbol: 'BBB-USD', status: 'hold', chip_ko: '그대로 두기', label_ko: '그대로 두기', triggers: [] },
     { symbol: 'CCC', status: 'cut', chip_ko: '팔지 다시 볼 때', label_ko: '60일 평균 아래', triggers: [{ code: 'below_ma' }] },
   ],
 }
@@ -22,6 +22,8 @@ const RULE_CHECKS = {
 const rules = vi.hoisted(() => ({ data: undefined as unknown }))
 /** What the kinds hook answers, and the symbols each call asked for. */
 const kinds = vi.hoisted(() => ({ data: undefined as unknown, asked: [] as string[][] }))
+/** `GET /api/coach/presets`' `saved` (D-040): not chosen yet unless a test says otherwise. */
+const standard = vi.hoisted(() => ({ saved: false as boolean | null }))
 
 // As the server sends them (synthetic): a stock with its sector line, a coin the server has no
 // line for (its name stands in), and a 3x fund with the daily-reset caution.
@@ -40,6 +42,8 @@ vi.mock('../api/hooks', () => ({
     kinds.asked.push([...symbols])
     return { data: kinds.data, error: null }
   },
+  // Whose rules the chip's hover text names.
+  useStandardState: () => ({ saved: standard.saved, defaultLabel: '보통' }),
 }))
 
 function holding(over: Partial<Holding>): Holding {
@@ -146,6 +150,7 @@ beforeEach(() => {
   rules.data = RULE_CHECKS
   kinds.data = KINDS
   kinds.asked = []
+  standard.saved = false
 })
 
 afterEach(() => {
@@ -168,7 +173,7 @@ describe('HoldingsList', () => {
     expect(avatar).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('shows only what a beginner reads first: the name, what it is worth now, the P&L and the weight', () => {
+  it('shows only what a beginner reads first: the name, what it is worth now, the P&L, the weight and my average cost', () => {
     renderList()
     for (const scope of [phone(items()[0]), wide(items()[0])]) {
       expect(named(scope, '평가금액')).toHaveTextContent('평가금액 $1,300.00')
@@ -178,8 +183,8 @@ describe('HoldingsList', () => {
       const weight = scope.querySelector('[data-slot="weight"]') as HTMLElement
       expect(weight.textContent?.replace(/\s+/g, ' ').trim()).toBe('비중 50%')
       expect(weight.className).not.toMatch(/gain|loss|warn|accent/)
-      // Price, my cost, the money put in and the quantity are on the asset page.
-      expect(scope.textContent).not.toMatch(/현재가|내 단가|매입금액|수량|전일 대비/)
+      // The money put in and the quantity are on the asset page; the cost is named "평균단가" only.
+      expect(scope.textContent).not.toMatch(/내 단가|평단|평균 단가|매입금액|수량|전일 대비/)
     }
     expect(phone(items()[2]).querySelector('[data-slot="weight"]')).toHaveTextContent('비중 20%')
   })
@@ -241,14 +246,14 @@ describe('HoldingsList', () => {
     expect(within(items()[0]).queryByTestId('kind-caution')).toBeNull()
   })
 
-  it('gives every phone row the same three lines, whatever the lengths of its numbers', () => {
+  it('gives every phone row the same four lines, whatever the lengths of its numbers', () => {
     rules.data = LAYOUT_RULE_CHECKS
     renderIn('KRW', <HoldingsList holdings={layoutHoldings()} />)
     const blocks = items().map(phone)
     expect(blocks.length).toBeGreaterThanOrEqual(5)
     const shape = (block: HTMLElement) => Array.from(block.children, (line) => ({ classes: line.className, cells: line.children.length }))
     const first = shape(blocks[0])
-    expect(first).toHaveLength(3)
+    expect(first).toHaveLength(4)
     for (const block of blocks) {
       expect(shape(block)).toEqual(first)
       // What the screen check measures in a real browser: these rows must all be one height.
@@ -266,6 +271,7 @@ describe('HoldingsList', () => {
     expect(header.getByText(HOLDINGS_TEXT.valueColumn)).toBeInTheDocument()
     expect(header.getByText(HOLDINGS_TEXT.nameColumn)).toBeInTheDocument()
     expect(header.getByText(HOLDINGS_TEXT.weightColumn)).toBeInTheDocument()
+    expect(header.getByText(HOLDINGS_TEXT.costColumn)).toBeInTheDocument()
     expect(header.getByText(HOLDINGS_TEXT.sparkColumn)).toHaveClass('hidden', 'lg:block')
     expect(items()[0].querySelector('polyline')).not.toBeNull()
     expect(items()[1].querySelector('polyline')).toBeNull()
@@ -287,12 +293,12 @@ describe('HoldingsList', () => {
     for (const scope of [phone, wide]) {
       expect(within(scope(items()[0])).getByText('손절선 아래')).toHaveClass('bg-warn-soft', 'text-warn')
     }
-    expect(container.textContent).not.toMatch(/관망|60일 평균 아래|고점에서 내려옴|더 살지 볼 때|추매 검토|팔지 다시 볼 때/)
+    expect(container.textContent).not.toMatch(/관망|그대로 두기|60일 평균 아래|고점에서 내려옴|더 살지 볼 때|추매 검토|팔지 다시 볼 때/)
     cleanup()
     rules.data = LAYOUT_RULE_CHECKS
     const layout = renderIn('KRW', <HoldingsList holdings={layoutHoldings()} />).container
     expect(within(layout).getAllByText('손절선 아래')).toHaveLength(2) // CCC, phone and wide
-    expect(layout.textContent).not.toMatch(/관망|60일 평균 아래|고점에서 내려옴|더 살지 볼 때|추매 검토/)
+    expect(layout.textContent).not.toMatch(/관망|그대로 두기|60일 평균 아래|고점에서 내려옴|더 살지 볼 때|추매 검토/)
   })
 
   it('keeps the wording rules in everything it writes, tooltips included', () => {
@@ -356,5 +362,83 @@ describe('HoldingsCard', () => {
     renderCard()
     fireEvent.click(screen.getByRole('radio', { name: '변동순' }))
     expect(order()).toEqual(['/assets/CCC', '/assets/AAA', '/assets/BBB-USD'])
+  })
+})
+
+describe('HoldingsList rule chip hover text (D-040)', () => {
+  const titles = () => Array.from(document.querySelectorAll('[title]'), (el) => el.getAttribute('title'))
+
+  it('names the default standard before one was chosen, never "내가 정한"', () => {
+    renderList()
+    // The stop-line chip on AAA, in the phone and the wide row.
+    expect(titles()).toEqual(['기본 기준(보통)으로 점검한 결과예요. 예측이 아닙니다.', '기본 기준(보통)으로 점검한 결과예요. 예측이 아닙니다.'])
+  })
+
+  it('says "내가 정한" once a standard was saved, and names nobody while it is unknown', () => {
+    standard.saved = true
+    renderList()
+    expect(new Set(titles())).toEqual(new Set(['내가 정한 규칙의 점검 결과예요. 예측이 아닙니다.']))
+    cleanup()
+    standard.saved = null
+    renderList()
+    expect(new Set(titles())).toEqual(new Set(['규칙 점검 결과예요. 예측이 아닙니다.']))
+  })
+})
+
+describe('HoldingsList average cost (user request 2026-12-02)', () => {
+  const slotText = (scope: HTMLElement, slot: string) =>
+    (scope.querySelector(`[data-slot="${slot}"]`) as HTMLElement).textContent?.replace(/\s+/g, ' ').trim()
+
+  it('shows my average cost beside the price now, named on the phone and under a column name from sm up', () => {
+    renderList()
+    expect(slotText(phone(items()[0]), 'avg-cost')).toBe('평균단가 $80.00')
+    expect(slotText(phone(items()[0]), 'price')).toBe('현재가 $100.00')
+    // The wide row says the same names to a screen reader; the eye reads them in the column name.
+    expect(slotText(wide(items()[0]), 'avg-cost')).toBe('평균단가 $80.00')
+    expect(slotText(wide(items()[0]), 'price')).toBe('현재가 $100.00')
+    expect(HOLDINGS_TEXT.costColumn).toBe(`${HOLDINGS_TEXT.avgCost} · ${HOLDINGS_TEXT.price}`)
+  })
+
+  it("takes the won average cost from the backend (each trade date's rate), never dollars times today's rate", () => {
+    renderList('KRW')
+    for (const scope of [phone(items()[0]), wide(items()[0])]) {
+      // Here 80 x today's 1,400 happens to equal the server's value too; CCC below tells them apart.
+      expect(slotText(scope, 'avg-cost')).toBe('평균단가 112,000원')
+      expect(slotText(scope, 'price')).toBe('현재가 140,000원')
+    }
+    const ccc = items()[2]
+    // CCC's dollar cost is 110 at a 1,400 rate (154,000 won); the server's won cost is 112,000.
+    expect(slotText(phone(ccc), 'avg-cost')).toBe('평균단가 112,000원')
+  })
+
+  it('draws the average cost and the price in neutral grey: no gain or loss colour, no arrow', () => {
+    renderList()
+    for (const li of items()) {
+      for (const scope of [phone(li), wide(li)]) {
+        for (const slot of ['avg-cost', 'price']) {
+          const el = scope.querySelector(`[data-slot="${slot}"]`) as HTMLElement
+          expect(el.outerHTML).not.toMatch(/gain|loss|warn|accent/)
+          expect(el.textContent).not.toMatch(/[▲▼+]/)
+        }
+      }
+    }
+  })
+
+  it('keeps the cost check under the suspicious row as it was', () => {
+    renderList()
+    expect(slotText(phone(items()[1]), 'avg-cost')).toBe('평균단가 $2.00')
+    expect(within(items()[1]).getByRole('link', { name: HOLDINGS_TEXT.costCheckLink })).toHaveClass('text-warn')
+  })
+
+  it('explains the word once under the list, as a term card outside every row link', () => {
+    renderList()
+    const note = screen.getByTestId('cost-note')
+    expect(note.closest('a')).toBeNull()
+    expect(note.closest('li')).toBeNull()
+    const term = within(note).getByRole('button', { name: /평균단가/ })
+    expect(term).toHaveAttribute('aria-expanded', 'false')
+    expect(note.textContent).toContain('내가 산 값의 평균')
+    // One card for the list, not one per row.
+    expect(screen.getAllByTestId('cost-note')).toHaveLength(1)
   })
 })

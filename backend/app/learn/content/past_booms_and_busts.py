@@ -8,8 +8,9 @@ institution that states the same figure. Recovery is the first close at or above
 after the trough, counted in calendar days from the peak and written the way the card writes it
 (`frontend/src/lib/stress.ts` `durationKo`). Index figures are price indexes, dividends left out.
 
-The lesson says that this app is testing timing rules on past data, and nothing more: no result
-is claimed for them.
+The lesson says that this app tested timing rules on past data (season, election cycle, boom
+overheating: S3-S5, scored 2026-11-27 and all rejected in docs/dev/STRATEGIES.md) and that none
+beat simply holding, with no rule names or return figures, so it says nothing about when to trade.
 """
 
 from app.learn.model import Lesson, Question, Reference, Section
@@ -75,9 +76,10 @@ LESSON = Lesson(
                 "내릴 수 있습니다.",
                 "하락의 깊이와 회복 기간은 매번 달랐습니다. 3년이 안 걸린 때도, 7년이 넘게 "
                 "걸린 때도 있었습니다. 과거 숫자는 미래를 알려 주지 않습니다[7].",
-                "이 앱도 과거 자료로 '언제 줄이고 언제 다시 채울지' 같은 시점 규칙을 시험하고 "
-                "있습니다. 아직 결과가 나오지 않았으므로, 이 강의는 어떤 규칙이 통했다고 "
-                "말하지 않습니다.",
+                "이 앱도 과거 자료로 계절, 선거 주기, 붐 과열에 맞춰 '언제 줄이고 언제 다시 "
+                "채울지' 정하는 시점 규칙을 시험했습니다. 세 규칙 모두 그냥 계속 들고 있는 "
+                "것보다 낫다는 기준을 넘지 못했습니다. 그래서 이 강의는 언제 줄이고 언제 "
+                "늘릴지를 말하지 않습니다.",
             ),
             callout_ko=(
                 "시점을 맞히려 하기보다, 그런 하락이 왔을 때 견딜 수 있을 만큼만 담는 쪽을 "

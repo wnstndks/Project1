@@ -243,7 +243,7 @@ def test_currency_rules(client):
     krw_trade(client, "SOL", "1", "200000")
     usd = buy(client, "SOL", 1, 150, asset_type="crypto")
     assert usd.status_code == 422
-    assert "mixed" in usd.json()["detail"]
+    assert "함께 넣을 수 없어요" in usd.json()["detail"]
 
 
 def test_history_values_krw_coins_in_won(client):

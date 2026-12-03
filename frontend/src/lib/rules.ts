@@ -7,7 +7,9 @@
  * settings form into the request body.
  */
 import type { RuleCheck, RuleCheckAll, RuleSettings, RuleSettingsInput } from '../api/client'
+import { isReadableKorean } from './errorText'
 import { formatKrw, formatPct, formatUsd } from './format'
+import { defaultStandardName, type StandardState, UNKNOWN_STANDARD } from './standard'
 
 export type RuleStatus = 'cut' | 'add' | 'hold'
 
@@ -268,8 +270,21 @@ export function blockedPhrase(labels: string[]): string | undefined {
   return labels.length ? `추가 매수 보류: ${labels.join(', ')}` : undefined
 }
 
-/** Always shown with the count: a rule check is the user's own rule, not a signal (D-027). */
-export const RULES_ROW_CAPTION_KO = '내가 정한 규칙의 점검 결과예요'
+/**
+ * Always shown with the count: a rule check is a check of set rules, not a signal (D-027). Whose
+ * rules follows `GET /api/coach/presets`' `saved` (D-040): "내가 정한" only once the user saved a
+ * standard, the default's name before that, no owner while unknown.
+ */
+export function rulesRowCaption(std: StandardState): string {
+  if (std.saved === true) return '내가 정한 규칙의 점검 결과예요'
+  if (std.saved === false) return `${defaultStandardName(std)}으로 점검한 결과예요`
+  return '규칙 점검 결과예요'
+}
+
+/** The chip's hover text, by the same rule: what it is, whose rules, and that it is not a forecast. */
+export function ruleChipTitle(std: StandardState): string {
+  return `${rulesRowCaption(std)}. 예측이 아닙니다.`
+}
 
 export type RulesAttention = {
   name: string
@@ -292,6 +307,7 @@ export type RulesAttention = {
  */
 export function rulesAttention(
   data: { checks: RuleChipInput[]; total_risk_pct_equity?: RuleCheckAll['total_risk_pct_equity'] } | undefined,
+  std: StandardState = UNKNOWN_STANDARD,
 ): RulesAttention | undefined {
   if (!data) return undefined
   const [lead, ...others] = reviewGroups(data.checks)
@@ -302,19 +318,30 @@ export function rulesAttention(
     count: lead.count,
     unit: '종목',
     warn: lead.kind === 'stop',
-    caption: [...others.map(reviewGroupPhrase), RULES_ROW_CAPTION_KO].join(' · '),
+    caption: [...others.map(reviewGroupPhrase), rulesRowCaption(std)].join(' · '),
     note: typeof total === 'number' ? stopDistancePhrase(total) : undefined,
   }
 }
 
-/**
- * Under the asset page's rule card. The "not advice" line is the app frame's footer, once per
- * screen, so it is not repeated here.
- */
-export const RULES_FOOTNOTE_KO =
-  "규칙 점검은 예측이 아니라 내가 정한 규칙의 결과예요. 예측 모델의 매매 신호는 지금 '우위 없음'이에요. " +
+const RULES_FOOTNOTE_REST_KO =
+  "예측 모델의 매매 신호는 지금 '우위 없음'이에요. " +
   "손절선은 '다시 볼 때'를 알려 주는 기준이지 그 가격에 팔린다는 뜻이 아니에요. 장이 열릴 때 가격이 크게 움직이거나 환율이 바뀌면 실제로 팔리는 가격은 달라질 수 있어요. " +
   '손절선과 추가 매수 가격은 지금 가격, 평균 가격 조건은 마감된 종가 기준이에요.'
+
+/**
+ * Under the asset page's rule card and on the rules page. The "not advice" line is the app
+ * frame's footer, once per screen, so it is not repeated here. The first sentence says it is not
+ * a forecast (D-027) and whose rules they are, by `saved` (D-040).
+ */
+export function rulesFootnote(std: StandardState): string {
+  const whose =
+    std.saved === true
+      ? '내가 정한 규칙의 결과예요.'
+      : std.saved === false
+        ? `${defaultStandardName(std)}으로 점검한 결과예요.`
+        : '정해 둔 손절·추매 규칙의 결과예요.'
+  return `규칙 점검은 예측이 아니라 ${whose} ${RULES_FOOTNOTE_REST_KO}`
+}
 
 export const PRICE_BASIS_KO = '손절·추매가는 현재가, 이동평균 조건은 확정 종가 기준입니다.'
 
@@ -338,11 +365,12 @@ export type RuleForm = { global: GlobalForm; crypto: CryptoForm; targets: Record
 
 export const GLOBAL_LABELS: Record<GlobalPctKey | GlobalIntKey | 'add_requires_above_ma_short', string> = {
   cut_loss_pct: '손절선 (평균단가 대비 −%)',
-  trailing_lookback_days: '고점을 찾는 기간 (거래일 수)',
+  // The day counts apply to coins too, which trade every day: "거래일" alone would be wrong for them.
+  trailing_lookback_days: '고점을 찾는 기간 (주식은 거래일, 코인은 일)',
   trailing_drop_pct: '고점 대비 하락 손절선 (고점 대비 −%)',
-  below_ma_days: '장기선 아래 연속 거래일 수',
-  ma_long: '장기 이동평균 (거래일 수)',
-  ma_short: '단기 이동평균 (거래일 수)',
+  below_ma_days: '장기선 아래 연속 날 수 (주식은 거래일, 코인은 일)',
+  ma_long: '장기 이동평균 (주식은 거래일, 코인은 일)',
+  ma_short: '단기 이동평균 (주식은 거래일, 코인은 일)',
   add_step_pct: '추매 단계 (평균단가 대비 −%마다)',
   add_max_steps: '추매 최대 횟수',
   add_requires_above_ma_short: '추매는 단기선 위에서만',
@@ -485,4 +513,20 @@ export function formToPayload(f: RuleForm): RuleSettingsInput {
     }
   }
   return { global, crypto, targets }
+}
+
+/** Said when a symbol's rules could not be checked and the server's reason is not plain Korean. */
+export const RULE_SKIPPED_KO =
+  '가격이나 평균단가를 확인할 수 없어 이 종목은 점검하지 못했어요. 거래 내역에서 단가를 확인해 주세요.'
+/** Said when the past prices behind a check are missing and the server's reason is not plain Korean. */
+export const RULE_HISTORY_MISSING_KO = '지난 시세를 받지 못해 지금 가격으로만 점검했어요.'
+
+/**
+ * The line for a skipped symbol or missing price history (ISSUE-084). The server sends one plain
+ * sentence; an older server or an engine message (`avg_cost and price must be …`,
+ * `KRW-BTC: … (MarketDataError)`) is never drawn, only the fixed line.
+ */
+export function ruleProblemLine(reason: string, kind: 'skipped' | 'history'): string {
+  if (isReadableKorean(reason)) return reason
+  return kind === 'skipped' ? RULE_SKIPPED_KO : RULE_HISTORY_MISSING_KO
 }

@@ -5,8 +5,11 @@ import {
   ACTUAL_CURVE_SHORT_KO,
   actualCurveNote,
   betaPhrase,
-  COACH_ROW_CAPTION_KO,
+  checklistSourceLine,
+  firedRulesLabel,
+  noViolationsLine,
   coachAttention,
+  coachRowCaption,
   drawdownPhrase,
   FLAGS_NOT_COUNTED_KO,
   fullDate,
@@ -30,6 +33,11 @@ import {
   windowSpanPhrase,
 } from './coach'
 import { reviewGroupPhrase, reviewGroups, rulesAttention, stopDistancePhrase } from './rules'
+import { type StandardState, UNKNOWN_STANDARD } from './standard'
+
+// `GET /api/coach/presets`' `saved` (D-040): a chosen standard and the default one.
+const MINE: StandardState = { saved: true, defaultLabel: '보통' }
+const DEFAULT: StandardState = { saved: false, defaultLabel: '보통' }
 
 // Synthetic values only (public repo).
 const window1y: CoachRiskWindow = {
@@ -159,7 +167,8 @@ describe('diagnosis wording', () => {
     expect(over.value).toBe('−18.2%')
     expect(over.over).toBe(true)
     expect(over.text).toContain('지난 1년을 지났다면')
-    expect(over.text).toContain('−15%')
+    expect(over.text).toContain('견딜 수 있는 하락은 15%이고, 그보다 깊어요.')
+    expect(over.text).not.toContain('내가')
     expect(over.text).toContain('고점 ')
     expect(over.text).toContain('→ 저점 ')
     expect(drawdownPhrase(window1y, 25).over).toBe(false)
@@ -180,10 +189,13 @@ describe('diagnosis wording', () => {
   })
 
   it('gives the home row its count, name and caption, and warns only on a real violation', () => {
-    const caption = '내가 정한 정책 기준의 점검이에요.'
-    expect(COACH_ROW_CAPTION_KO).toBe(caption)
+    // Without a known standard (the default argument) the caption names nobody's policy (D-040).
+    const caption = '정책 기준의 점검이에요.'
+    expect(coachRowCaption(UNKNOWN_STANDARD)).toBe(caption)
     // One `warn` violation; the `info` one (old cash date) is not counted.
     expect(coachAttention(diagnosis)).toEqual({ name: '정책 위반', count: 1, unit: '건', caption, warn: true })
+    expect(coachAttention(diagnosis, { saved: true, defaultLabel: '보통' })?.caption).toBe('내가 정한 정책 기준의 점검이에요.')
+    expect(coachAttention(diagnosis, { saved: false, defaultLabel: '보통' })?.caption).toBe('기본 기준(보통)으로 본 점검이에요.')
     // A saved policy with nothing violated has nothing to say: no "0건" row.
     expect(coachAttention({ ...diagnosis, violations: [diagnosis.violations[1]] })).toBeUndefined()
     expect(coachAttention({ ...diagnosis, violations: [] })).toBeUndefined()
@@ -230,7 +242,8 @@ describe('checklists', () => {
       ['킬스위치', 'inside'],
     ])
     expect(items.map((i) => checklistStateWord(i.state))).toEqual(['기준 넘음', '기준 넘음', '기준 가까움', '기준 안', '기준 안'])
-    expect(items[0].detail).toBe('가장 큰 종목 AAA 50.0% · 최대 20% · 여유 −30%포인트')
+    // Past the cap the room is said in words, never as a negative room (ISSUE-085).
+    expect(items[0].detail).toBe('가장 큰 종목 AAA 50.0% · 최대 20% · 최대보다 30%포인트 많아요')
     expect(items[2].detail).toBe('코인 전체 30.0% · 최대 30% · 여유 0%포인트')
     expect(preBuyChecklist({ ...diagnosis, exposure: { ...diagnosis.exposure!, crypto_pct: 10 } }, rules)[2]).toMatchObject({ state: 'inside' })
     // The further loss from today's price to each stop, worded as on the rules page: not a total.
@@ -251,7 +264,7 @@ describe('checklists', () => {
   })
 
   it('builds the in-loss list with the general principle, verbatim', () => {
-    const items = inLossChecklist(diagnosis, rules)
+    const items = inLossChecklist(diagnosis, rules, MINE)
     expect(items.map((i) => [i.label, i.state])).toEqual([
       ['발동한 내 규칙', 'over'],
       ['고점 대비 하락 vs 견딜 수 있는 하락', 'over'],
@@ -298,7 +311,7 @@ describe('checklists', () => {
   })
 
   it('treats a trend-only review as a note, not a warning, and says so in the chips words', () => {
-    const trendOnly = inLossChecklist(diagnosis, rulesWith(trendCheck, trendCheck, holdCheck))[0]
+    const trendOnly = inLossChecklist(diagnosis, rulesWith(trendCheck, trendCheck, holdCheck), MINE)[0]
     expect(trendOnly).toEqual({
       label: '발동한 내 규칙',
       state: 'note',
@@ -307,7 +320,7 @@ describe('checklists', () => {
     // The home row leads with the same words in the neutral tone.
     expect(rulesAttention({ checks: [trendCheck, trendCheck, holdCheck] })).toMatchObject({ name: '60일 평균 아래', count: 2, warn: false })
     // A buy-more review is not a sell review: nothing fired for this item.
-    expect(inLossChecklist(diagnosis, rulesWith(addCheck, holdCheck))[0]).toEqual({
+    expect(inLossChecklist(diagnosis, rulesWith(addCheck, holdCheck), MINE)[0]).toEqual({
       label: '발동한 내 규칙',
       state: 'inside',
       detail: NO_SELL_REVIEW_KO,
@@ -417,6 +430,33 @@ describe('rebalancing and pattern wording', () => {
     for (const s of sentences) {
       expect(s).not.toMatch(BANNED)
       expect(s, s).not.toMatch(/봉|%p|창 시작/)
+    }
+  })
+})
+
+describe('whose rules and policy the coach checklists name (D-040)', () => {
+  it('says "내" only once a standard was saved, the default name before that, nobody while unknown', () => {
+    expect(firedRulesLabel(MINE)).toBe('발동한 내 규칙')
+    expect(firedRulesLabel(DEFAULT)).toBe('기본 기준(보통)에서 걸린 규칙')
+    expect(firedRulesLabel(UNKNOWN_STANDARD)).toBe('발동한 규칙')
+    expect(noViolationsLine(MINE)).toBe('내 정책을 벗어난 항목이 없어요.')
+    expect(noViolationsLine(DEFAULT)).toBe('기본 기준(보통)을 벗어난 항목이 없어요.')
+    expect(noViolationsLine(UNKNOWN_STANDARD)).toBe('정책 기준을 벗어난 항목이 없어요.')
+    const rest = ' 규칙 점검에서 조합한 확인 목록이에요. 무엇을 살지 말지는 정하지 않습니다.'
+    expect(checklistSourceLine(MINE)).toBe(`내 정책과${rest}`)
+    expect(checklistSourceLine(DEFAULT)).toBe(`기본 기준(보통)의 정책과${rest}`)
+    expect(checklistSourceLine(UNKNOWN_STANDARD)).toBe(`정책과${rest}`)
+  })
+
+  it('names the in-loss rule line the same way, whether or not the rule check has arrived', () => {
+    expect(inLossChecklist(diagnosis, rules, DEFAULT)[0].label).toBe('기본 기준(보통)에서 걸린 규칙')
+    expect(inLossChecklist(diagnosis, undefined, DEFAULT)[0]).toMatchObject({ label: '기본 기준(보통)에서 걸린 규칙', state: 'unknown' })
+    expect(inLossChecklist(diagnosis, rules)[0].label).toBe('발동한 규칙')
+    expect(inLossChecklist(diagnosis, undefined, MINE)[0].label).toBe('발동한 내 규칙')
+    for (const std of [DEFAULT, UNKNOWN_STANDARD]) {
+      for (const s of [firedRulesLabel(std), noViolationsLine(std), checklistSourceLine(std)]) {
+        expect(s).not.toMatch(/내 |내가 정한/)
+      }
     }
   })
 })

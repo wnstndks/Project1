@@ -3,10 +3,12 @@ from datetime import date, datetime
 from pydantic import BaseModel, Field
 
 # Sent with every response so the screen cannot drop the caveats (DECISIONS.md D-030).
+# "투자 조언이 아닙니다"는 넣지 않는다: 화면 틀의 바닥 줄이 화면마다 한 번 적는다(D-040 2차,
+# ISSUE-077). 이 문장을 그대로 보이는 비교 화면에 고지가 두 번 나왔다.
 COVERAGE_NOTE_KO = (
     "미국 하원 의원의 STOCK Act 거래 공시(PTR)입니다. 거래 뒤 최대 45일 지나 공시되고, "
     "금액은 구간으로만 공개됩니다. 본인·배우자·자녀·공동 계좌 거래가 포함됩니다. "
-    "상원은 포함되지 않습니다. 투자 조언이 아닙니다."
+    "상원은 포함되지 않습니다."
 )
 
 

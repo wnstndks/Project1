@@ -5,12 +5,14 @@ import {
   daysAgo,
   displaySymbol,
   formatDate,
+  formatKrw,
   formatKrwCompact,
   formatKrwShort,
   formatPct,
   formatQty,
   formatSignedUsd,
   formatUsd,
+  formatUsdCompact,
 } from './format'
 
 describe('format', () => {
@@ -73,5 +75,21 @@ describe('changeMark', () => {
     expect(changeMark(0.5)).toEqual({ tone: 'text-gain', arrow: '▲' })
     expect(changeMark(-3)).toEqual({ tone: 'text-loss', arrow: '▼' })
     expect(changeMark(0)).toEqual({ tone: 'text-ink-2', arrow: '' })
+  })
+})
+
+describe('negative figures use the real minus (ISSUE-085)', () => {
+  it('never writes an ASCII hyphen before a digit', () => {
+    expect(formatKrw(-4_749_897)).toBe('−4,749,897원')
+    expect(formatKrw(-0.4)).toBe('0원')
+    expect(formatUsd(-5)).toBe('−$5.00')
+    expect(formatUsd(-0.61234)).toBe('−$0.6123')
+    expect(formatUsdCompact(-1_500_000)).toBe('−$1.5M')
+    expect(formatKrwCompact(-45_000_000)).toBe('−4,500만')
+    expect(formatKrwCompact(-500)).toBe('−500')
+    expect(formatKrwShort(-1_234)).toBe('−1,234원')
+    for (const text of [formatKrw(-1), formatUsd(-1), formatKrwShort(-1e5), formatKrwCompact(-1e9)]) {
+      expect(text).not.toMatch(/(?<![A-Za-z0-9])-\d|-\$/)
+    }
   })
 })

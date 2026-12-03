@@ -38,7 +38,27 @@ export const LEARN_HONESTY_KO = '공부는 판단의 질을 높이지만 수익�
  *  so this line does not repeat it. */
 export const LEARN_FOOTER_KO = '공부 자료는 일반 원칙이며, 내 상황에 맞는지는 스스로 판단합니다.'
 export const FIRST_TOPICS_NOTE_KO = '내 기록에서 걸린 항목이 많은 순서예요. 읽는 순서일 뿐, 무엇을 사고팔지와는 관계없어요.'
+/** Said only when the skills answer arrived and the record is empty (ISSUE-084). */
 export const FIRST_TOPICS_DEFAULT_NOTE_KO = '거래 기록이 없어 기초부터 순서대로 보여 드려요.'
+/** The record is there, but no habit showed up enough to pick topics from it. */
+export const FIRST_TOPICS_NOTHING_SEEN_KO = '내 기록에서 뚜렷하게 걸린 습관이 없어 기초부터 순서대로 보여 드려요.'
+/** The record could not be read (the habits card says so); the basics are shown meanwhile. */
+export const FIRST_TOPICS_UNREAD_KO = '내 기록을 읽지 못해 우선 기초부터 순서대로 보여 드려요.'
+
+/**
+ * The note above "먼저 볼 주제" (ISSUE-084): never "거래 기록이 없어" unless the record was read
+ * and is empty. `null` while the record is still loading (the card waits).
+ */
+export function firstTopicsNote(
+  skills: { empty: boolean; first_topics_source: string; first_topics: readonly string[] } | undefined,
+  failed: boolean,
+): string | null {
+  if (skills) {
+    if (skills.first_topics_source === 'ranking' && skills.first_topics.length > 0) return FIRST_TOPICS_NOTE_KO
+    return skills.empty ? FIRST_TOPICS_DEFAULT_NOTE_KO : FIRST_TOPICS_NOTHING_SEEN_KO
+  }
+  return failed ? FIRST_TOPICS_UNREAD_KO : null
+}
 export const NO_RECORD_EXAMPLE_KO = '내 기록에서 걸린 거래가 없어 일반 예시를 보여 드려요.'
 export const EMPTY_WEEK_KO = '이번 주에 확인할 항목이 없어요.'
 export const EXTERNAL_LINK_NOTE_KO = '외부 링크는 새 탭에서 열리며 내용은 각 기관의 책임입니다.'
@@ -68,7 +88,7 @@ export const LEVEL_TONE: Record<LearnLevel, string> = {
 export const SKILL_LABELS_KO: Record<string, string> = {
   concentration: '한 곳에 몰림',
   oversizing: '한 번에 크게 걸기',
-  rule_breaking: '정한 규칙 어기기',
+  rule_breaking: '점검 기준 어기기',
   chasing: '급등 뒤 매수',
   loss_holding: '손실은 오래, 이익은 빨리',
   cost_blindness: '비용 무시',
@@ -98,6 +118,17 @@ export const WATCH_KIND_LABELS_KO: Record<string, string> = {
   market_closure: '휴장·조기 폐장',
   events_stale: '일정 갱신 실패',
   cash_stale: '현금 기준일 지남',
+}
+
+/**
+ * The kind chip of one week line. `standardSaved` is the week response's `standard_saved`
+ * (`GET /api/coach/presets`' `saved`): until the user saves a standard, the rules are the
+ * default's, so the chip says "기본 기준에 걸림", never "내 규칙" (D-040, ISSUE-081). The detail
+ * sentence is the server's and follows the same flag.
+ */
+export function watchKindLabel(kind: string, standardSaved: boolean): string {
+  if (kind === 'rule_triggered' && !standardSaved) return '기본 기준에 걸림'
+  return WATCH_KIND_LABELS_KO[kind] ?? kind
 }
 
 export const SEVERITY_LABELS_KO: Record<LearnSeverity, string> = {

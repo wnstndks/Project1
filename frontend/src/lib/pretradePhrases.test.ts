@@ -401,10 +401,11 @@ describe('named figures', () => {
   })
 
   it('says on the first screen how much more fits under the cap, from the server figure as it is', () => {
-    expect(pretradeRoomLine(base)).toBe('기준 안에서 더 넣을 수 있는 돈: 1,500,000원')
+    // Named "사기 전": the cap line's "산 뒤 최대까지 N원 남음" is the room after the buy.
+    expect(pretradeRoomLine(base)).toBe('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 1,500,000원')
     // At or above the cap there is no room: one meaning, never a second "how much over" number.
-    expect(pretradeRoomLine({ room_krw: 0 })).toBe('기준 안에서 더 넣을 수 있는 돈: 없음')
-    expect(pretradeRoomLine({ room_krw: -1_200_000 })).toBe('기준 안에서 더 넣을 수 있는 돈: 없음')
+    expect(pretradeRoomLine({ room_krw: 0 })).toBe('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 없음')
+    expect(pretradeRoomLine({ room_krw: -1_200_000 })).toBe('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 없음')
     // No cap, no line.
     expect(pretradeRoomLine({ room_krw: null })).toBeUndefined()
   })
@@ -421,7 +422,10 @@ describe('named figures', () => {
 
   it('shows what this buy loses at its stop line, naming whose stop line it is', () => {
     // A held symbol: the server moved its stop line with the average cost after the buy.
-    expect(figure(base, 'buy_risk')).toMatchObject({ value: '125,000원', note: '산 뒤 평균단가로 다시 잡은 내 손절선 기준' })
+    expect(figure(base, 'buy_risk')).toMatchObject({ value: '125,000원', note: '산 뒤 평균단가로 다시 잡은 내 손절선으로 계산' })
+    // The default's owner never doubles "기준" (ISSUE-085).
+    expect(figure(base, 'buy_risk', DEFAULT).note).toBe('산 뒤 평균단가로 다시 잡은 기본 기준의 손절선으로 계산')
+    expect(figure(base, 'buy_risk', DEFAULT).note).not.toMatch(/손절선 기준/)
     // A first buy: the buy × my stop line.
     const fresh = { ...base, is_new_symbol: true, buy_risk_basis: 'new_lot' as const, stop_price_before: null, stop_price_after: null }
     expect(figure(fresh, 'buy_risk')).toMatchObject({ value: '125,000원', note: '이 매수분 × 내 손절선 −12.5%' })
@@ -457,7 +461,7 @@ describe('named figures', () => {
       const texts = pretradeFigures({ ...base, room_after_krw: after }).flatMap((f) => [f.label, f.value, f.note ?? ''])
       expect(texts.join(' '), String(after)).not.toMatch(/340,000|상한보다|많음/)
       const p: Pretrade = { ...base, room_after_krw: after }
-      expect(pretradeRoomLine(p)).toBe('기준 안에서 더 넣을 수 있는 돈: 1,500,000원')
+      expect(pretradeRoomLine(p)).toBe('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 1,500,000원')
     }
   })
 

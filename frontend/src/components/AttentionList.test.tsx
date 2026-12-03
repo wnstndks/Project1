@@ -33,7 +33,7 @@ const stop = (symbol: string, weight_pct: number) => ({ symbol, weight_pct, stat
 /** Under only the recent-high stop (higher than the average-cost one): still under the stop line. */
 const trailingStop = (symbol: string, weight_pct: number) => ({ symbol, weight_pct, status: 'cut', label_ko: '손절선 아래', below_stop: true, stop_basis: 'trailing', triggers: [{ code: 'trailing_stop' }] })
 const trend = (symbol: string, weight_pct: number) => ({ symbol, weight_pct, status: 'cut', label_ko: '60일 평균 아래', below_stop: false, triggers: [{ code: 'below_ma' }] })
-const hold = (symbol: string) => ({ symbol, weight_pct: 10, status: 'hold', label_ko: '관망', below_stop: false, triggers: [] })
+const hold = (symbol: string) => ({ symbol, weight_pct: 10, status: 'hold', label_ko: '그대로 두기', below_stop: false, triggers: [] })
 const overCap = { code: 'position_over_cap', severity: 'warn', label_ko: '한 종목 최대 비중 넘음', detail: 'AAA 비중 27.0%가 한 종목 최대 비중 20%를 넘어요', value: 27, limit: 20, subject: 'AAA' }
 const full = () => {
   state.actions = { data: [{ id: 1, symbol: 'AAA', status: 'detected' }, { id: 2, symbol: 'AAA', status: 'confirmed' }] }

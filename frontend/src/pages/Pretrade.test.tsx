@@ -3,7 +3,10 @@ import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AuthSession, Pretrade as PretradeResult } from '../api/client'
+import { ApiError } from '../api/errors'
+import { ERROR_TEXT } from '../lib/errorText'
 import { SessionProvider } from '../lib/session'
+import { ownStandardClaims } from '../testing/ownStandardWords'
 import { Pretrade } from './Pretrade'
 
 // Synthetic values only (public repo): AAA is a stock already held, BBB a coin, and the buy is
@@ -65,14 +68,16 @@ const result: PretradeResult = {
   checks: [
     { ...moved, code: 'position_cap', subject: 'AAA', status: 'over', status_label_ko: '기준 넘음', status_before: 'ok', effect: 'worse', effect_label_ko: '이 매수로 비중이 커져요', label_ko: '한 종목 최대 비중', detail_ko: 'AAA 사면 비중 23.4% · 최대 20% (지금 15.0%) · 최대 비중 안에서 살 수 있는 금액 500,000원보다 500,000원 많음 · 이 매수로 기준을 넘어요', value: 23.4, limit: 20 },
     { ...moved, code: 'crypto_cap', subject: 'crypto', status: 'ok', status_label_ko: '기준 안', status_before: 'warn', effect: 'better', effect_label_ko: '이 매수로 코인 전체 비중이 작아져요', label_ko: '코인 전체 최대 비중', detail_ko: '코인 전체 사면 27.0% · 최대 30% (지금 30.0%)', value: 27, limit: 30 },
-    { code: 'class_drift', subject: 'stock', status: 'warn', status_label_ko: '기준 가까움', status_before: 'over', effect: 'better', effect_label_ko: '이 매수로 목표 비중에 가까워져요', already_outside: true, label_ko: '주식·코인·현금 목표 비중', detail_ko: '주식 사면 73.0% · 목표 80.0% · 차이 -7.0%포인트 (허용 ±5%포인트, 지금 70.0%) · 이 매수 전부터 기준 밖이었고, 이 매수로 기준에 가까워져요', value: 73, limit: 80 },
-    { code: 'class_drift', subject: 'crypto', status: 'warn', status_label_ko: '기준 가까움', status_before: 'over', effect: 'better', effect_label_ko: '이 매수로 목표 비중에 가까워져요', already_outside: true, label_ko: '주식·코인·현금 목표 비중', detail_ko: '코인 사면 27.0% · 목표 20.0% · 차이 +7.0%포인트 (허용 ±5%포인트, 지금 30.0%) · 이 매수 전부터 기준 밖이었고, 이 매수로 기준에 가까워져요', value: 27, limit: 20 },
+    // The engine's shape: outside the band after the buy is always "over"; nearer the target is
+    // `effect: 'better'` and the sentence's tail.
+    { code: 'class_drift', subject: 'stock', status: 'over', status_label_ko: '기준 넘음', status_before: 'over', effect: 'better', effect_label_ko: '이 매수로 목표 비중에 가까워져요', already_outside: true, label_ko: '주식·코인·현금 목표 비중', detail_ko: '주식 사면 73.0% · 목표 80.0%보다 7.0%포인트 적어요 (허용 ±5%포인트, 지금 70.0%) · 사기 전부터 기준 밖이지만, 이 매수로 기준에 가까워져요', value: 73, limit: 80 },
+    { code: 'class_drift', subject: 'crypto', status: 'over', status_label_ko: '기준 넘음', status_before: 'over', effect: 'better', effect_label_ko: '이 매수로 목표 비중에 가까워져요', already_outside: true, label_ko: '주식·코인·현금 목표 비중', detail_ko: '코인 사면 27.0% · 목표 20.0%보다 7.0%포인트 많아요 (허용 ±5%포인트, 지금 30.0%) · 사기 전부터 기준 밖이지만, 이 매수로 기준에 가까워져요', value: 27, limit: 20 },
     { ...moved, code: 'total_risk', subject: null, status: 'warn', status_label_ko: '기준 가까움', status_before: 'ok', effect: 'worse', effect_label_ko: '이 매수로 기준에서 멀어짐', label_ko: '손절선 손실 한도', detail_ko: '모든 손절선이 닿으면 보유 평가액의 7.6% · 한도 8% (지금 6.5%, 이 매수분이 손절선까지 내리면 100,000원)', value: 7.6, limit: 8 },
     { ...moved, code: 'cash', subject: null, status: 'unknown', status_label_ko: '확인 못 함', status_before: 'unknown', effect: 'unknown', effect_label_ko: '확인 못 함', label_ko: '현금', detail_ko: '현금을 적지 않아 확인할 수 없어요', value: 1_000_000, limit: null },
   ],
   status: 'over',
   status_label_ko: '기준 넘음',
-  counts: { over: 1, warn: 3, unknown: 1, ok: 1 },
+  counts: { over: 3, warn: 1, unknown: 1, ok: 1 },
   status_from_buy: 'over',
   status_from_buy_label_ko: '기준 넘음',
   already_outside: 2,
@@ -117,7 +122,7 @@ const withCash: PretradeResult = {
         ? { ...c, status: 'warn', status_label_ko: '기준 가까움', status_before: 'warn', effect: 'same', effect_label_ko: '이 매수로 달라지지 않음', detail_ko: '코인 전체 사면 28.0% · 최대 30% (지금 28.0%)', value: 28 }
         : c,
   ),
-  counts: { over: 1, warn: 4, unknown: 0, ok: 1 },
+  counts: { over: 3, warn: 2, unknown: 0, ok: 1 },
 }
 
 /**
@@ -136,7 +141,7 @@ const belowStop: PretradeResult = {
   status_from_buy: 'warn',
   status_from_buy_label_ko: '기준 가까움',
   checks: [
-    { ...moved, code: 'position_cap', subject: 'AAA', status: 'ok', status_label_ko: '기준 안', status_before: 'ok', effect: 'worse', effect_label_ko: '이 매수로 이 종목 비중이 커져요', label_ko: '한 종목 최대 비중', detail_ko: 'AAA 사면 비중 12.0% · 최대 20% (지금 5.0%) · 최대까지 800,000원 남음', value: 12, limit: 20 },
+    { ...moved, code: 'position_cap', subject: 'AAA', status: 'ok', status_label_ko: '기준 안', status_before: 'ok', effect: 'worse', effect_label_ko: '이 매수로 이 종목 비중이 커져요', label_ko: '한 종목 최대 비중', detail_ko: 'AAA 사면 비중 12.0% · 최대 20% (지금 5.0%) · 산 뒤 최대까지 800,000원 남음', value: 12, limit: 20 },
     { ...moved, code: 'total_risk', subject: null, status: 'ok', status_label_ko: '기준 안', status_before: 'ok', effect: 'same', effect_label_ko: '이 매수로 달라지지 않아요', label_ko: '손절선 손실 한도', detail_ko: '모든 손절선에 닿으면 가진 종목 평가액의 2.0% · 한도 8% (지금 2.0%) · 이 종목은 이미 손절선 아래라 이 매수로 늘어나는 손실을 따로 세지 않았어요', value: 2, limit: 8 },
     { ...moved, code: 'below_stop', subject: 'AAA', status: 'warn', status_label_ko: '기준 가까움', status_before: 'warn', effect: 'worse', effect_label_ko: '이 매수로 손절선 아래에 있는 돈이 늘어나요', label_ko: '이미 손절선 아래', detail_ko: BELOW_STOP_SENTENCE, value: null, limit: null },
     { ...moved, code: 'cash', subject: null, status: 'ok', status_label_ko: '기준 안', status_before: 'ok', effect: 'same', effect_label_ko: '이 매수로 달라지지 않음', label_ko: '현금', detail_ko: '현금 3,000,000원 → 사면 2,000,000원', value: 1_000_000, limit: 3_000_000 },
@@ -327,7 +332,7 @@ describe('사기 전 확인: the first screen of the result', () => {
       '사면 AAA 비중이 전체의 23.4%가 돼요. 내가 정한 한 종목 최대 비중은 20%예요.',
     )
     // How much more fits under the cap, from the server's figure before the buy.
-    expect(within(lead).getByTestId('pretrade-room')).toHaveTextContent('기준 안에서 더 넣을 수 있는 돈: 500,000원')
+    expect(within(lead).getByTestId('pretrade-room')).toHaveTextContent('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 500,000원')
     // The price facts come right after the reason, before the fold.
     const facts = screen.getByRole('heading', { name: '이 종목의 지난 가격' }).closest('section')!
     expect(lead.compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -448,12 +453,12 @@ describe('사기 전 확인: the first screen of the result', () => {
     state.query = {
       data: {
         ...result,
-        price_facts: { ...result.price_facts, usable: false, reason_ko: '지난 가격을 불러오지 못했어요: 시세를 찾을 수 없습니다', sentences_ko: [], as_of: null },
+        price_facts: { ...result.price_facts, usable: false, reason_ko: '지난 가격을 불러오지 못했어요: 시세를 지금 받지 못했어요', sentences_ko: [], as_of: null },
       },
     }
     open()
     const card = screen.getByRole('heading', { name: '이 종목의 지난 가격' }).closest('section') as HTMLElement
-    expect(card).toHaveTextContent('지난 가격을 불러오지 못했어요: 시세를 찾을 수 없습니다')
+    expect(card).toHaveTextContent('지난 가격을 불러오지 못했어요: 시세를 지금 받지 못했어요')
     expect(within(card).queryByRole('listitem')).toBeNull()
     expect(screen.getByRole('region', { name: '숫자로 보면' })).toBeInTheDocument()
   })
@@ -536,10 +541,10 @@ describe('사기 전 확인: inside 자세히 보기', () => {
     ).toBeInTheDocument()
     const rows = rowsOf(outside)
     expect(rows.map((r) => r.textContent)).toEqual([
-      expect.stringContaining('기준 가까움주식·코인·현금 목표 비중 · 주식'),
-      expect.stringContaining('기준 가까움주식·코인·현금 목표 비중 · 코인'),
+      expect.stringContaining('기준 넘음주식·코인·현금 목표 비중 · 주식'),
+      expect.stringContaining('기준 넘음주식·코인·현금 목표 비중 · 코인'),
     ])
-    for (const row of rows) expect(row).toHaveTextContent('이 매수 전부터 기준 밖이었고, 이 매수로 기준에 가까워져요')
+    for (const row of rows) expect(row).toHaveTextContent('사기 전부터 기준 밖이지만, 이 매수로 기준에 가까워져요')
     // It comes after the buy's own lines, and its names are not drawn in the bold of the lead rows.
     expect(movedList().compareDocumentPosition(outside) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(within(rows[0]).getByText('주식·코인·현금 목표 비중 · 주식').className).not.toContain('font-semibold')
@@ -608,7 +613,7 @@ describe('사기 전 확인: inside 자세히 보기', () => {
     const dl = screen.getByText('손절선까지 내려가면 잃는 금액').closest('dl')!
     const named = Array.from(dl.querySelectorAll('dt'), (dt) => [dt.textContent, dt.nextElementSibling?.textContent])
     expect(named).toEqual([
-      ['손절선까지 내려가면 잃는 금액', '100,000원산 뒤 평균단가로 다시 잡은 내 손절선 기준'],
+      ['손절선까지 내려가면 잃는 금액', '100,000원산 뒤 평균단가로 다시 잡은 내 손절선으로 계산'],
       ['이 금액으로 사는 수량', '약 7.41주현재가 $100.00 (135,000원) · 수수료 미포함'],
       ['처음 사는 종목인가요', '아니요, 보유 중이에요사면 보유 2종목'],
     ])
@@ -620,7 +625,7 @@ describe('사기 전 확인: inside 자세히 보기', () => {
     state.query = { data: { ...result, room_krw: -1_200_000, room_after_krw: -2_200_000 } }
     open()
     const room = screen.getByTestId('pretrade-room')
-    expect(room).toHaveTextContent('기준 안에서 더 넣을 수 있는 돈: 없음')
+    expect(room).toHaveTextContent('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 없음')
     expect(room.textContent).not.toMatch(/\d원/)
     expect(document.body.textContent).not.toMatch(/2,200,000|1,200,000/)
   })
@@ -717,5 +722,25 @@ describe('사기 전 확인: words', () => {
     cleanup()
     renderPage()
     expect(document.body.textContent).not.toMatch(/AM_|봉|%p|창 시작|실질 종목 수/)
+  })
+})
+
+describe('사기 전 확인: before a standard was chosen, and errors (ISSUE-081, ISSUE-084)', () => {
+  it('claims no rule or policy as the reader\'s own anywhere in the result, folds included', () => {
+    state.saved = false
+    renderPage('/pretrade?symbol=AAA&amount=1000000')
+    expect(ownStandardClaims(document.body.textContent ?? '')).toEqual([])
+    // The re-anchored stop line never reads "기본 기준의 손절선 기준" (ISSUE-085).
+    expect(document.body.textContent).not.toMatch(/손절선 기준/)
+  })
+
+  it('says a provider outage is an outage, and keeps the ticker hint for a ticker nobody knows', () => {
+    state.query = { error: new ApiError(502, 'AAA 시세를 지금 받지 못했어요. 잠시 뒤 다시 시도해 주세요') }
+    renderPage('/pretrade?symbol=AAA&amount=1000000')
+    expect(screen.getByRole('alert')).toHaveTextContent(ERROR_TEXT.upstream)
+    cleanup()
+    state.query = { error: new ApiError(404, "Unknown symbol 'ZZZZ'") }
+    renderPage('/pretrade?symbol=ZZZZ&amount=1000000')
+    expect(screen.getByRole('alert')).toHaveTextContent(ERROR_TEXT.unknownSymbol)
   })
 })

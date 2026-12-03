@@ -189,7 +189,9 @@ class CorporateActionService:
     def set_status(self, action_id: int, status: ActionStatus) -> CorporateAction:
         action = self.db.get(CorporateAction, action_id)
         if action is None:
-            raise NotFoundError(f"Corporate action {action_id} not found")
+            raise NotFoundError(
+                "이 배당·분할 기록을 찾지 못했어요. 화면을 새로 고쳐 다시 확인해 주세요."
+            )
         # Validate the ledger as it would be with the new status, before saving it: e.g.
         # ignoring a split after recording post-split sells would oversell.
         others = [e for e in confirmed_events(self.db, [action.symbol]) if e.id != action.id]
@@ -218,7 +220,7 @@ class CorporateActionService:
     def set_withholding(self, symbol: str, rate: Decimal) -> int:
         """Set the withholding rate for every dividend of a symbol, including future ones."""
         if not ZERO <= rate < 1:
-            raise DomainError("Withholding rate must be between 0 and 1")
+            raise DomainError("원천징수율은 0% 이상 100% 미만으로 적어 주세요.")
         actions = list(
             self.db.scalars(
                 select(CorporateAction).where(
@@ -228,7 +230,7 @@ class CorporateActionService:
             )
         )
         if not actions:
-            raise NotFoundError(f"No dividends recorded for {symbol}")
+            raise NotFoundError(f"{symbol}에 기록된 배당이 아직 없어요.")
         for a in actions:
             a.withholding = rate
         self.db.commit()

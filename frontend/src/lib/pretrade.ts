@@ -57,8 +57,13 @@ export const PRETRADE_FOOTER_KO = '계산만 하는 도구이며 투자 조언�
 export const PRETRADE_RECORD_LINK_KO = '실제로 샀다면 거래에 기록'
 /** After the reasons, never beside the status: looking at the standard, not loosening it. */
 export const PRETRADE_POLICY_LINK_KO = '내 기준 보기'
-/** The room before this buy, under the symbol's cap: `기준 안에서 더 넣을 수 있는 돈: 1,200,000원`. */
-export const PRETRADE_ROOM_LABEL_KO = '기준 안에서 더 넣을 수 있는 돈'
+/**
+ * The room before this buy, under the symbol's cap: `지금(사기 전) 기준 안에서 더 넣을 수 있는 돈:
+ * 1,200,000원`. Named "사기 전" because the cap line's own sentence ("산 뒤 최대까지 N원 남음") is the
+ * room after the buy, smaller by the buy amount; without the name the two read as one number that
+ * disagrees.
+ */
+export const PRETRADE_ROOM_LABEL_KO = '지금(사기 전) 기준 안에서 더 넣을 수 있는 돈'
 /** The room as a line, from the server's `room_krw` (no sentence is built from it). */
 export function pretradeRoomLine(p: Pick<Pretrade, 'room_krw'>): string | undefined {
   if (p.room_krw === null || p.room_krw === undefined) return undefined
@@ -447,7 +452,8 @@ function buyRiskFigure(p: Pretrade, std: StandardState): PretradeFigure[] {
   const stop = `${stopOwner(std)}손절선`
   const note =
     p.buy_risk_basis === 'rule_check'
-      ? `산 뒤 평균단가로 다시 잡은 ${stop} 기준`
+      ? // Not "… 손절선 기준": with the default's owner that read "기본 기준의 손절선 기준" (ISSUE-085).
+        `산 뒤 평균단가로 다시 잡은 ${stop}으로 계산`
       : `이 매수분 × ${stop} −${pctG(p.cut_loss_pct)}`
   return [{ key: 'buy_risk', label: BUY_RISK_LABEL_KO, value: formatKrw(p.buy_risk_krw), note }]
 }

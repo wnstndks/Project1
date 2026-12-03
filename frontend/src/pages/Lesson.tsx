@@ -8,6 +8,7 @@ import { Quiz } from '../components/Quiz'
 import { ReferenceList } from '../components/ReferenceList'
 import { Card, ErrorBox, Skeleton } from '../components/ui'
 import { AUTH_TEXT } from '../lib/auth'
+import { errorLine } from '../lib/errorText'
 import { displaySymbol } from '../lib/format'
 import {
   EXTERNAL_LINK_NOTE_KO,
@@ -61,10 +62,15 @@ function LessonView({ lesson }: { lesson: LessonDetail }) {
   // On the read-only demo the self-check still explains each answer; only saving is off.
   const demo = useDemoMode()
   const read = !!lesson.progress?.read_at
+  // The habit names are the server's (`label_ko`, shared cache with the evidence below); the
+  // mirror table only fills in while that has not loaded, so a rename on the server reaches here.
+  const skills = useLearnSkills()
+  const skillLabel = (code: string) =>
+    skills.data?.skills.find((s) => s.code === code)?.label_ko ?? SKILL_LABELS_KO[code] ?? code
   const chips = [
     LESSON_LEVEL_LABELS_KO[lesson.level] ?? lesson.level,
     `${lesson.minutes}분`,
-    ...lesson.skill_codes.map((c) => SKILL_LABELS_KO[c] ?? c),
+    ...lesson.skill_codes.map(skillLabel),
   ]
 
   return (
@@ -118,7 +124,7 @@ function LessonView({ lesson }: { lesson: LessonDetail }) {
         >
           {save.isPending ? '저장 중…' : read ? '읽음 ✓' : '읽었어요'}
         </button>
-        {save.error && <span role="alert" className="text-sm text-warn">{String(save.error instanceof Error ? save.error.message : save.error)}</span>}
+        {save.error && <span role="alert" className="text-sm text-warn">{errorLine(save.error)}</span>}
       </div>
 
       <footer className="space-y-1 text-xs text-muted">

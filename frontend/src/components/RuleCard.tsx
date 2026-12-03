@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
 import type { RuleCheckAll } from '../api/client'
-import { useRuleCheck } from '../api/hooks'
+import { useRuleCheck, useStandardState } from '../api/hooks'
 import { dayUnitKo, displaySymbol, formatKrw, formatKrwShort } from '../lib/format'
 import { PRETRADE_ENTRY_LINK_KO, PRETRADE_ENTRY_NEW_LINK_KO, pretradePath } from '../lib/pretrade'
 import {
@@ -20,11 +20,13 @@ import {
   offHighInProfit,
   probPhrase,
   ruleChip,
-  RULES_FOOTNOTE_KO,
+  ruleProblemLine,
+  rulesFootnote,
   STOP_LINE_KO,
   TRAILING_STOP_LINE_KO,
   weightRoomPhrase,
 } from '../lib/rules'
+import type { StandardState } from '../lib/standard'
 import { RuleStatusChip } from './RuleStatusChip'
 import { Term } from './Term'
 import { Card, Disclosure, ErrorBox, InfoRow, Muted, Skeleton } from './ui'
@@ -37,6 +39,8 @@ import { Card, Disclosure, ErrorBox, InfoRow, Muted, Skeleton } from './ui'
  */
 export function RuleCard({ symbol, fx }: { symbol: string; fx?: number }) {
   const rules = useRuleCheck()
+  // Whose rules the chip's hover text and the footnote name (D-040).
+  const std = useStandardState()
   return (
     <Card title="내 규칙 점검">
       {rules.error ? (
@@ -44,23 +48,23 @@ export function RuleCard({ symbol, fx }: { symbol: string; fx?: number }) {
       ) : !rules.data ? (
         <Skeleton className="h-40" />
       ) : (
-        <RuleCardBody data={rules.data} symbol={symbol} fx={fx} />
+        <RuleCardBody data={rules.data} symbol={symbol} fx={fx} std={std} />
       )}
     </Card>
   )
 }
 
-function RuleCardBody({ data, symbol, fx }: { data: RuleCheckAll; symbol: string; fx?: number }) {
+function RuleCardBody({ data, symbol, fx, std }: { data: RuleCheckAll; symbol: string; fx?: number; std: StandardState }) {
   const check = data.checks.find((c) => c.symbol === symbol)
   if (!check) {
     const skipped = data.skipped.find((s) => s.symbol === symbol)
     return (
       <>
-        <Muted>{skipped ? `점검하지 못했습니다: ${skipped.reason}` : '이 종목의 규칙 점검 결과가 없습니다.'}</Muted>
+        <Muted>{skipped ? ruleProblemLine(skipped.reason, 'skipped') : '이 종목의 규칙 점검 결과가 없어요.'}</Muted>
         <p className="mb-2 text-right">
           <PretradeLink symbol={symbol} label={skipped ? PRETRADE_ENTRY_LINK_KO : PRETRADE_ENTRY_NEW_LINK_KO} />
         </p>
-        <Footnote />
+        <Footnote std={std} />
       </>
     )
   }
@@ -105,7 +109,7 @@ function RuleCardBody({ data, symbol, fx }: { data: RuleCheckAll; symbol: string
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <RuleStatusChip check={check} className="text-[12px]" />
+        <RuleStatusChip check={check} className="text-[12px]" std={std} />
         {labelRest && <span className="text-[15px] font-semibold">{labelRest}</span>}
         <span className="num text-xs text-muted">
           현재가 {inPos(check.price)} · 평균단가 {inPos(check.avg_cost)}
@@ -224,7 +228,7 @@ function RuleCardBody({ data, symbol, fx }: { data: RuleCheckAll; symbol: string
               </li>
             ))}
             {check.notes.map((n) => <li key={n}>{n}</li>)}
-            {check.history_error && <li className="text-warn">{check.history_error}</li>}
+            {check.history_error && <li className="text-warn">{ruleProblemLine(check.history_error, 'history')}</li>}
           </ul>
         )}
       </div>
@@ -240,7 +244,7 @@ function RuleCardBody({ data, symbol, fx }: { data: RuleCheckAll; symbol: string
       <p>
         <PretradeLink symbol={symbol} label={PRETRADE_ENTRY_LINK_KO} />
       </p>
-      <Footnote usdAtTodayRate={!krwPosition && fx !== undefined} />
+      <Footnote usdAtTodayRate={!krwPosition && fx !== undefined} std={std} />
     </div>
   )
 }
@@ -273,10 +277,10 @@ function Level({ main, krw, note }: { main: string; krw?: number; note?: string 
 }
 
 /** `usdAtTodayRate`: the won figures beside a dollar position's levels and loss use today's rate. */
-function Footnote({ usdAtTodayRate = false }: { usdAtTodayRate?: boolean }) {
+function Footnote({ usdAtTodayRate = false, std }: { usdAtTodayRate?: boolean; std: StandardState }) {
   return (
     <p className="text-xs text-muted">
-      {RULES_FOOTNOTE_KO}
+      {rulesFootnote(std)}
       {usdAtTodayRate && ' 달러 종목의 원화 금액은 오늘 환율로 환산했습니다.'}
     </p>
   )

@@ -1,7 +1,8 @@
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
 import { useMoney } from '../lib/currency'
+import { errorLine, type ErrorContext } from '../lib/errorText'
 import { changeMark, formatPct, signed } from '../lib/format'
 
 /**
@@ -381,9 +382,18 @@ export function ChartLegend({ items, className = 'mt-3' }: {
   )
 }
 
-/** An error the reader should notice: amber "needs a look", never red (red is a gain in this app). */
-export function ErrorBox({ error }: { error: unknown }) {
-  const message = error instanceof Error ? error.message : String(error)
+/**
+ * An error the reader should notice: amber "needs a look", never red (red is a gain in this app).
+ * It draws one plain line from `errorLine` (lib/errorText.ts), never the raw server or browser
+ * message (ISSUE-079); the raw error goes to the console only. `context="symbol"` only where the
+ * request was about the one ticker the reader typed or opened (ISSUE-084, `ErrorContext`).
+ */
+export function ErrorBox({ error, context }: { error: unknown; context?: ErrorContext }) {
+  const message = errorLine(error, { context })
+  useEffect(() => {
+    // Test runs render many error boxes on purpose; keep their output readable.
+    if (import.meta.env.MODE !== 'test') console.error(error)
+  }, [error])
   return (
     <div role="alert" className="rounded-2xl border border-warn/40 bg-warn-soft px-5 py-4 text-sm text-ink">
       {message}

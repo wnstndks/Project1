@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
 
 import type { Holding, RuleCheckAll, RuleSettings } from '../api/client'
-import { useHoldings, useRuleCheck, useRuleSettings, useUpdateRuleSettings, useUsdKrw } from '../api/hooks'
+import { useHoldings, useRuleCheck, useRuleSettings, useStandardState, useUpdateRuleSettings, useUsdKrw } from '../api/hooks'
 import { Field } from '../components/FormField'
 import { RuleStatusChip } from '../components/RuleStatusChip'
 import { Card, CARD_BLEED, CARD_PR, CARD_PX, ErrorBox, Muted, Skeleton } from '../components/ui'
@@ -19,7 +19,8 @@ import {
   GLOBAL_LABELS,
   GLOBAL_PCT_KEYS,
   PRICE_BASIS_KO,
-  RULES_FOOTNOTE_KO,
+  ruleProblemLine,
+  rulesFootnote,
   settingsToForm,
   STOP_DISTANCE_NOTE_KO,
   stopDistancePhrase,
@@ -30,6 +31,7 @@ import {
   type SymbolForm,
 } from '../lib/rules'
 import { useDemoMode } from '../lib/session'
+import { standardOwner, type StandardState } from '../lib/standard'
 
 const cellInputClass =
   'num w-24 rounded-lg border border-line bg-surface px-2 py-1.5 text-sm outline-none focus:border-accent'
@@ -43,13 +45,15 @@ export function Rules() {
   const settings = useRuleSettings()
   const holdings = useHoldings()
   const update = useUpdateRuleSettings()
+  const std = useStandardState()
 
   return (
     <div className="space-y-6">
       <header>
         <h1 className="text-2xl font-bold">추매·손절 규칙</h1>
         <p className="mt-2 max-w-3xl text-sm text-ink-2">
-          보유 종목마다 내가 정한 손절·추매 규칙을 점검해 <strong>팔지 다시 볼 때 / 더 살지 볼 때 / 그대로 두기</strong>와 발동 가격을 보여
+          {/* Whose rules: "내가 정한" only once a standard was saved, else the default's (D-040). */}
+          보유 종목마다 {standardOwner(std)}손절·추매 규칙을 점검해 <strong>팔지 다시 볼 때 / 더 살지 볼 때 / 그대로 두기</strong>와 발동 가격을 보여
           줍니다. 이것은 예측이 아니라 규칙의 결과이고, 예측 모델의 매매 신호는 현재 &lsquo;우위 없음&rsquo;입니다. 어떤 종목이든
           비중 상한·킬스위치에 걸리면 &lsquo;더 살지 볼 때&rsquo;를 내지 않습니다.
         </p>
@@ -75,9 +79,9 @@ export function Rules() {
         />
       )}
 
-      <PreviewCard />
+      <PreviewCard std={std} />
 
-      <p className="text-xs text-muted">{RULES_FOOTNOTE_KO}</p>
+      <p className="text-xs text-muted">{rulesFootnote(std)}</p>
     </div>
   )
 }
@@ -308,7 +312,7 @@ function RulesForm({ settings, holdings, onSave, pending, saved, error }: {
 }
 
 /** What the saved rules say right now, one row per holding; refreshes after every save. */
-function PreviewCard() {
+function PreviewCard({ std }: { std: StandardState }) {
   const check = useRuleCheck()
   const fx = useUsdKrw().data?.price
   return (
@@ -319,14 +323,14 @@ function PreviewCard() {
         <Skeleton className="h-32" />
       ) : (
         <div className={check.isFetching ? 'opacity-50 transition-opacity' : ''}>
-          <PreviewTable data={check.data} fx={fx} />
+          <PreviewTable data={check.data} fx={fx} std={std} />
         </div>
       )}
     </Card>
   )
 }
 
-function PreviewTable({ data, fx }: { data: RuleCheckAll; fx?: number }) {
+function PreviewTable({ data, fx, std }: { data: RuleCheckAll; fx?: number; std: StandardState }) {
   if (data.checks.length === 0 && data.skipped.length === 0) return <Muted>보유 중인 종목이 없습니다.</Muted>
   const lossKrw = (amount: number, currency: string): string | undefined =>
     currency === 'KRW' ? formatKrwShort(amount) : fx !== undefined ? formatKrwShort(amount * fx) : undefined
@@ -356,7 +360,7 @@ function PreviewTable({ data, fx }: { data: RuleCheckAll; fx?: number }) {
                   </td>
                   <td className="px-3 py-2.5">
                     {/* The chip is worded by the check's own label (손절선 아래 / 고점에서 내려옴 / 60일 평균 아래), so it is not repeated beside it. */}
-                    <RuleStatusChip check={c} />
+                    <RuleStatusChip check={c} std={std} />
                   </td>
                   <td className="px-3 py-2.5 text-right">{formatInCurrency(c.levels.cut_price, c.currency)}</td>
                   <td className="px-3 py-2.5 text-right">
@@ -384,7 +388,7 @@ function PreviewTable({ data, fx }: { data: RuleCheckAll; fx?: number }) {
               <tr key={s.symbol} className="border-b border-line last:border-0">
                 <td className={`${CARD_PX} py-2.5 font-semibold`}>{displaySymbol(s.symbol)}</td>
                 <td className="px-3 py-2.5 text-xs text-warn" colSpan={5}>
-                  점검하지 못했습니다: {s.reason}
+                  {ruleProblemLine(s.reason, 'skipped')}
                 </td>
               </tr>
             ))}

@@ -3905,7 +3905,7 @@
           "coverage_note": {
             "type": "string",
             "title": "Coverage Note",
-            "default": "\ubbf8\uad6d \ud558\uc6d0 \uc758\uc6d0\uc758 STOCK Act \uac70\ub798 \uacf5\uc2dc(PTR)\uc785\ub2c8\ub2e4. \uac70\ub798 \ub4a4 \ucd5c\ub300 45\uc77c \uc9c0\ub098 \uacf5\uc2dc\ub418\uace0, \uae08\uc561\uc740 \uad6c\uac04\uc73c\ub85c\ub9cc \uacf5\uac1c\ub429\ub2c8\ub2e4. \ubcf8\uc778\u00b7\ubc30\uc6b0\uc790\u00b7\uc790\ub140\u00b7\uacf5\ub3d9 \uacc4\uc88c \uac70\ub798\uac00 \ud3ec\ud568\ub429\ub2c8\ub2e4. \uc0c1\uc6d0\uc740 \ud3ec\ud568\ub418\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4. \ud22c\uc790 \uc870\uc5b8\uc774 \uc544\ub2d9\ub2c8\ub2e4."
+            "default": "\ubbf8\uad6d \ud558\uc6d0 \uc758\uc6d0\uc758 STOCK Act \uac70\ub798 \uacf5\uc2dc(PTR)\uc785\ub2c8\ub2e4. \uac70\ub798 \ub4a4 \ucd5c\ub300 45\uc77c \uc9c0\ub098 \uacf5\uc2dc\ub418\uace0, \uae08\uc561\uc740 \uad6c\uac04\uc73c\ub85c\ub9cc \uacf5\uac1c\ub429\ub2c8\ub2e4. \ubcf8\uc778\u00b7\ubc30\uc6b0\uc790\u00b7\uc790\ub140\u00b7\uacf5\ub3d9 \uacc4\uc88c \uac70\ub798\uac00 \ud3ec\ud568\ub429\ub2c8\ub2e4. \uc0c1\uc6d0\uc740 \ud3ec\ud568\ub418\uc9c0 \uc54a\uc2b5\ub2c8\ub2e4."
           }
         },
         "type": "object",
@@ -12322,6 +12322,10 @@
           "disclaimer_ko": {
             "type": "string",
             "title": "Disclaimer Ko"
+          },
+          "standard_saved": {
+            "type": "boolean",
+            "title": "Standard Saved"
           }
         },
         "type": "object",
@@ -12332,7 +12336,8 @@
           "stale_symbols",
           "errors",
           "caveats",
-          "disclaimer_ko"
+          "disclaimer_ko",
+          "standard_saved"
         ],
         "title": "WeekOut"
       },

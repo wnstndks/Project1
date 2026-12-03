@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.data.assets import CRYPTO_ASSETS, UPBIT_MARKETS
-from app.data.provider import Quote
+from app.data.provider import MarketDataError, Quote
 from app.db.models import AssetType, CorporateAction, Currency, Transaction
 from app.services.corporate_actions import confirmed_events, split_events
 from app.services.ledger import ZERO, Position, build_positions, ordered, timeline, trade_fx
@@ -309,7 +309,9 @@ class PortfolioService:
             qsym = quote_symbol(p.symbol, p.currency)
             try:
                 bars = self.market.get_history(qsym, start, max_age=CACHE_ONLY)
-            except SymbolNotFoundError:
+            except (SymbolNotFoundError, MarketDataError):
+                # Unknown, or the provider is down and nothing is cached: that one line is
+                # empty (never made up) and the other holdings still draw.
                 bars = []
             out.append(Sparkline(p.symbol, [float(b.close) for b in bars]))
         return out
@@ -323,7 +325,8 @@ class PortfolioService:
         cutoff = quote.as_of.date()
         try:
             bars = self.market.get_history(qsym, cutoff - PREV_CLOSE_LOOKBACK, cutoff)
-        except SymbolNotFoundError:
+        except (SymbolNotFoundError, MarketDataError):
+            # A provider outage with no cached bar must not fail the whole summary.
             return None
         prior = [b for b in bars if b.date < cutoff]
         return _dec(prior[-1].close) if prior else None

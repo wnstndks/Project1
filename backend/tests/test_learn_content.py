@@ -684,12 +684,13 @@ def test_past_crashes_app_section_points_at_the_card():
     assert any(TITLE_KO in q.prompt_ko for q in lesson.quiz)
 
 
-def test_past_crashes_lesson_claims_no_timing_result():
-    """Timing rules are being tested (plan M-A); the lesson says so and claims nothing."""
+def test_past_crashes_lesson_states_timing_rules_failed():
+    """S3-S5 were scored 2026-11-27 and all rejected; the lesson says so and names no timing."""
     lesson = LESSONS["past-booms-and-busts"]
     principle = " ".join(t for s in lesson.sections if s.kind == "principle" for t in s.texts())
-    assert "시험하고" in principle and "아직 결과가 나오지 않았" in principle
-    assert "통했다고 말하지 않습니다" in principle
+    assert "시험했습니다" in principle and "넘지 못했습니다" in principle
+    assert "아직 결과가 나오지 않았" not in principle and "시험하고" not in principle
+    assert "말하지 않습니다" in principle
 
 
 def test_past_crashes_quiz_asks_the_limit_and_the_answer_is_no():
@@ -709,3 +710,80 @@ def test_past_crashes_figures_are_cited_to_dated_sources():
                 assert FOOTNOTE_PATTERN.search(sentence), sentence
     for r in lesson.references:
         assert YEAR_PATTERN.search(r.note_ko) or r.title == "Mutual Funds, Past Performance", r
+
+
+# Habit labels that were renamed in `strategy/skills.SKILL_LABELS_KO`; a lesson must not quote them.
+OLD_HABIT_LABELS = {
+    "정한 규칙 어기기": "rule_breaking",
+}
+# Lessons quote a habit as "공부 페이지의 '<label>' 항목".
+HABIT_QUOTE_PATTERN = re.compile(r"공부 페이지의 '([^']+)' 항목")
+
+
+@each_lesson
+def test_lessons_quote_habits_by_their_current_label(lesson: Lesson):
+    from app.strategy.skills import SKILL_LABELS_KO
+
+    labels = set(SKILL_LABELS_KO.values())
+    for text in iter_strings(lesson):
+        for quoted in HABIT_QUOTE_PATTERN.findall(text):
+            assert quoted in labels, f"{quoted!r} is not a current habit label: {text}"
+        for old, code in OLD_HABIT_LABELS.items():
+            assert old not in text, f"{old!r} -> {SKILL_LABELS_KO[code]!r}: {text}"
+
+
+def test_old_habit_labels_are_really_gone_from_skills():
+    from app.strategy.skills import SKILL_LABELS_KO
+
+    for old, code in OLD_HABIT_LABELS.items():
+        assert SKILL_LABELS_KO[code] != old
+
+
+def test_stop_loss_lesson_quotes_the_current_rule_breaking_label():
+    from app.strategy.skills import SKILL_LABELS_KO
+
+    lesson = LESSONS["stop-loss-and-rules"]
+    label = SKILL_LABELS_KO["rule_breaking"]
+    assert any(f"'{label}'" in t for t in lesson.prose()), label
+
+
+# --- readers who never chose a standard (D-040, ISSUE-081) ----------------------------------------
+# Someone who never saved a standard (`GET /api/coach/presets` → `saved=false`) reads the same
+# lessons and term cards; the app checks them against the default standard ("보통"). Static
+# content cannot tell the two readers apart, so it never says the reader set anything: "내가
+# 정한", "내가 저장한", "내 정책", "내 규칙". The menu title "내 규칙 점검" is a screen name and
+# stays allowed.
+OWNED_STANDARD_RE = re.compile(r"내가 정한|내가 저장한|내 정책|내 규칙(?! 점검)")
+
+
+@each_lesson
+def test_lessons_do_not_assume_the_reader_set_a_standard(lesson: Lesson):
+    for text in iter_strings(lesson):
+        assert not OWNED_STANDARD_RE.search(text), text
+
+
+def test_glossary_does_not_assume_the_reader_set_a_standard():
+    from app.learn.glossary import GLOSSARY, GLOSSARY_LOAD_ERRORS
+
+    assert GLOSSARY_LOAD_ERRORS == {}
+    assert GLOSSARY
+    for term in GLOSSARY.values():
+        for text in iter_strings(term):
+            assert not OWNED_STANDARD_RE.search(text), (term.id, text)
+
+
+def test_owned_standard_pattern_catches_each_phrase_and_allows_the_screen_name():
+    for owned in (
+        "내가 정한 규칙의 점검 결과",
+        "내가 저장한 규칙을 점검합니다",
+        "리밸런싱 표는 내 정책과 지금의 차이",
+        "내 규칙을 저장하면",
+        "내 규칙.",
+    ):
+        assert OWNED_STANDARD_RE.search(owned), owned
+    for neutral in (
+        "전체 화면의 '내 규칙 점검'에서 봅니다.",
+        "정해 둔 규칙(고르지 않았으면 기본 기준)의 점검 결과",
+        "미리 정해 둔 손절선",
+    ):
+        assert not OWNED_STANDARD_RE.search(neutral), neutral

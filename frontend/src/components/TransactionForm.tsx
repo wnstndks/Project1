@@ -10,6 +10,7 @@ import {
 } from '../api/client'
 import { useSupportedCrypto } from '../api/hooks'
 import { AUTH_TEXT } from '../lib/auth'
+import { errorLine } from '../lib/errorText'
 import { daysAgo, displaySymbol, isoDate } from '../lib/format'
 import { useDemoMode } from '../lib/session'
 import { ErrorBox, SegmentedControl } from './ui'
@@ -91,7 +92,8 @@ export function TransactionForm({ editing, onSubmit, onCancel, pending, error }:
       set('price', String(Number(last.close.toFixed(places))))
       setPriceHint(`${last.date} 종가`)
     } catch (e) {
-      setPriceHint(e instanceof Error ? e.message : '종가를 불러오지 못했습니다')
+      // Plain words, never the server's raw reason (ISSUE-079); our own Korean lines pass through.
+      setPriceHint(errorLine(e, { context: 'symbol' }))
     }
   }
 

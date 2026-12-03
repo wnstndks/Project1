@@ -202,7 +202,8 @@ class RuleCheckOut(BaseModel):
     # Date of the last final bar the bar-based conditions used.
     as_of: date
     bars: int
-    # Why bars are missing, when they are. Never replaced by synthetic data.
+    # Why bars are missing, when they are, as one plain sentence the screen shows as it is
+    # (no symbol code or exception name, ISSUE-084). Never replaced by synthetic data.
     history_error: str | None
     # Reference only (D-027): chance the 1-month forecast range puts the close below the
     # stop-loss price, as a number and as the rounded text the UI shows.
@@ -214,6 +215,7 @@ class RuleCheckOut(BaseModel):
 
 class SkippedCheckOut(BaseModel):
     symbol: str
+    # One plain sentence the screen shows as it is; the engine's own words go to the log.
     reason: str
 
 

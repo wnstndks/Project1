@@ -720,7 +720,8 @@ def test_twr_index_fails_closed_when_a_day_would_take_the_index_to_or_below_zero
         twr_index(pd.Series([100.0, 50.0, 60.0], index=days), pd.Series([0, 200, 0], index=days))
     message = str(info.value)
     assert message.startswith("2026-01-02: ")
-    assert "-100%" in message and "거래 페이지" in message
+    # the Unicode minus the screen writes, never an ASCII dash before the number (ISSUE-085)
+    assert "−100%" in message and "-100%" not in message and "거래 페이지" in message
     # Exactly −100% (the value equals the deposit) is refused as well ...
     with pytest.raises(ValueError, match="2026-01-02"):
         twr_index(pd.Series([100.0, 200.0, 60.0], index=days), pd.Series([0, 200, 0], index=days))
@@ -1974,7 +1975,7 @@ def test_pretrade_with_cash_keeps_equity_and_moves_cash_into_the_position():
     assert (cap.status, cap.subject, cap.limit) == ("ok", "AAA", 20.0)
     assert cap.value == pytest.approx(15.0)
     assert "사면 비중 15.0%" in cap.detail_ko and "최대 20%" in cap.detail_ko
-    assert "최대까지 50원 남음" in cap.detail_ko and "상한" not in cap.detail_ko
+    assert "산 뒤 최대까지 50원 남음" in cap.detail_ko and "상한" not in cap.detail_ko
     cash = item(r, "cash")
     assert (cash.status, cash.value, cash.limit) == ("ok", 50.0, 600.0)
     assert sum(c.after_pct for c in r.classes) == pytest.approx(100.0)
@@ -2138,13 +2139,17 @@ def test_pretrade_class_weights_against_targets_and_band():
     assert to_target.band_pt == 5.0
     assert [item(to_target, "class_drift", c).status for c in coach.CLASSES] == ["ok"] * 3
 
-    # Still outside the band, but nearer the target than before: "warn".
+    # Still outside the band, though nearer the target than before: "over" ("warn" is
+    # "기준 가까움", inside); the buy's part is `effect` "better".
     closer = pre(mixed_book(), 200.0, buy_krw=30.0, cap_pct_of=no_cap)
     stock = item(closer, "class_drift", "stock")
-    assert (stock.status, stock.limit) == ("warn", 70.0) and stock.value == pytest.approx(63.0)
-    assert "목표 70.0%" in stock.detail_ko and "-7.0%포인트" in stock.detail_ko
+    assert (stock.status, stock.limit) == ("over", 70.0) and stock.value == pytest.approx(63.0)
+    assert stock.effect == "better"
+    assert "목표 70.0%보다 7.0%포인트 적어요" in stock.detail_ko
+    assert "-7.0" not in stock.detail_ko and "−7.0" not in stock.detail_ko
     assert "%p " not in stock.detail_ko and "%p," not in stock.detail_ko
-    assert item(closer, "class_drift", "cash").status == "warn"
+    assert item(closer, "class_drift", "cash").status == "over"
+    assert "목표 10.0%보다 7.0%포인트 많아요" in item(closer, "class_drift", "cash").detail_ko
     assert item(closer, "class_drift", "crypto").status == "ok"
 
     # A coin buy pushes coins out of the band and leaves stocks as far out as they were.
@@ -2335,13 +2340,13 @@ def test_pretrade_outside_already_and_the_buy_brings_it_nearer():
     r = pre(mixed_book(), 200.0, buy_krw=30.0, cap_pct_of=no_cap)
     for cls in ("stock", "cash"):  # 60 → 63 against 70, 20 → 17 against 10
         line = item(r, "class_drift", cls)
-        assert (line.status, line.status_before, line.effect) == ("warn", "over", "better")
+        assert (line.status, line.status_before, line.effect) == ("over", "over", "better")
         assert line.detail_ko.endswith(coach.PRETRADE_ALREADY_OUT_BETTER_KO)
     coin = item(r, "class_drift", "crypto")
     assert (coin.status, coin.status_before, coin.effect) == ("ok", "ok", "same")
     assert "기준 밖" not in coin.detail_ko
     # Still outside their band after the buy, and not because of it.
-    assert (r.status, r.status_from_buy, r.already_outside) == ("warn", "ok", 2)
+    assert (r.status, r.status_from_buy, r.already_outside) == ("over", "ok", 2)
 
 
 def test_pretrade_a_buy_that_takes_a_class_out_of_its_band_says_so():
@@ -2366,10 +2371,12 @@ def test_pretrade_a_buy_that_takes_a_class_out_of_its_band_says_so():
 
 
 def test_pretrade_passing_through_the_target_is_judged_by_distance_alone():
-    # Cash 20% against 10%: +10 → −8 is nearer ("warn"), +10 → −10 is as far ("over").
+    # Cash 20% against 10%: +10 → −8 is nearer ("better"), +10 → −10 is as far ("same");
+    # both end outside the band, so both are "over".
     through = pre(mixed_book(), 200.0, buy_krw=180.0, cap_pct_of=no_cap)
     cash = item(through, "class_drift", "cash")
-    assert (cash.status, cash.status_before, cash.effect) == ("warn", "over", "better")
+    assert (cash.status, cash.status_before, cash.effect) == ("over", "over", "better")
+    assert "목표 10.0%보다 8.0%포인트 적어요" in cash.detail_ko
     emptied = pre(mixed_book(), 200.0, buy_krw=200.0, cap_pct_of=no_cap)
     cash = item(emptied, "class_drift", "cash")
     assert (cash.status, cash.status_before, cash.effect) == ("over", "over", "same")
@@ -2549,7 +2556,7 @@ def test_pretrade_excess_under_one_won_never_reads_as_zero():
 
 def test_pretrade_room_text_follows_the_status_on_the_cap_itself():
     on = item(pre(two_stocks(), 600.0, buy_krw=100.0), "position_cap")
-    assert on.status == "warn" and "최대까지 0원 남음" in on.detail_ko
+    assert on.status == "warn" and "산 뒤 최대까지 0원 남음" in on.detail_ko
     assert "많음" not in on.detail_ko and "이 매수로" not in on.detail_ko
 
 
@@ -3683,3 +3690,371 @@ def test_coach_and_rule_strings_never_use_the_retired_rule_names():
         for node in ast.walk(tree):
             if isinstance(node, ast.Constant) and isinstance(node.value, str):
                 assert not RETIRED_RULE_NAMES.search(node.value), (module.__name__, node.value)
+
+
+# --- class lines outside their band: the chip and the sentence agree -----------------------
+
+
+def test_pretrade_class_outside_before_and_unchanged_or_nearer_is_over_not_near():
+    """A class outside its band before the buy that the buy leaves outside reads "기준 넘음"
+    beside "사기 전부터 기준 밖…", never "기준 가까움" (the screen draws the chip from
+    `status`). Same: a coin buy leaves stocks at 60 against 70. Nearer: a stock buy of 30
+    from cash takes stocks 60 → 63 and cash 20 → 17 (targets 70 / 10, band ±5)."""
+    labels = coach.PRETRADE_STATUS_LABELS_KO
+    same = pre(
+        mixed_book(),
+        200.0,
+        symbol="XXX",
+        asset_class="crypto",
+        currency="KRW",
+        buy_krw=100.0,
+        cap_pct_of=no_cap,
+    )
+    nearer = pre(mixed_book(), 200.0, buy_krw=30.0, cap_pct_of=no_cap)
+    cases = [
+        (item(same, "class_drift", "stock"), "same", coach.PRETRADE_ALREADY_OUT_KO),
+        (item(nearer, "class_drift", "stock"), "better", coach.PRETRADE_ALREADY_OUT_BETTER_KO),
+        (item(nearer, "class_drift", "cash"), "better", coach.PRETRADE_ALREADY_OUT_BETTER_KO),
+    ]
+    for line, effect, tail in cases:
+        assert (line.status, line.status_before, line.effect) == ("over", "over", effect)
+        assert labels[line.status] == "기준 넘음"
+        assert line.detail_ko.endswith(tail) and "사기 전부터 기준 밖" in line.detail_ko
+    # Neither buy makes those lines worse: they are "outside already", not "from the buy".
+    assert (same.already_outside, nearer.already_outside) == (1, 2)
+    assert nearer.status_from_buy == "ok"
+
+
+def test_pretrade_class_lines_are_never_warn_and_outside_words_mean_over():
+    """Over many buys and books: a `class_drift` line is "ok" or "over" (or "unknown"), and
+    a line whose words say it is outside the band is "over"."""
+    books = [mixed_book(), two_stocks(), [holding("XXX", "crypto", value=500.0, currency="KRW")]]
+    seen_better_outside = 0
+    for book in books:
+        for cash in (None, 0.0, 50.0, 200.0, 1_000.0):
+            for buy in (1.0, 30.0, 100.0, 180.0, 400.0, 2_000.0):
+                for cls, cur, sym in (("stock", "USD", "AAA"), ("crypto", "KRW", "XXX")):
+                    if any(h.symbol == sym and h.asset_class != cls for h in book):
+                        continue
+                    r = pre(
+                        book,
+                        cash,
+                        symbol=sym,
+                        asset_class=cls,
+                        currency=cur,
+                        buy_krw=buy,
+                        cap_pct_of=no_cap,
+                    )
+                    for line in (c for c in r.checks if c.code == "class_drift"):
+                        assert line.status != "warn", line
+                        if "기준 밖" in line.detail_ko or "허용 범위를 벗어나요" in line.detail_ko:
+                            assert line.status == "over", line
+                        if line.status == "over" and line.effect == "better":
+                            seen_better_outside += 1
+    assert seen_better_outside > 0  # the case the chip used to read "기준 가까움"
+
+
+def test_drift_words_name_the_gap_without_a_hyphen():
+    assert coach.drift_pt_ko(-11.94, 70.0) == "목표 70.0%보다 11.9%포인트 적어요"
+    assert coach.drift_pt_ko(7.0, 20.0) == "목표 20.0%보다 7.0%포인트 많아요"
+    # Rounds to zero: no "−0.0", no direction; "같아요" only when it really is (ISSUE-082).
+    assert coach.drift_pt_ko(-0.04, 70.0) == "목표 70.0%와 거의 같아요"
+    assert coach.drift_pt_ko(0.0, 10.0) == "목표 10.0%와 같아요"
+
+
+def test_class_sentences_never_put_an_ascii_hyphen_before_a_number():
+    hyphen_number = re.compile(r"(?<![A-Za-z0-9])-\d")
+    book = [holding("A", value=600.0), holding("X", "crypto", value=400.0)]
+    found = violations(
+        policy(**POLICY_70_20_10),
+        weights(book, None),
+        exposure(book, None),
+        None,
+        None,
+        None,
+        TODAY,
+        True,
+        RiskLimits(max_position_weight=1.0),
+    )
+    drift = [v for v in found if v.code == "class_drift"]
+    assert drift, [v.code for v in found]
+    for v in drift:
+        assert hyphen_number.search(v.detail) is None, v.detail
+        assert "%포인트 적어요" in v.detail or "%포인트 많아요" in v.detail, v.detail
+    r = pre(mixed_book(), 200.0, buy_krw=30.0, cap_pct_of=no_cap)
+    for c in r.checks:
+        assert hyphen_number.search(c.detail_ko) is None, c.detail_ko
+
+
+def test_rule_detail_signs_use_the_unicode_minus():
+    from app.strategy import rules as rules_module
+
+    assert rules_module.signed_ko(-12.34) == "−12.3"
+    assert rules_module.signed_ko(3.21) == "+3.2"
+    assert rules_module.signed_ko(-0.04) == "0.0"
+    assert "-" not in rules_module.signed_ko(-5.0)
+
+
+# --- the drift words never read against the band verdict (ISSUE-082) ------------------------
+
+DRIFT_WORDS = re.compile(
+    r"목표 [\d.]+%(?:(?P<eq>와 같아요)|(?P<near>와 거의 같아요)|보다 (?:(?P<bit>조금) |"
+    r"(?P<n>[\d.]+)%포인트 (?P<past>넘게 )?)(?P<dir>많아요|적어요))"
+)
+
+
+def drift_words_agree(text: str, drift: float, band: float, inside: bool) -> bool:
+    """Whether the drift words in `text` read the way the verdict `inside` says, against the
+    "허용 ±N%포인트" printed beside them: "같아요" only inside and within PCT_TOL; a printed gap
+    at or under the band only inside; above it (or "넘게", "조금") only outside; the direction
+    word follows the sign; the printed gap is the real one to its rounding."""
+    m = DRIFT_WORDS.search(text)
+    assert m, text
+    assert f"허용 ±{coach.band_pt_ko(band)}%포인트" in text, text
+    shown = float(coach.band_pt_ko(band))
+    if m["eq"]:
+        return inside and abs(drift) <= coach.PCT_TOL
+    if m["near"]:
+        return inside and abs(drift) < 0.05
+    direction = (m["dir"] == "많아요") == (drift > 0)
+    if m["bit"]:
+        return direction and not inside and shown == 0.0
+    n = float(m["n"])
+    if m["past"]:
+        return direction and not inside and n == shown and abs(drift) > shown
+    return direction and (n <= shown) == inside and abs(n - abs(drift)) <= 0.05 + 1e-9
+
+
+def test_drift_words_agree_with_the_band_verdict_at_the_edges():
+    words = coach.drift_pt_ko
+    # A band of 0 (the API takes it): "같아요" within PCT_TOL only, else the gap or "조금".
+    assert words(0.0, 80.0, 0.0) == "목표 80.0%와 같아요"
+    assert words(5e-10, 80.0, 0.0) == "목표 80.0%와 같아요"
+    assert words(1e-6, 80.0, 0.0) == "목표 80.0%보다 조금 많아요"
+    assert words(-1e-6, 20.0, 0.0) == "목표 20.0%보다 조금 적어요"
+    assert words(0.008, 80.0, 0.0) == "목표 80.0%보다 0.01%포인트 많아요"
+    assert words(-0.04, 20.0, 0.0) == "목표 20.0%보다 0.04%포인트 적어요"
+    # Just over a band of 10: one more digit, else "N%포인트 넘게".
+    assert words(10.04, 70.0, 10.0) == "목표 70.0%보다 10.04%포인트 많아요"
+    assert words(-10.004, 70.0, 10.0) == "목표 70.0%보다 10%포인트 넘게 적어요"
+    assert words(10 + 1e-6, 70.0, 10.0) == "목표 70.0%보다 10%포인트 넘게 많아요"
+    assert words(10.06, 70.0, 10.0) == "목표 70.0%보다 10.1%포인트 많아요"
+    # Just inside it (within PCT_TOL counts as inside, as the verdict does).
+    assert words(10 - 1e-6, 70.0, 10.0) == "목표 70.0%보다 10.0%포인트 많아요"
+    assert words(10 + 5e-10, 70.0, 10.0) == "목표 70.0%보다 10.0%포인트 많아요"
+    assert words(-9.96, 70.0, 10.0) == "목표 70.0%보다 10.0%포인트 적어요"
+    # Inside, but one digit rounds past the band: two digits, else the band itself.
+    assert words(2.5500000001, 70.0, 2.55) == "목표 70.0%보다 2.55%포인트 많아요"
+    assert words(2.5550000005, 70.0, 2.555) == "목표 70.0%보다 2.555%포인트 많아요"
+    # Inside, rounds to zero, not zero: "거의 같아요".
+    assert words(0.03, 70.0, 5.0) == "목표 70.0%와 거의 같아요"
+    # The caller's verdict wins over the default one (the violations list uses EPS).
+    assert words(5e-10, 80.0, 0.0, inside=False) == "목표 80.0%보다 조금 많아요"
+    # The band as printed beside the words.
+    assert [coach.band_pt_ko(b) for b in (5.0, 2.5, 0.0, 1e-5, 99.5)] == [
+        "5",
+        "2.5",
+        "0",
+        "0.00001",
+        "99.5",
+    ]
+
+
+def test_pretrade_band_zero_never_reads_equal_beside_an_outside_chip():
+    """ISSUE-082: with a band of 0 a buy of 400 on 1,000,000 moves stocks 80.0 → 80.008, which
+    is outside: the line used to say "목표 80.0%와 같아요 … 허용 범위를 벗어나요"."""
+    book = [holding("AAA", value=800_000.0), holding("XXX", "crypto", value=200_000.0)]
+    r = pre(book, None, policy=policy(rebalance_band_pt=0.0), buy_krw=400.0, cap_pct_of=no_cap)
+    stock, crypto = item(r, "class_drift", "stock"), item(r, "class_drift", "crypto")
+    for line in (stock, crypto):
+        assert (line.status, line.status_before, line.effect) == ("over", "ok", "worse")
+        assert "같아요" not in line.detail_ko, line.detail_ko
+        assert line.detail_ko.endswith(coach.PRETRADE_PUSHED_OUT_KO)
+    assert stock.detail_ko.startswith(
+        "주식 사면 80.0% · 목표 80.0%보다 0.01%포인트 많아요 (허용 ±0%포인트, 지금 80.0%)"
+    )
+    assert "목표 20.0%보다 0.01%포인트 적어요 (허용 ±0%포인트" in crypto.detail_ko
+    # The violations list reads the same way, with the space before the bracket.
+    after = [holding("AAA", value=800_100.0), holding("XXX", "crypto", value=199_900.0)]
+    found = violations(
+        policy(rebalance_band_pt=0.0),
+        weights(after, None),
+        exposure(after, None),
+        None,
+        None,
+        None,
+        TODAY,
+        True,
+        RiskLimits(max_position_weight=1.0),
+    )
+    drift = {v.subject: v.detail for v in found if v.code == "class_drift"}
+    assert drift["stock"] == "주식 비중 80.0% · 목표 80.0%보다 0.01%포인트 많아요 (허용 ±0%포인트)"
+    assert drift["crypto"] == "코인 비중 20.0% · 목표 20.0%보다 0.01%포인트 적어요 (허용 ±0%포인트)"
+
+
+def test_drift_words_agree_with_the_verdict_over_random_books():
+    """A seeded sweep that lands class weights on, just inside and just outside the band
+    (float noise, the rounding edges ±0.004/0.04/0.05/0.06) and anywhere: every pretrade
+    `class_drift` line reads as its status says, and every violation reads as outside."""
+    import random
+
+    rng = random.Random(20261130)
+    seen = {"ok": 0, "over": 0, "eq": 0, "near": 0, "bit": 0, "past": 0, "two_digits": 0}
+    for _ in range(1500):
+        odd_band = round(rng.uniform(0, 12), rng.choice([0, 1, 2, 3]))
+        band = rng.choice([0.0, 0.5, 1.0, 2.5, 5.0, 10.0, odd_band])
+        t_crypto = rng.choice([10.0, 20.0, 25.0, 30.0, round(rng.uniform(1, 40), 1)])
+        pol = policy(
+            target_stock_pct=100.0 - t_crypto,
+            target_crypto_pct=t_crypto,
+            target_cash_pct=0.0,
+            rebalance_band_pt=band,
+            max_crypto_weight_pct=99.0,
+        )
+        total = rng.choice([1_000.0, 1_000_000.0, 12_345_678.0])
+        mode = rng.random()
+        if mode < 0.15:  # next to the target itself: "같아요" / "거의 같아요" / "조금"
+            share = pol.target_stock_pct + rng.choice([0.0, 1e-10, 1e-7, -0.004, 0.03, -0.049])
+        elif mode < 0.75:  # next to the band's edge
+            delta = rng.choice(
+                [0.0, 1e-10, -1e-10, 1e-7, -1e-7, 0.004, -0.004, 0.04, -0.04, 0.05, -0.05]
+                + [0.06, -0.06, rng.uniform(-0.1, 0.1)]
+            )
+            share = pol.target_stock_pct + rng.choice([1, -1]) * (band + delta)
+        else:
+            share = rng.uniform(1.0, 99.0)
+        if not 1.0 < share < 99.0:
+            continue
+        stock_after = share / 100 * total
+        buy = rng.choice([1.0, 100.0, total * rng.uniform(0.001, 0.2)])
+        stock_before, crypto = stock_after - buy, total - stock_after
+        if stock_before <= 0 or crypto <= 0:
+            continue
+        book = [holding("AAA", value=stock_before), holding("XXX", "crypto", value=crypto)]
+        r = pre(book, None, policy=pol, buy_krw=buy, cap_pct_of=no_cap)
+        for line in (c for c in r.checks if c.code == "class_drift"):
+            assert line.status in ("ok", "over"), line
+            inside = line.status == "ok"
+            assert drift_words_agree(line.detail_ko, line.value - line.limit, band, inside), (
+                band,
+                line,
+            )
+            seen[line.status] += 1
+            m = DRIFT_WORDS.search(line.detail_ko)
+            for key in ("eq", "near", "bit", "past"):
+                seen[key] += bool(m[key])
+            seen["two_digits"] += bool(m["n"] and re.fullmatch(r"\d+\.\d\d", m["n"]))
+        after = [holding("AAA", value=stock_after), holding("XXX", "crypto", value=crypto)]
+        found = violations(
+            pol,
+            weights(after, None),
+            exposure(after, None),
+            None,
+            None,
+            None,
+            TODAY,
+            True,
+            RiskLimits(max_position_weight=1.0),
+        )
+        for v in (v for v in found if v.code == "class_drift"):
+            assert drift_words_agree(v.detail, v.value - v.limit, band, False), (band, v)
+    # every edge the words have was reached
+    assert all(n > 0 for n in seen.values()), seen
+
+
+# --- server sentences: no ASCII dash before a number, sentences end before the next ---------
+
+HYPHEN_NUMBER = re.compile(r"(?<![A-Za-z0-9])-\d")
+# A polite sentence ending followed by a space and the next sentence: the period is missing.
+RUN_ON = re.compile(r"(?:어요|아요|에요|예요|해요|돼요|워요|니다|세요|져요|봐요|줘요)\s+[가-힣]")
+
+
+def ko_strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from ko_strings(v)
+    elif isinstance(value, tuple | list):
+        for v in value:
+            yield from ko_strings(v)
+
+
+def module_ko_strings(module):
+    for name in dir(module):
+        if name.endswith("_KO"):
+            for s in ko_strings(getattr(module, name)):
+                yield name, s
+
+
+def test_coach_ko_constants_have_no_ascii_dash_and_end_their_sentences():
+    found = list(module_ko_strings(coach))
+    assert len(found) > 50
+    for name, s in found:
+        assert HYPHEN_NUMBER.search(s) is None, (name, s)
+        assert RUN_ON.search(s) is None, (name, s)
+
+
+def test_coach_generated_sentences_have_no_ascii_dash_before_a_number():
+    """ISSUE-085: the habit lines said "평균단가보다 -27.4% 아래" and "-20.0%로 손실 매도한";
+    the violation put no space before "(허용"; the price-facts caveats ran into each other."""
+    avg = averaging_down_below_cut(
+        [trade(1, "AAA", "buy", TODAY, 72.6, avg_before=100.0, qty_before=10)],
+        lambda symbol, cls: 25.0,
+    )
+    assert avg[0].detail == "평균단가보다 27.4% 낮은 가격(손절선 −25%)에서 추가 매수했습니다"
+    sell = trade(1, "AAA", "sell", date(2026, 3, 1), 80.0, avg_before=100.0, qty_before=1)
+    rebuy = trade(2, "AAA", "buy", date(2026, 3, 4), 80.0)
+    again = quick_rebuy_after_loss([sell, rebuy])
+    assert again[0].detail == (
+        "평균단가보다 20.0% 낮은 가격에 손실 매도한 3일 뒤 같은 종목을 다시 샀습니다"
+    )
+    book = [holding("AAA", value=600.0), holding("XXX", "crypto", value=400.0)]
+    found = violations(
+        policy(**POLICY_70_20_10),
+        weights(book, None),
+        exposure(book, None),
+        None,
+        None,
+        None,
+        TODAY,
+        True,
+        RiskLimits(max_position_weight=1.0),
+    )
+    drift = [v.detail for v in found if v.code == "class_drift"]
+    assert drift and all(" (허용 ±5%포인트)" in d and "요(허용" not in d for d in drift), drift
+    texts = [v.detail for v in found] + [f.detail for f in avg + again]
+    for r in (
+        pre(mixed_book(), 200.0, buy_krw=30.0, cap_pct_of=no_cap),
+        pre(mixed_book(), None, buy_krw=500.0, cap_pct_of=cap_20),
+        pre(two_stocks(), 50.0, symbol="CCC", buy_krw=400.0),
+    ):
+        texts += [c.detail_ko for c in r.checks] + list(r.caveats)
+    for text in texts:
+        assert HYPHEN_NUMBER.search(text) is None, text
+    # float noise below zero is "0", never "-0"
+    assert coach._won(-1e-9) == "0원" and coach._won(-2_000.0) == "−2,000원"
+    assert coach._fmt_pct(-1e-12) == "0.0%" and coach._fmt_pct(-3.0) == "−3.0%"
+
+
+def test_price_facts_caveats_read_as_sentences_when_joined():
+    """The screen joins `caveats_ko` with a space: each one ends with a period."""
+    usd = [100.0] * 10 + [114.0]
+    won = [p * 1400.0 for p in usd]
+    f = facts(day_rows(won), closes_trade=day_rows(usd), lookback=5)
+    assert f.price_basis == "trade" and not f.full_year and len(f.caveats_ko) == 3
+    assert all(c.endswith(".") for c in f.caveats_ko), f.caveats_ko
+    joined = " ".join(f.caveats_ko)
+    assert RUN_ON.search(joined) is None, joined
+    assert "바꾼 값이에요. 지난 종가로" in joined
+
+
+def test_drift_words_inside_a_three_decimal_band_never_print_more_than_the_gap():
+    """Both roundings pass a band like ±12.589: the gap is rounded down to the band's
+    decimals (printed ≤ real gap ≤ band), never printed as the band itself."""
+    words = coach.drift_pt_ko
+    assert words(12.585, 70.0, 12.589, inside=True) == "목표 70.0%보다 12.585%포인트 많아요"
+    assert words(-2.995, 70.0, 2.996, inside=True) == "목표 70.0%보다 2.995%포인트 적어요"
+    for gap, band in ((12.585, 12.589), (2.995, 2.996)):
+        m = DRIFT_WORDS.search(words(gap, 70.0, band, inside=True) + f" (허용 ±{band:g}%포인트)")
+        assert float(m["n"]) <= gap <= band

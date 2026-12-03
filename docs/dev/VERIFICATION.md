@@ -2499,3 +2499,37 @@ ISSUE: 062~067을 `ISSUES.md`에 적었다(해결은 담당 팀원).
 - 스트레스 손계산 2건(2008 환율 경로, 매일 배수를 다시 맞추는 2배·−2배) 일치. 대상 5파일 194 통과. ruff는 M-A 파일 통과, 저장소 전체는 진행 중인 용어 카드 작업 3건으로 실패(작성자에게 전달).
 - 단서: 등록은 아직 커밋되지 않아 "결과보다 먼저"의 근거가 파일 시각과 해시다. 등록을 결과와 따로 커밋하면 git으로도 증명된다(커밋은 사용자 결정).
 - 재현: 스크래치 verify-MA\perturb.py, layer2.py, sens.py, wrap1.py, hashcheck.py, stress_hand.py, cal_check.py.
+
+## 계획 L 2차·M-B — verifier 3회차 (2026-11-30)
+- 대상: HEAD be20329(작업 트리 깨끗함). 이미 통과(2회차, 다시 하지 않음): pytest 3275, ruff check·format, alembic heads 1, shifted_clock +1·+45·+400 모두 3275, vitest 68파일 818, 데모·스트레스 131.
+- (진행 중, 항목별 결과를 아래에 이어 적는다)
+- `npm run gen:api` 다시 실행: `git diff --stat`에 `openapi.json`·`schema.d.ts` 변화 없음 → 통과.
+- ISSUE-073 코드·재현: 합성 AAA(평균단가 100, 현재가 119, 60일 고점 150) 규칙 점검 `below_stop=False`·"고점에서 내려옴", 사기 전 확인 `below_stop_before=False`·`below_stop` 줄 없음·"손절선 아래" 문구 0(손실 쌍둥이 평균단가 150은 True와 줄 있음). 카드는 `alreadyBelowStop = below_stop === true`(`lib/rules.ts:244`), 칩·홈·배우기 묶음은 `ruleChipKind`가 `below_stop`만 읽음 → 통과.
+- ISSUE-074: backend/app·frontend/src 비시험 소스에서 `손절 검토|추세 이탈|이익 보전|추매 검토|매도 검토` 0건, 백엔드(`test_coach.py`·`test_glossary_content.py`·`test_learn_content.py`)와 프론트(`sourceWords.test.ts`) 금지 목록에 있음 → 통과.
+- ISSUE-075(임시 서버 8003, 데모 seed 실제 시세): 코인 규칙 줄 "최근 60일 중 가장 높았던 값"·"최근 39일 … (기준 5일)", 습관 점검 `rule_lag[].day_unit_ko` 코인 "일"·주식 "거래일", 배우기 줄 "BTC 25일 · TSLA 21거래일", 보유하지 않은 코인(SOL 전량 매도 뒤) 사기 전 확인 "최근 60일 고점"·"최근 20일", 주식은 "20거래일" → 통과.
+- ISSUE-076(8003에 가져오기 2행 커밋, 날짜 추정): `/api/coach/patterns` caveats에 "가져오기로 넣은 보유 2건은 … 쓰지 않아요"·"언제 샀는지 대략 고른 거래 2건은 …", "업로드일" 0. 배우기 습관 caveat도 같은 문장(손실 다루기만 그 습관에 걸린 1건) → 통과.
+- 스트레스 카드 손계산(8003, 독립 pandas `verify-L4/recompute.py`): 닷컴·금리 인상·코인 겨울의 보유별 ratio·바닥·줄어드는 돈·%·coverage·뺀 돈·회복일 103개 값 최대 상대오차 4.1e-16. 닷컴은 환율 고정, 코인 4종 `not_existed`, coverage 72.2% → `unknown`(75% 미만 규칙), VOO·TSLA `^GSPC` 대리(재무 캐시 0건이라 업종 없음 → S&P500), 코인 겨울 SOL은 `KRW-BTC` 대리, 18.09% 대 기준 20% → `near`. 합계는 같은 시각 진단 `invested_krw`와 0원 차이. 카드 소스에 `text-gain|text-loss|PnL|▲|▼` 0, 서버 문구 36개·`lib/stress.ts`에 금지어 0 → 통과.
+- 기록 방법 단서: 이 세션에는 Edit 도구가 없어 이 절은 셸 `cat >>`로 문서 끝에 덧붙였다(저장소 소스는 건드리지 않음).
+- (아래는 verifier 최종 보고를 리드가 Edit로 옮김. 위 셸 덧붙이기는 리드 브리핑 실수, CLAUDE.md 실수 기록 2026-11-30)
+- ISSUE-077 실패(남은 두 번째 고지: `PortfolioForecastCard.tsx:217-218`, `schemas/congress.py:9` 경유 `CongressTrades.tsx:113`). `AM_`·모델 이름은 실제 앱 15화면 × 390·770에서 0. ErrorBox는 서버 원문을 그대로 보임 → ISSUE-079.
+- ISSUE-078 통과(`Transactions.tsx:186-188` `text-ink`, `colorRoles.test.ts`).
+- 화면 자동 점검 71개 페이지×너비 모두 0(첫 실행의 `/` "still loading" 4건은 Vite 냉시작, `--paths /` 다시 실행 0). 스트레스 줄 높이 고르게(3줄 128px, 일부 계산 2줄 172px).
+- 스트레스 카드: 닷컴 coverage 72.2% → `unknown`, 코인 겨울 18.09% 대 허용 20% → `near`, 합계 = 진단 `invested_krw`(차이 0원), 카드 소스·DOM에 손익색·▲▼ 0, 서버 문구 36개·`lib/stress.ts` 금지어 0, 강의 수치(49%·7년 2개월, 57%, 83%·2년 11개월) 확인.
+- 사회초년생 검토(390·770): ISSUE-080·081, 사기 전 확인의 두 가지 "넣을 수 있는 돈" 숫자(사기 전·후 구분 없음), `class_drift` 칩 "기준 가까움"과 "기준 밖" 문장 충돌, `%포인트` 앞 ASCII 하이픈, 스트레스 카드 로딩 중 빈칸(첫 로딩 약 17초), 접기 안 중첩 괄호·ETF 티커만 표시, 허용 하락 "20%" 대 프리셋 "−20%" 표기 불일치, 손실 다루기 습관만 "1건"(습관별 집계).
+- 결론: 073·074·075·076·078·스트레스 카드·gen:api·화면 점검 통과, 077 일부 실패, 새 문제 ISSUE-079~081 → 수정 뒤 4회차.
+- 재현: 스크래치 `verify-L4\` (`recompute.py`, `probe.mjs`, `textdump.mjs`, `screens\`).
+
+## 계획 L 2차·M-B — verifier 4회차 (2026-11-30)
+(verifier는 저장소에 쓰지 않고 최종 보고에 적었고, 리드가 Edit로 옮김. 전사 검사: 셸 쓰기 16건 모두 스크래치, 저장소 변경 파일 수 66 그대로.)
+- 대상: HEAD be20329 위 작업 트리(커밋 안 된 변경 66파일: 수정 63 + 새 파일 3). 3회차 결과는 바로 위 절.
+- 관문: 백엔드 pytest 3304 통과, ruff check·format(228파일), alembic heads 1(`5fa037bd0839`), shifted_clock +1·+45·+400 모두 3304. 프론트(PowerShell) `tsc -b` 0, vitest 70파일 846, oxlint 0/0(177파일), build 0. `npm run gen:api` 다시 실행 뒤 openapi.json·schema.d.ts md5 변화 없음. → 통과
+- class_drift 판정 규칙(독립 재구현, 무작위 장부 3000개, seed 20261130): 엔진과 불일치 0, be20329 엔진 대비 숫자 23칸·줄별 value/limit/status_before/effect 차이 0, warn→over 2645줄 외 판정 변화 0, already_outside·status_from_buy 변화 0, 칩-문장 충돌 0. → 통과(가장자리: 허용폭 경계 반올림, ISSUE-082)
+- 화면 자동 점검(실제 앱): 71개 페이지×너비 모두 0(새 글자 검사 포함, `/`는 냉시작 뒤 다시 실행 0). 음성 대조 합성 HTML에서 고지 2회(줄바꿈으로 나뉜 것 포함)·접힌 `AM_`·오류 원문을 잡아 exit 1. → 통과. 빈틈(작음): 접힌 `<details>` 안 두 번째 고지는 세지 않음(설계대로), 원문 목록이 7개라 예외 이름(`MarketDataError`)은 안 잡음.
+- ISSUE-077: 실제 8화면·데모 12화면 × 390·770에서 고지 1회, `AM_`·모델 이름 0. → 통과
+- ISSUE-079(임시 8005·8006): 모르는 티커 4종 "이 이름의 종목을 찾지 못했어요…", 백엔드 끔 "지금 정보를 가져오지 못했어요…", 정책 422 한국어 그대로, 데모 403 그대로, 백엔드 오류 문장 76개(AST 수집) 중 영어가 보인 것 0. → 원문 목표 통과. 새 문제: ISSUE-083(영어 거절 사유가 "입력한 값을 확인해 주세요"로 사라짐), ISSUE-084(공급자 장애가 "티커로 검색해 보세요"·"거래 기록이 없어"로 보임).
+- ISSUE-080: 강의 문장 고친 대로, 옛 표현 0. → 통과
+- ISSUE-081(임시 데모 saved=false → 프리셋 저장 뒤 saved=true): 배우기·규칙·종목·코치·사기 전 확인·홈 칩 마우스 설명이 저장 여부에 따라 바뀜. → 일부 실패(강의 목록 요약 "내가 정한 손절·추가 매수 규칙", 코치 "발동한 기본 기준(보통) 규칙"·"서버 설정의 기본값")
+- 사회초년생 검토(390·770, 실제 앱 GET + 임시 데모): 3회차 지적(넣을 수 있는 돈 두 숫자, class_drift 칩 충돌, `%포인트` 하이픈, 스트레스 카드 빈칸, 중첩 괄호, 20%/−20%) 해결. 금지어는 코치 머리의 부정문 "추천이 아니며"뿐, 손익 밖 빨강 0(빨강 요소 모두 ▲ 손익). 새 지적 ISSUE-085(습관 "-27.4% 아래", 월간 "-N원", 빠진 마침표·띄어쓰기, "여유 −9.2%포인트", "기본 기준의 손절선 기준").
+- ISSUE-073~076·078 회귀 없음(옛 이름 0, `below_stop` 조건 그대로, 거래 내역 `text-ink`).
+- 결론: 077·080·class_drift·관문·화면 점검 통과. 079는 원문 0이나 새 문제 083·084. 081 일부 실패. 새 문제 ISSUE-082~085 → 수정 뒤 5회차.
+- 재현: 스크래치 `verify-L5\`(`notes.md`, `fuzz_pretrade.py`, `fuzz_round.py`, `edge_band0.py`, `textdump.mjs`, `interact.mjs`, `collect_errors.py`, `et\run.ts`·`run2.ts`, `run8005.sh`, `run8006.sh`, `screens\`, `demo390\`·`demo770\`·`saved390\`·`saved770\`·`real390\`·`real770\`).

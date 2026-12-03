@@ -61,15 +61,27 @@ KILL_SWITCH_TITLE_KO = "킬스위치가 켜져 있어요"
 KILL_SWITCH_DETAIL_KO = (
     "한도를 넘어 모의투자 주문이 멈춰 있어요. 코치 페이지에서 이유를 보고 해제할 수 있어요."
 )
-RULE_TRIGGERED_DETAIL_KO = (
-    "내가 정한 규칙의 조건에 들어왔어요. 규칙 페이지에서 무엇이 걸렸는지와 발동가를 확인하기"
-)
+# Keyed by `standard_saved` (`CoachService.standard_saved`): "내가 정한" only once the user saved
+# a standard of their own, else the default's name "기본 기준(보통)" (D-040: never "내가 정한" for
+# the app's defaults, ISSUE-081). The frontend's kind chip follows the same flag.
+RULE_TRIGGERED_DETAIL_KO: dict[bool, str] = {
+    True: "내가 정한 규칙의 조건에 들어왔어요. 규칙 페이지에서 무엇이 걸렸는지와 발동가를 확인하기",
+    False: (
+        "기본 기준(보통)의 조건에 들어왔어요. 규칙 페이지에서 무엇이 걸렸는지와 발동가를 확인하기"
+    ),
+}
 NEAR_CUT_TITLE_KO = "{sym} 손절선까지 {pct}%"
-NEAR_CUT_DETAIL_KO = "내가 정한 손절선에 가까워요. 발동가와 그때의 손실액을 미리 봐 두기"
+NEAR_CUT_DETAIL_KO: dict[bool, str] = {
+    True: "내가 정한 손절선에 가까워요. 발동가와 그때의 손실액을 미리 봐 두기",
+    False: "기본 기준(보통)의 손절선에 가까워요. 발동가와 그때의 손실액을 미리 봐 두기",
+}
 NEAR_ADD_TITLE_KO = "{sym} 추가 매수 가격까지 {pct}%"
-NEAR_ADD_DETAIL_KO = (
-    "내가 정한 추가 매수 가격에 가까워요. 남은 횟수와 한 종목 최대 비중을 미리 봐 두기"
-)
+NEAR_ADD_DETAIL_KO: dict[bool, str] = {
+    True: "내가 정한 추가 매수 가격에 가까워요. 남은 횟수와 한 종목 최대 비중을 미리 봐 두기",
+    False: (
+        "기본 기준(보통)의 추가 매수 가격에 가까워요. 남은 횟수와 한 종목 최대 비중을 미리 봐 두기"
+    ),
+}
 NEAR_CAP_TITLE_KO = "{sym} 한 종목 최대 비중까지 {pt}%포인트"
 NEAR_CAP_DETAIL_KO = "한 종목 최대 비중에 가까워 더 사면 기준을 넘을 수 있어요."
 AT_CAP_TITLE_KO = "{sym} 한 종목 최대 비중에 닿았어요"
@@ -204,6 +216,7 @@ def build_watch(
     lesson_for: Mapping[str, str] | None = None,
     near_pct: float = NEAR_PCT,
     near_cap_pt: float = NEAR_CAP_PT,
+    standard_saved: bool = True,
 ) -> list[WatchItem]:
     """The week list from facts the service gathered; no database, no network.
 
@@ -215,8 +228,10 @@ def build_watch(
     `near_cap` ("닿았어요" under 0.05). Calendar events and closures are kept only
     inside `[today, today + days]`. Items are sorted by severity, then date (undated items
     count as today), then symbol, then kind. `lesson_for` maps a kind to the lesson that
-    explains it. Nothing here names a direction.
+    explains it. Nothing here names a direction. `standard_saved` False words the rule items
+    as the default standard's ("기본 기준(보통)의 …"), never "내가 정한" (ISSUE-081).
     """
+    saved = bool(standard_saved)
     if not isinstance(today, date):
         raise ValueError("today must be a date")
     if isinstance(days, bool) or not isinstance(days, int) or days < 0:
@@ -294,7 +309,7 @@ def build_watch(
                 "rule_triggered",
                 "now",
                 f"{name} {label}".strip(),
-                RULE_TRIGGERED_DETAIL_KO,
+                RULE_TRIGGERED_DETAIL_KO[saved],
                 "/rules",
                 symbol=symbol,
             )
@@ -305,7 +320,7 @@ def build_watch(
                     "rule_near_cut",
                     "soon",
                     NEAR_CUT_TITLE_KO.format(sym=name, pct=f"{abs(_num('cut', cut)):.1f}"),
-                    NEAR_CUT_DETAIL_KO,
+                    NEAR_CUT_DETAIL_KO[saved],
                     "/rules",
                     symbol=symbol,
                 )
@@ -315,7 +330,7 @@ def build_watch(
                     "rule_near_add",
                     "soon",
                     NEAR_ADD_TITLE_KO.format(sym=name, pct=f"{abs(_num('add', add_d)):.1f}"),
-                    NEAR_ADD_DETAIL_KO,
+                    NEAR_ADD_DETAIL_KO[saved],
                     "/rules",
                     symbol=symbol,
                 )
@@ -795,6 +810,7 @@ class LearnService:
         suspicious = len(self.coach.suspicious_ids())
         payload = self.coach.policy_payload()
         stale_symbols = sorted(set(stale) | set(errors))
+        standard_saved = self.coach.standard_saved()
         items = build_watch(
             today=today,
             days=days,
@@ -808,6 +824,7 @@ class LearnService:
             cash_stale=bool(payload["cash_stale"]),
             stale_symbols=stale_symbols,
             lesson_for=lessons_for_kinds(),
+            standard_saved=standard_saved,
         )
         if check["skipped"]:
             caveats.append(
@@ -823,4 +840,5 @@ class LearnService:
             "errors": [f"{s}: {m}" for s, m in sorted(errors.items())],
             "caveats": caveats,
             "disclaimer_ko": sk.LEARN_DISCLAIMER_KO,
+            "standard_saved": standard_saved,
         }

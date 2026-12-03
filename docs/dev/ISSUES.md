@@ -672,40 +672,89 @@
 - 현상: 합성 AAA(평균단가 100, 현재가 119, 60일 고점 150)에서 규칙 점검은 `below_stop=False`·"고점에서 내려옴"(회색)인데, 종목 화면 규칙 카드의 "손절 시 손실" 줄은 "이미 손절선 아래예요", `/pretrade`는 주의 줄 "이미 손절선 아래"를 낸다. 지금 실제 데이터에는 해당 종목이 없어 보이지 않는다.
 - 원인: `frontend/src/lib/rules.ts`의 `alreadyBelowStop`은 `cut_distance_pct >= 0`만, `strategy/coach.py`의 `pretrade_check`는 `stop_basis.price <= stop_before`만 보고, ISSUE-071에서 정한 "평가손실 중" 조건을 적용하지 않는다.
 - 근거: verifier 재현 스크립트(스크래치 `verify-L2/repro_stop.py`), `strategy/rules.py`의 `below_stop`(`in_loss and price <= cut_price`), `test_coach.py`의 사기 전 확인 시험이 이익 중 사례(평균단가 100, 현재가 110, 손절선 120)를 "이미 손절선 아래"로 단언.
-- 해결: (진행 중) 카드는 서버의 `below_stop`을 읽고, 사기 전 확인의 `below_stop` 줄은 평가손실 중일 때만 낸다. 이익 중이면 "고점에서 내려옴" 이름을 쓴다.
-- 검증: verifier 재현. 수정 뒤 재확인 전.
+- 해결: 카드는 서버의 `below_stop`을 읽고(`lib/rules.ts`의 `alreadyBelowStop = below_stop === true`), 사기 전 확인의 `below_stop` 줄은 평가손실 중일 때만 낸다. 이익 중이면 "고점에서 내려옴" 이름을 쓴다.
+- 검증: verifier 3회차(2026-11-30) 확인: 합성 AAA(평균단가 100·현재가 119·고점 150) 규칙 점검 `below_stop=False`·"고점에서 내려옴", `pretrade_check` `below_stop_before=False`·`below_stop` 줄 없음(손실 쌍둥이는 있음). 화면(임시 8003 데모 + 이익 중 데모 종목 1건): 규칙·종목 화면 회색 칩, 카드 "고점에서 내려옴 · 아직 평균단가보다 위예요", `/pretrade` "(고점에서 내려옴)"이고 "이미 손절선 아래" 0, 홈 주의색 칩·배우기·코치 집계에서 빠짐. 통과.
 
 ### [ISSUE-074] 바꾼 규칙 이름의 옛 이름이 화면 문구에 남아 있다
 - 현상: `Rules.tsx`의 안내문이 '손절 검토'·'추세 이탈'·'이익 보전 검토'를 라벨이라고 설명하고, `lib/coach.ts`에 "손절 검토·추세 이탈에 걸린 종목이 없어요.", 용어 카드(`learn/glossary.py`)에 "'추매 검토'"가 남아 있다. 주석과 일부 시험 데이터도 옛 이름이다.
 - 원인: 이름을 바꿀 때 라벨 정의만 고치고 그 이름을 문장 안에 적은 곳을 찾지 않았다. 문구 검사 시험은 "관망" 같은 낱말만 막고 이 옛 이름들은 막지 않는다.
 - 근거: verifier가 backend/app·frontend/src 전체를 grep.
-- 해결: (진행 중) 현재 이름으로 다시 쓰고, 백엔드·프론트 문구 검사에 `손절 검토|추세 이탈|이익 보전|추매 검토|매도 검토`를 넣는다.
-- 검증: 수정 뒤 재확인 전.
+- 해결: 현재 이름으로 다시 쓰고, 백엔드·프론트 문구 검사에 `손절 검토|추세 이탈|이익 보전|추매 검토|매도 검토`를 넣었다.
+- 검증: verifier 3회차(2026-11-30) 확인: backend/app·frontend/src 비시험 소스에서 옛 이름 0건, 백엔드 3개 시험(`test_coach.py`·`test_glossary_content.py`·`test_learn_content.py`)·`sourceWords.test.ts` 금지 목록에 있음. 통과(개발 전용 `testing/holdingRows.ts:167`의 `'관망'`만 남음).
 
 ### [ISSUE-075] 코인에 "거래일"을 쓰는 곳이 남아 있다
 - 현상: 보유하지 않은 코인의 사기 전 확인이 "최근 60거래일 고점"이라 하고(같은 응답의 `price_facts`는 "최근 20일"), 보유 코인의 종목 화면 규칙 카드가 "최근 N거래일 중 가장 높았던 값", 코치 습관 점검의 손절선 아래 보유 줄이 "N거래일째"라고 쓴다. 보유하지 않은 코인 화면의 "다음 거래일"도 같다.
 - 원인: 단위를 문자열에 고정해 두었다(`services/coach.py`, `strategy/coach.py`, `RuleCard.tsx`, `lib/coach.ts`의 `lagPhrase`, `AssetDetail.tsx`). `LagFlagOut`에는 자산군 칸이 없다.
 - 근거: verifier가 임시 서버(8003, 합성 DB·가짜 시세)에서 ETH-USD로 재현.
-- 해결: (진행 중) 서버는 `day_unit` 규칙을 쓰고, 화면이 단위를 정해야 하는 곳에는 자산군 또는 단위를 응답에 실어 보낸다.
-- 검증: 수정 뒤 재확인 전.
+- 해결: 서버는 `day_unit` 규칙을 쓰고, 화면이 단위를 정해야 하는 곳에는 단위를 응답에 실어 보낸다(`rule_lag[].day_unit_ko` 등).
+- 검증: verifier 3회차(2026-11-30, 임시 8003 데모) 확인: 코인 규칙 줄 "최근 60일 …", "최근 39일 … (기준 5일)", `rule_lag.day_unit_ko` 코인 "일", 배우기 "BTC 25일 · TSLA 21거래일", 보유하지 않은 코인 사기 전 확인 "최근 60일 고점"·"최근 20일", 주식은 "20거래일". 통과(전문가 화면 `/rules` 전역 설정 라벨 "(거래일 수)"는 남음, 코인에도 적용되는 설정).
 
 ### [ISSUE-076] 코치 습관 점검이 뺀 가져온 보유 수를 적지 않고 옛 "업로드일" 단서를 남긴다
 - 현상: `/api/coach/patterns`는 가져온 보유를 판단에서 빼지만 뺀 건수 단서(`imported_note_ko`)가 없고, "스크린샷으로 가져온 거래는 날짜가 업로드일일 수 있어…" 단서가 남아 있다(이제 날짜는 "대략 언제 샀어요?"로 정한다).
 - 원인: 배우기 쪽에만 단서를 붙이고 코치 서비스에는 붙이지 않았다.
 - 근거: verifier 임시 DB 응답, `services/coach.py`.
-- 해결: (진행 중) 뺀 건수 단서를 붙이고 옛 단서를 지금 규칙에 맞게 고친다.
-- 검증: 수정 뒤 재확인 전.
+- 해결: 뺀 건수 단서를 붙이고 옛 단서를 지금 규칙에 맞게 고쳤다.
+- 검증: verifier 3회차(2026-11-30, 8003에 가져오기 2행 커밋) 확인: 습관 점검 caveats에 "가져오기로 넣은 보유 2건은 …"과 날짜 추정 2건 단서, "업로드일" 0, 배우기 습관 caveat 같은 문장. 통과.
 
 ### [ISSUE-077] 화면에 두 번째 "투자 조언이 아닙니다", 설정 이름(`AM_…`), 모델 이름이 남아 있다
 - 현상: 틀의 바닥 줄과 별도로 `/coach`·`/portfolio`(예상 자산 카드)·`/compare`·`/projection`에 같은 고지가 한 번 더 나온다. 규칙 화면과 코치 칩에 `AM_LIVE_TRADING`, 코치에 `AM_RISK_*`, 비교 화면에 `AM_SEC_USER_AGENT`(설정 없을 때), 예측 접기 안에 "LightGBM 분위수 모델"이 보인다. 가져오기 화면은 서버 `status.problem` 원문을 그대로 보인다.
 - 원인: 이 화면들은 바닥 줄 규칙(D-040 2차) 전에 만든 고지·설정 이름을 그대로 두었다. 소스에서 설정·모델 이름을 막는 검사가 없다.
 - 근거: verifier의 파일·줄 목록, 390px 캡처(스크래치).
-- 해결: (진행 중) 페이지 안 고지를 지우고(자기 바닥 줄이 필요한 화면은 `OWN_NOTICE_PATHS`로), 설정·모델 이름은 쉬운 말로 바꾸고, 시험 외 프론트 소스에서 `AM_[A-Z]`와 모델 이름을 막는 소스 검사 시험을 넣는다.
-- 검증: 수정 뒤 재확인 전.
+- 해결: 1차: 페이지 안 고지를 지우고(자기 바닥 줄이 필요한 화면은 `OWN_NOTICE_PATHS`로), 설정·모델 이름은 쉬운 말로 바꾸고, 시험 외 프론트 소스에서 `AM_[A-Z]`와 모델 이름을 막는 소스 검사 시험을 넣었다. 2차(app-engineer, 2026-11-30): 남은 두 곳을 지웠다(예상 자산 카드 끝은 "참고용으로만 보세요.", 하원 `coverage_note`에서 고지 문장 제거). `npm run check:screens`가 그려진 화면 글자(접힌 내용 포함)에서 "투자 조언이 아닙니다" 2회 이상·`AM_…`·영어 오류 원문을 세어 하나라도 있으면 실패한다(로그·`report.json`에는 개수와 패턴 이름만). 임시 서버에서 화면×폭 71번, 0건.
+- 검증: verifier 3회차(2026-11-30): 실패(일부 남음). `AM_`·모델 이름은 실제 앱 15화면 × 390·770에서 0. 그러나 `/portfolio`(`PortfolioForecastCard.tsx:217-218`, JSX 줄바꿈으로 "투자 / 조언이 아닙니다"가 나뉘어 소스 검사에 안 걸림)와 `/compare`(`schemas/congress.py:9`의 `coverage_note`를 `CongressTrades.tsx:113`이 그대로 보임)에 고지가 두 번. 오류 원문 노출은 ISSUE-079로 분리. verifier 4회차(2026-11-30) 확인: 실제 앱 화면 자동 점검 71개 페이지×너비 모두 0(두 번째 고지·설정 이름·오류 원문 포함, '/'는 냉시작 뒤 다시 실행 0), 텍스트 덤프 실제 8화면·데모 12화면 × 390·770에서 고지 1회. 음성 대조(합성 HTML)에서 고지 2회·접힌 `AM_`·"Unknown symbol"을 각각 잡고 exit 1. 통과(단서: 접힌 `<details>` 안 두 번째 고지는 세지 않음).
 
 ### [ISSUE-078] 거래 내역의 "매수"가 빨강, "매도"가 파랑이다
 - 현상: `Transactions.tsx`가 "매수"에 `text-gain`(빨강), "매도"에 `text-loss`(파랑)를 쓴다.
 - 원인: 증권사 관례를 첫 거래 화면부터 따랐다. "빨강은 상승 손익에만"(D-040 2차)과 어긋난다.
 - 근거: verifier 파일·줄 확인. 2차 이전부터 있던 줄이다.
-- 해결: (진행 중) 중립 글자색으로 바꾸고, 손익 도우미 밖에서 `text-gain`·`text-loss`를 쓰면 실패하는 소스 검사를 넣는다.
-- 검증: 수정 뒤 재확인 전.
+- 해결: 중립 글자색(`text-ink`)으로 바꾸고, 손익 도우미(`lib/format.ts`) 밖에서 `text-gain`·`text-loss`를 쓰면 실패하는 소스 검사(`colorRoles.test.ts`)를 넣었다.
+- 검증: verifier 3회차(2026-11-30) 확인: `Transactions.tsx:186-188` `text-ink`, 매수·매도에 손익색을 쓰는 다른 곳 없음(남은 `--gain-mark`는 가격 캔들·오르내림 막대). 통과.
+
+### [ISSUE-079] 오류 상자와 의원 공시 상태 줄이 서버·네트워크 오류 원문(영어, 공급자 이름)을 그대로 보인다
+- 현상: 상단 검색에 영어 회사 이름이나 한글 이름을 넣으면 `/assets/<입력>`에 "Unknown symbol '…'"·"Invalid stock symbol '…'"이 주의색 상자에 그대로 나온다(8003 데모 390px). 같은 상자가 502 `MarketDataError`(공급자 이름이 든 "… info failed for …", "Upbit request failed: …"), 네트워크 끊김("Failed to fetch"), 500("Internal Server Error"), 422 검증("quantity: Input should be …")을 그대로 보인다. `/compare`의 의원 공시 상태 줄은 `최근 갱신 실패: {status.error}`로 공급자 오류를, 종목 화면 학습 버튼은 `학습 실패: ${job.error}`로 파이썬 예외 문자열을 보인다.
+- 원인: `components/ui.tsx:385-391` `ErrorBox`가 `error.message`를 그대로 그리고, `api/client.ts:47-57,80`이 서버 `detail`(없으면 `statusText`)로 메시지를 만든다. `app/main.py:64-78`이 `str(exc)`를 `detail`로 보낸다. `sourceWords.test.ts`는 소스 글자만 보므로 실행 중 메시지는 못 잡는다(D-040 2차 "오류 원문을 보이지 않는다"와 어긋남). 관련: `CongressTrades.tsx:118`, `ForecastPanel.tsx:85`.
+- 근거: verifier 3회차 스크래치 `verify-L4/probe.mjs` 결과(`demo390_summary.txt`), `curl /api/market/<영어 이름>/info` → 404 `{"detail":"Unknown symbol '…'"}`.
+- 해결: 단일 출처 `frontend/src/lib/errorText.ts`. `ErrorBox`는 여기서 고른 쉬운 한 줄만 그리고 원문은 `console.error`로만 보낸다(모르는 티커 "이 이름의 종목을 찾지 못했어요. 영어 티커(예: AAPL)로 검색해 보세요", 네트워크 끊김, 5xx, 422, 404·409·403·413). 서버 한국어 문장은 4xx이고 한글이 있으며 원문 흔적(영어 오류 문구·설정 이름·snake_case·백틱·공급자·모델 이름·영어 단어 3개 연속)이 없을 때만 그대로 보인다(정책 검증·데모 거절 문장). 의원 공시 상태 줄·투자자 비교 갱신 실패·학습 실패·학습 진행 줄·강의 저장 오류·거래 폼 종가 안내도 쉬운 말, `/learn`은 일정 공급자 원문(`week.errors`)을 보이지 않는다. `main.py`의 `detail`·`api/client.ts`·401 처리는 그대로. 시험 `errorText.test.ts`·`ErrorBox.test.tsx` 외(app-engineer).
+- 검증: 프론트 70파일 835 통과, 임시 서버 화면 점검에서 모르는 티커 화면 2개 포함 오류 원문 0(app-engineer). verifier 4회차(2026-11-30, 임시 8005·8006): 화면 오류 원문 0 — 모르는 티커 4종(영어·한글) "이 이름의 종목을 찾지 못했어요…", 백엔드 끔 → "지금 정보를 가져오지 못했어요…", 정책 422 한국어 문장 그대로, 데모 403 그대로, 백엔드 오류 문장 76개 중 영어가 보인 것 0. 원문 목표는 통과. 그러나 영어 `DomainError`의 이유가 "입력한 값을 확인해 주세요"로 사라짐(ISSUE-083), 공급자 장애가 "티커로 검색해 보세요"로 보임(ISSUE-084).
+
+### [ISSUE-080] 과거 폭락 강의가 시점 규칙 결과가 "아직 나오지 않았다"고 적는다
+- 현상: `/learn/past-booms-and-busts`의 일반 원칙 마지막 줄 "이 앱도 과거 자료로 … 시점 규칙을 시험하고 있습니다. 아직 결과가 나오지 않았으므로, …".
+- 원인: 강의는 채점 전에 썼다. S3·S4·S5는 2026-11-27 채점에서 셋 다 기각됐다(STRATEGIES.md).
+- 근거: `backend/app/learn/content/past_booms_and_busts.py:78-80`.
+- 해결: 일반 원칙 마지막 줄을 "이 앱도 과거 자료로 계절, 선거 주기, 붐 과열에 맞춰 … 시점 규칙을 시험했습니다. 세 규칙 모두 그냥 계속 들고 있는 것보다 낫다는 기준을 넘지 못했습니다. 그래서 이 강의는 언제 줄이고 언제 늘릴지를 말하지 않습니다."로 고쳤다(규칙 이름·수익률 숫자 없음, 계획 M-A의 "채택 없으면 강의에 사실 한 단락"과 같음). 시험 `test_past_crashes_lesson_states_timing_rules_failed`가 옛 표현("아직 결과가 나오지 않았", "시험하고")을 막는다(quant-researcher).
+- 검증: `tests/test_learn_content.py`·`test_learn_api.py` 361 통과, `LESSON_LOAD_ERRORS == {}`(quant-researcher). verifier 4회차(2026-11-30) 확인: `/learn/past-booms-and-busts` 화면에 고친 세 문장 그대로, 옛 표현 0, pytest 3304·shifted_clock 3회 통과. 통과.
+
+### [ISSUE-081] 기준을 고르지 않은 사람에게 배우기 화면이 "내가 정한 규칙"이라고 쓴다
+- 현상: `GET /api/coach/presets`의 `saved=false`(8003 데모)인데 `/learn` "이번 주 볼 것"이 "내 규칙에 걸림" · "내가 정한 규칙의 조건에 들어왔어요"라 쓰고, 습관 "뚜렷함 · 정한 규칙 어기기" 바로 아래에 "규칙과 정책을 아직 적지 않았어요."가 붙는다.
+- 원인: 문구가 `saved`를 보지 않는다(D-040: 고른 적 없으면 "기본 기준(보통)"). `backend/app/services/learn.py:65`, `backend/app/strategy/skills.py:66`, `frontend/src/lib/learn.ts:71,90`.
+- 근거: verifier 3회차 스크래치 `verify-L4/demo390/_learn.txt`.
+- 해결: 문장은 서버가 정한다. `CoachService.standard_saved()`(프리셋 `saved`도 이것), `build_watch(standard_saved=…)`가 상세 문장을 "기본 기준(보통)의 조건에/손절선에/추가 매수 가격에…"로, 주간 응답에 `standard_saved`, `/learn` 칩은 "기본 기준에 걸림"(app-engineer). 습관 이름 `rule_breaking`은 "점검 기준 어기기", 정책 미저장 단서는 "아직 기준을 고르지 않아 기본 기준(보통)으로 봤어요."(risk-engineer). 손절 강의의 옛 이름 인용도 고치고 `OLD_HABIT_LABELS` 시험으로 막는다(quant-researcher). 규칙·코치·종목·사기 전 확인 화면의 고정 "내가 정한" 문장도 `useStandardState()`로 저장함/저장 안 함/모름 세 갈래로 나눴다(`lib/rules.ts`의 `rulesRowCaption`·`ruleChipTitle`·`rulesFootnote`, `lib/coach.ts`의 `coachIntro`·`coachRowCaption`·`firedRulesLabel`·`noViolationsLine`·`checklistSourceLine`, app-engineer). 4회차 뒤: 강의·용어 카드에서 읽는 사람이 이미 기준을 정했다고 쓰던 문장 9곳(손절 강의 요약·콜아웃·첫 단락·단서 설명, 크기 조절, 리밸런싱, 분산, 용어 `rebalancing`·`chasing-buy`)을 "정해 둔 …(고르지 않았으면 기본 기준인 '보통')"으로 바꾸고, `OWNED_STANDARD_RE`(`내가 정한|내가 저장한|내 정책|내 규칙(?! 점검)`)로 모든 강의·용어 문자열을 막는 시험 3개를 넣었다(quant-researcher, 강의·용어 시험 842 통과). 코치 체크리스트 `firedRulesLabel`(저장 안 함 → "기본 기준(보통)에서 걸린 규칙"), `DEFAULTS_NOTE_KO` 새 문장, 메뉴 코치 설명 "점검 기준과 지금 상태를 견줘요"(app-engineer). 저장 안 함 상태로 홈·`/rules`·`/coach`·`/learn`·`/pretrade` 결과·`/assets/VOO`를 그려 `OWN_STANDARD_RE`가 허용 목록("내 규칙 점검" 화면 이름, "내 기준 고르기" 링크) 밖에서 나오지 않는다는 화면 시험(`src/testing/ownStandardWords.ts`). 리드가 backend/app·frontend/src 전체를 다시 찾아본 결과 남은 곳은 `saved === true` 갈래·주석·화면 이름뿐.
+- 검증: 백엔드 3304 통과(evaluation-engineer 전체 실행), 임시 데모 서버 응답에서 "기본 기준(보통)의 조건에 들어왔어요" 확인(app-engineer). verifier 4회차(2026-11-30, 임시 8005 데모 saved=false → PUT preset 뒤 saved=true): 배우기 칩·상세·습관 이름·단서, 규칙·종목 화면 각주와 칩 마우스 설명, 코치 머리·체크리스트, 사기 전 확인 문장이 저장 여부에 따라 바뀜(저장 뒤 "내가 정한" 문장 복원, 기본 기준 단서 0). 일부 실패: 저장 안 함에서 ① 강의 목록 요약 "규칙 페이지는 내가 정한 손절·추가 매수 규칙을…"(`stop_loss_and_rules.py:13`), ② 코치 체크리스트 "발동한 기본 기준(보통) 규칙"(`lib/coach.ts:453`), 같은 화면 "서버 설정의 기본값을 보여 줍니다". class_drift 판정 변경(가까워지지만 아직 밖 = `over`): 무작위 장부 3000개 독립 재구현 불일치 0, be20329 대비 숫자 변화 0·warn→over 2645줄만 바뀜, 칩-문장 충돌 0 → 통과(가장자리 ISSUE-082).
+
+### [ISSUE-082] 허용폭 경계에서 목표 비중 문장이 "같아요"·"허용 안 숫자"인데 "허용 범위를 벗어나요"·"기준 넘음"이다
+- 현상: 허용폭 0인 정책에서 합성 AAA 80만원·BTC 20만원, 목표 80/20, AAA 400원 매수 → class_drift 두 줄이 "주식 사면 80.0% · 목표 80.0%와 같아요 (허용 ±0%포인트, 지금 80.0%) · 이 매수로 허용 범위를 벗어나요", 칩 "기준 넘음". 무작위 장부 20000개에서 over 44338줄 가운데 46줄은 반올림한 차이가 허용폭 이하로 적힌다(예: "10.0%포인트 많아요 (허용 ±10%포인트) · 벗어나요").
+- 원인: 판정은 실제 차이(허용폭 + 1e-9)로 하고, 문장(`coach.drift_pt_ko`)은 소수 한 자리로 반올림한다. API는 `rebalance_band_pt` ge=0을 받는다.
+- 근거: verifier 4회차 스크래치 `verify-L5/edge_band0.py`·`edge_band0.txt`·`fuzz_round.py`, `strategy/coach.py:333-341`, `schemas/coach.py:37`.
+- 해결: 판정은 그대로 두고 문장만 판정에 맞춘다. 새 `band_pt_ko(band)`, `drift_pt_ko(drift, target, band, *, inside)`: 허용 안이면 실제로 같을 때만 "같아요", 0으로 반올림되면 "거의 같아요", 아니면 1·2자리 중 허용폭 이하인 숫자; 허용 밖이면 1·2자리 중 처음으로 허용폭을 넘는 숫자("10.04%포인트"), 없으면 허용폭 0일 때 "조금 많아요/적어요", 아니면 "N%포인트 넘게 많아요/적어요". 사기 전 확인과 위반 목록이 같은 함수를 쓴다. 시험: 경계 단위 시험, 허용폭 0 재현, 무작위 1500개 장부 성질 시험(옛 함수로는 실패 확인)(risk-engineer, `test_coach.py`). evaluation-engineer 독립 확인(엔진 코드를 보기 전에 "문장 숫자를 다시 읽어 허용폭과 비교하면 판정과 같게 읽힌다" 규칙을 스크래치 `eval-fix5/RULES.txt`·`oracle.py`로 정의): 무작위 장부 2만 개 + 경계 1706개 = class 줄 58357개, 직접 호출 31448문장에서 판정-문장 불일치 0, 4회차 기준 대비 판정 변화 0, verifier의 `fuzz_pretrade.py` 5000개 재실행 불일치·칩 충돌 0. 손계산 시험 4개(`TestPretradeClassWordsAtTheBandEdge`)와 바뀐 습관 문장 단언(`test_coach_math.py` 406 통과). 작은 발견: 허용폭이 소수 셋째 자리 이상이면 마지막 갈래가 허용폭 표기 자체를 찍어 실제 차이보다 최대 0.004%포인트 크게 적힌다(판정과는 맞음) → risk-engineer가 그 갈래에서 실제 차이를 허용폭 표기의 자릿수로 내림해 찍도록 고침(문장 숫자 ≤ 실제 차이 ≤ 허용폭, (12.585, ±12.589) → "12.585%포인트", (−2.995, ±2.996) → "2.995%포인트 적어요", `test_coach.py` 끝 시험 2개, `test_coach.py`·`test_coach_math.py` 647 통과). 화면에 안 보이는 기존 차이(위반 목록 1e-12, 사기 전 확인 1e-9)는 범위 밖으로 둔다.
+- 검증: 미확인.
+
+### [ISSUE-083] 영어로 된 장부 거절 사유가 "입력한 값을 확인해 주세요"로 바뀌어 무엇을 고칠지 알 수 없다
+- 현상: 임시 8005에서 거래 폼으로 VOO 99999주를 매도(보유 13주)하면 서버 422 "Cannot sell 99999 VOO on 2026-11-20: only 13 held at that point"가 오고, 화면(390)은 "입력한 값을 확인해 주세요"만 보인다. 같은 경우: 통화 섞기, 미래 거래일, 주식을 KRW로, 가져오기 "Nothing to import"·"Upload at least one screenshot", 스크린샷 키 없음(입력 문제가 아닌데 "입력한 값을 확인").
+- 원인: ISSUE-079의 `errorLine`은 한글 문장만 통과시키는데, 사용자가 고쳐야 하는 `DomainError` 다수가 영어다(`services/ledger.py:84,109`, `services/transactions.py:100-167`, `services/statement_import.py:327-387`, `services/screenshot_extractor.py:166-181`). 응답에 기계 코드도 없다. ISSUE-079 수정이 서버가 보내는 오류를 종류별로 나눠 보지 않고 글자 모양으로만 규칙을 정했다.
+- 근거: verifier 4회차 스크래치 `verify-L5/int_tx.txt`, `r422_tx2.json`, `errors.json`(영어 40개), `et/run2.txt`.
+- 해결: 가져오기·사진 읽기 쪽(data-engineer): `statement_import.py`·`screenshot_extractor.py`의 사용자 대상 오류를 "~요"로 끝나는 쉬운 한국어 한 문장으로 바꿨다(예: "스크린샷을 한 장 이상 올려 주세요", "기록할 종목을 확인 목록에서 한 개 이상 골라 주세요", 키 없음 → "사진 읽기 기능이 아직 설정되지 않았어요. 직접 입력으로 넣어 주세요"; 설정·공급자·모델 이름 없음, 원문은 로그로만). 시험 `test_imports.py` 끝(문장 규칙·금지어, SDK 예외 6종·멈춤 사유 3종·로컬 읽기 실패 6종). 장부·거래·배당·벤치마크·투자자·예측 쪽(app-engineer): `OversellError` "{날짜}에 {이름} {수량}{주/개}를 팔 수 없어요. 그날 가진 수량은 {N}{주/개}예요. 수량이나 날짜를 확인해 주세요.", 통화 섞기·미래 날짜·주식을 원화로·허용 밖 코인(code `unsupported_coin`)·비교 종목 없음·규칙 설정 값 오류를 한국어 한 문장으로. 화면은 사용자가 고칠 것(422)은 서버 문장을 그대로 보인다. 시험 `tests/test_error_messages.py`(AST로 서비스의 `DomainError`·`NotFoundError` 메시지를 f-string 자리·모듈 상수까지 풀어 "~요"로 끝나는 한국어 한 문장, 영어 세 낱말 연속·snake_case·백틱·`AM_`·공급자 이름·금지어 없음; data-engineer 파일 포함). 남김: `main.py` 예외 핸들러의 "Unknown symbol" 원문(화면은 문맥별 문장으로 바꿔 보임), 코치 정책 검증의 엔진 영어 `{exc}`(화면은 "입력한 값을 확인해 주세요"), 킬스위치 `detail` 원문.
+- 검증: 미확인.
+
+### [ISSUE-084] 시세 공급자가 끊기면 홈·규칙·코치가 "이 이름의 종목을 찾지 못했어요. 티커로 검색해 보세요"라고 하고, 배우기는 "거래 기록이 없어"라고 한다
+- 현상: 임시 8006에서 공급자 호출이 전부 실패하게 하자(사본 DB, 거래 16건) `/api/rules/check`·`/api/learn/skills`·`/api/learn/week`가 404 `{"detail":"Unknown symbol 'KRW=X'"}`. 화면(390) `/`·`/portfolio`·`/rules`(상자 2개)·`/coach`(상자 4개)가 "이 이름의 종목을 찾지 못했어요. 영어 티커(예: AAPL)로 검색해 보세요", `/learn`은 습관·이번 주 카드가 빠지고 "거래 기록이 없어 기초부터 순서대로 보여 드려요."
+- 원인: ① `services/market_data.py:224-226` `get_quote`가 공급자 None(네트워크 실패 포함)을 `SymbolNotFoundError`로 바꿔 404(be20329부터). ② `lib/errorText.ts`의 `UNKNOWN_SYMBOL`이 경로와 무관하게 글자로 판정(이번 변경). ③ `pages/Learn.tsx:248-252`가 skills 오류·로딩을 기록 없음과 구분하지 않음(be20329부터). 같은 종류(코드 근거만): `services/rules.py:373` history_error "…시세를 받지 못했습니다 (MarketDataError)" → `RuleCard.tsx:230`, `skipped.reason`=str(ValueError) 영어 → `RuleCard.tsx:62`·`Rules.tsx:390`.
+- 근거: verifier 4회차 스크래치 `verify-L5/int_offline.txt`, `rules_noproxy.json`, `be8006.log`(yfinance "possibly delisted; no price data found" → 404).
+- 해결: ① data-engineer: `market_data.get_quote`·`get_history`(캐시가 전혀 없을 때)에서 공급자가 아무것도 주지 않으면, 아는 종목(`assets.is_built_in_symbol`: `KRW=X`·코인 4종·`KRW-*`·내부 지수, 또는 `symbol_syncs`·`price_bars`·`transactions`에 있는 종목)은 `PriceUnavailableError`(`MarketDataError` 하위, 502, "{symbol} 시세를 지금 받지 못했어요. 잠시 뒤 다시 시도해 주세요"), 처음 보는 종목만 `SymbolNotFoundError`(404). yfinance는 바꾸지 않았다: 네트워크 실패와 모르는 티커가 같은 빈 결과라 구분할 공개 수단이 없다. `get_quotes`는 공급자 호출만 작업 스레드에서 하고 아는 종목 판정은 호출 스레드에서 한다(DB 세션 공유 금지). 시험 `test_market_data.py` 끝. ② app-engineer: `errorLine(error, { context })`가 5xx를 먼저 "지금 정보를 가져오지 못했어요"로 가르고, 티커 안내는 `context: 'symbol'`(종목 상세·거래 폼·사기 전 확인)의 404·`UNKNOWN_SYMBOL`에서만. 홈 미니 차트·`_prev_close`는 `MarketDataError`도 잡아 빈 값(가짜 값 없음). 규칙 `history_error`는 `HISTORY_NOT_FOUND_KO`/`HISTORY_UNAVAILABLE_KO`/`HISTORY_EMPTY_KO`, `skipped.reason`은 `SKIPPED_REASON_KO`(원문은 로그만, 예외 이름 삭제), 코치 `_bars`도 한국어. ③ `/learn`은 불러오기 실패면 섹션마다 오류 상자, 먼저 볼 주제는 "내 기록을 읽지 못해 우선 기초부터 순서대로 보여 드려요.", 로딩 중에는 기다림 — "거래 기록이 없어"는 실제로 기록이 없을 때만. 시험 `errorText.test.ts`·`ErrorBox.test.tsx`·`RuleCard.test.tsx`·`pages/Rules.test.tsx`·`Learn.test.tsx`(084를 굳히던 옛 시험은 다시 씀).
+- 검증: 미확인.
+
+### [ISSUE-085] 코치·사기 전 확인 문장에 ASCII 하이픈, 겹친 부정, 빠진 마침표·띄어쓰기가 남아 있다
+- 현상(임시 데모 390·770): 코치 습관 "평균단가보다 -27.4% 아래(손절선 −25%)에서 추가 매수했습니다"(ASCII "-"와 "−"가 섞이고 음수와 "아래"가 겹침), 월간 리뷰 "변화 -4,749,897원"(벤치마크 줄도), 사기 전 확인 가격 단서 "…바꾼 값이에요 지난 종가로…"(마침표 없음), 코치 위반 목록 "…적어요(허용 ±5%포인트)"(괄호 앞 띄어쓰기 없음), 코치 체크리스트 "여유 −9.2%포인트", 사기 전 확인 "기본 기준의 손절선 기준"("기준" 겹침).
+- 원인: 이번 회차의 `signed_ko`·`drift_pt_ko` 정리가 `rules.py` 추매 줄과 class_drift에만 적용됐다. `strategy/coach.py`의 습관 `{drop:.1f}`, `pages/Coach.tsx:765,781`(`formatKrw` 음수), `PRICE_FACTS_BASIS_KO`(끝 마침표 없음), violations f-string. 모두 be20329부터.
+- 근거: verifier 4회차 스크래치 `verify-L5/demo390/_coach.txt`·`_pretrade_symbol_VOO_amount_1000000.txt`, `summary.json`의 `hyphenNum`.
+- 해결: 서버 쪽(risk-engineer): 물타기 "평균단가보다 27.4% 낮은 가격(손절선 −25%)에서 추가 매수했습니다", 같은 종류인 재매수 "평균단가보다 20.0% 낮은 가격에 손실 매도한 3일 뒤…", `TWR_RETURN_FLOOR_KO` "−100%", `_won`·`_fmt_pct`·skills `_pct`·`_g`가 "-0"을 내지 않고 음수는 유니코드 −, `PRICE_FACTS_BASIS_KO`·`PRICE_FACTS_PARTIAL_KO` 끝 마침표, 위반 목록 괄호 앞 띄어쓰기. `test_coach.py`·`test_rules.py`·`test_skills.py`·`test_stress.py` 끝에 `*_KO` 상수·생성 문장에 `(?<![A-Za-z0-9])-\d`와 띄어쓰기 없이 붙은 문장이 없다는 시험. 화면 쪽(app-engineer): `formatKrw`·`formatUsd`와 축약형이 음수를 "−"로, 0으로 반올림되면 부호 없음(월간 리뷰 금액이 이것으로), 체크리스트 여유 줄은 "최대보다 N%포인트 많아요", 사기 전 확인 "산 뒤 평균단가로 다시 잡은 {손절선}으로 계산". `scripts/screen-check.mjs`가 그려진 화면 글자에서 ASCII 하이픈+숫자를 세어 1 이상이면 실패(일부러 만든 페이지로 걸리는 것 확인). 임시 서버 화면 점검 71회 전부 0건.
+- 검증: 미확인.

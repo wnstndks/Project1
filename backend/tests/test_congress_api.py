@@ -85,7 +85,9 @@ def test_trades_starts_first_sync_in_background_then_returns_my_symbols(cclient,
     assert body["syncing"] is True and body["trades"] == []
     assert body["status"]["stale"] is True and body["status"]["synced_at"] is None
     assert "상원은 포함되지 않습니다" in body["status"]["coverage_note"]
-    assert "투자 조언이 아닙니다" in body["status"]["coverage_note"]
+    # The app frame's footer says it once per screen (ISSUE-077); the note must not repeat it.
+    assert "투자 조언" not in body["status"]["coverage_note"]
+    assert "45일" in body["status"]["coverage_note"]
     # The background job has run: both documents fetched exactly once.
     assert [c for c in congress_provider.calls if c[0] == "ptr"] == [
         ("ptr", str(TODAY.year), "20039001"),

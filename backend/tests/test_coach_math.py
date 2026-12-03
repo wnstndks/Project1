@@ -20,6 +20,7 @@ the "이 종목을 지금 알기" price facts, and the three presets of "내 기
 import dataclasses
 import math
 import os
+import re
 from datetime import date, timedelta
 
 import numpy as np
@@ -662,6 +663,9 @@ class TestAveragingDownBelowCut:
         assert [f.trade_id for f in flags] == [1, 3]
         assert flags[0].value == pytest.approx(-16.0, abs=1e-9)
         assert flags[1].value == pytest.approx(-15.0, abs=1e-9)
+        # (84 − 100)/100 and (85 − 100)/100, no "-" sign; the stop line with a true minus.
+        assert flags[0].detail == "평균단가보다 16.0% 낮은 가격(손절선 −15%)에서 추가 매수했습니다"
+        assert flags[1].detail == "평균단가보다 15.0% 낮은 가격(손절선 −15%)에서 추가 매수했습니다"
 
 
 class TestRuleLag:
@@ -729,7 +733,14 @@ class TestQuickRebuyAfterLoss:
             (2, "AAA", 7.0),
             (8, "DDD", 10.0),
         ]
-        assert "-10.0%" in flags[0].detail and "7일" in flags[0].detail
+        # (90 − 100)/100 = −10.0%, worded without a sign as "10.0% 낮은" (ISSUE-085); 7 and
+        # 10 days from 2026-05-01.
+        assert flags[0].detail == (
+            "평균단가보다 10.0% 낮은 가격에 손실 매도한 7일 뒤 같은 종목을 다시 샀습니다"
+        )
+        assert flags[1].detail == (
+            "평균단가보다 10.0% 낮은 가격에 손실 매도한 10일 뒤 같은 종목을 다시 샀습니다"
+        )
 
 
 # --- 10. short history, coverage, grid ------------------------------------------------------------
@@ -1506,7 +1517,7 @@ class TestPretradeCashRecordedAndEnough:
             ("crypto_cap", "ok"),  # 16 ≤ 27
             ("class_drift", "ok"),  # stock +4.8 inside ±5
             ("class_drift", "over"),  # crypto −14 outside and no nearer than before
-            ("class_drift", "warn"),  # cash +9.2 outside but nearer than +10
+            ("class_drift", "over"),  # cash +9.2 outside, though nearer than +10
             ("total_risk", "ok"),  # 5.05 ≤ 7.2
             ("cash", "ok"),
         ]
@@ -1554,9 +1565,13 @@ class TestPretradeCashRecordedAndEnough:
         assert_class(r, "stock", 64.0, 64.0, 60.0, 4.0, True)
         assert_class(r, "crypto", 16.0, 20.0, 30.0, -10.0, False)
         assert_class(r, "cash", 20.0, 16.0, 10.0, 6.0, False)  # 200,000 left
-        assert status_of(r, "class_drift", "crypto") == "warn"  # −10 is nearer than −14
-        assert status_of(r, "class_drift", "cash") == "warn"  # +6 is nearer than +10
-        assert r.status == "warn"
+        # Outside the ±5 band after the buy is "over" even though nearer than before; that
+        # the buy brings them nearer is `effect` "better".
+        assert status_of(r, "class_drift", "crypto") == "over"  # −10, nearer than −14
+        assert status_of(r, "class_drift", "cash") == "over"  # +6, nearer than +10
+        assert line(r, "class_drift", "crypto").effect == "better"
+        assert line(r, "class_drift", "cash").effect == "better"
+        assert r.status == "over"
 
 
 class TestPretradeRoom:
@@ -1694,16 +1709,18 @@ class TestPretradeCashNotRecorded:
         assert r.usd_before_pct == pytest.approx(100.0)
         assert r.usd_after_pct == pytest.approx(1000 / 11)  # the coin is bought in won
         # stock 100 → 90.91 against 66.67 and crypto 0 → 9.09 against 33.33: both outside the
-        # band but 24.24 away instead of 33.33
+        # band but 24.24 away instead of 33.33: still "over", with effect "better"
         assert_class(r, "stock", 100.0, 1000 / 11, 200 / 3, 1000 / 11 - 200 / 3, False)
         assert_class(r, "crypto", 0.0, 100 / 11, 100 / 3, 100 / 11 - 100 / 3, False)
-        assert status_of(r, "class_drift", "stock") == "warn"
-        assert status_of(r, "class_drift", "crypto") == "warn"
+        assert status_of(r, "class_drift", "stock") == "over"
+        assert status_of(r, "class_drift", "crypto") == "over"
+        assert line(r, "class_drift", "stock").effect == "better"
+        assert line(r, "class_drift", "crypto").effect == "better"
         assert status_of(r, "position_cap") == "ok" and status_of(r, "crypto_cap") == "ok"
         # (5% × 1,000,000 + 100,000 × 20%) / 1,100,000 = 70,000/1,100,000 = 6.36%
         assert r.total_risk_after_pct == pytest.approx(700 / 110)
         assert status_of(r, "total_risk") == "ok"
-        assert r.status == "warn"
+        assert r.status == "over"
 
 
 class TestPretradeStatusPrecedence:
@@ -1934,15 +1951,18 @@ class TestPretradeBoundaries:
         assert status_of(r, "class_drift", "stock") == "over"
         assert status_of(r, "class_drift", "cash") == "ok"
 
-    def test_passing_through_the_target_to_the_far_side_is_warn_while_nearer(self):
+    def test_passing_through_the_target_to_the_far_side_is_over_and_better_while_nearer(self):
         # cash 250,000 (20%, +10) → 25,000 (2%, −8): outside the band on the other side, but
-        # 8 away instead of 10. Spending all of it (0%, −10) is no nearer: over.
+        # 8 away instead of 10: "over" (outside after the buy), effect "better". Spending all
+        # of it (0%, −10) is no nearer: "over", effect "same".
         through = self.bbb(225_000)
         assert_class(through, "cash", 20.0, 2.0, 10.0, -8.0, False)
-        assert status_of(through, "class_drift", "cash") == "warn"
+        assert status_of(through, "class_drift", "cash") == "over"
+        assert line(through, "class_drift", "cash").effect == "better"
         emptied = self.bbb(250_000)
         assert_class(emptied, "cash", 20.0, 0.0, 10.0, -10.0, False)
         assert status_of(emptied, "class_drift", "cash") == "over"
+        assert line(emptied, "class_drift", "cash").effect == "same"
 
     def test_a_holding_worth_nothing_is_held_not_new(self):
         r = pretrade(book(800_000, 0.0, 200_000), None, "BBB", 100_000)
@@ -2029,11 +2049,11 @@ class TestPretradeWhatTheBuyDid:
         assert trio(r, "crypto_cap") == ("ok", "ok", "same")
         assert trio(r, "class_drift", "stock") == ("ok", "ok", "worse")
         assert trio(r, "class_drift", "crypto") == ("over", "over", "same")
-        assert trio(r, "class_drift", "cash") == ("warn", "over", "better")
+        assert trio(r, "class_drift", "cash") == ("over", "over", "better")
         assert trio(r, "total_risk") == ("ok", "ok", "worse")
         assert trio(r, "cash") == ("ok", "ok", "same")
         assert r.status == "over" and r.status_from_buy == "ok"
-        # crypto (untouched) and cash (nearer, so "warn", but still outside its band)
+        # crypto (untouched) and cash (nearer, effect "better", but still outside its band)
         assert r.already_outside == 2
         assert line(r, "class_drift", "crypto").detail_ko.endswith(coach.PRETRADE_ALREADY_OUT_KO)
         assert line(r, "class_drift", "cash").detail_ko.endswith(
@@ -2063,17 +2083,19 @@ class TestPretradeWhatTheBuyDid:
     def test_moving_an_out_of_band_class_toward_its_target_is_better(self):
         # A coin buy from cash: crypto −14 → −10 and cash +10 → +6, both still outside ±5.
         r = pretrade(book(), 250_000, "CCC", 50_000)
-        assert trio(r, "class_drift", "crypto") == ("warn", "over", "better")
-        assert trio(r, "class_drift", "cash") == ("warn", "over", "better")
+        assert trio(r, "class_drift", "crypto") == ("over", "over", "better")
+        assert trio(r, "class_drift", "cash") == ("over", "over", "better")
         assert trio(r, "class_drift", "stock") == ("ok", "ok", "same")  # 64 → 64
         assert trio(r, "position_cap") == ("warn", "ok", "worse")  # CCC 16 → 20, on the cap
         assert trio(r, "crypto_cap") == ("ok", "ok", "worse")  # coins 16 → 20, under 27
-        assert r.already_outside == 2  # "warn" class lines count: they are still outside
-        assert r.status == "warn" and r.status_from_buy == "warn"  # from the cap line
+        assert r.already_outside == 2  # nearer but still outside: they count
+        # "over" from the class lines the buy brings nearer; the buy itself only makes the
+        # cap line "warn"
+        assert r.status == "over" and r.status_from_buy == "warn"
         # Under a cap that does not bind, nothing the buy worsens ends warn or over.
         free = pretrade(book(), 250_000, "CCC", 50_000, cap=100.0)
         assert trio(free, "position_cap") == ("ok", "ok", "worse")
-        assert free.status == "warn" and free.status_from_buy == "ok"
+        assert free.status == "over" and free.status_from_buy == "ok"
         assert free.already_outside == 2
 
     def test_moving_a_class_out_of_its_band_and_a_capped_symbol_further_up(self):
@@ -2130,7 +2152,7 @@ class TestPretradeWhatTheBuyDid:
     def test_an_empty_book_reads_as_outside_its_class_targets_before_the_buy(self):
         r = pretrade([], None, "AAA", 100_000, cut=10, risk=None)
         # stock 0% → 100% against 66.67: 66.67 away → 33.33 away, still outside
-        assert trio(r, "class_drift", "stock") == ("warn", "over", "better")
+        assert trio(r, "class_drift", "stock") == ("over", "over", "better")
         assert trio(r, "class_drift", "crypto") == ("over", "over", "same")  # 0 against 33.33
         assert trio(r, "position_cap") == ("over", "ok", "worse")  # 0% → 100%
         assert trio(r, "total_risk") == ("over", "ok", "worse")  # 0% → 10%
@@ -2245,11 +2267,11 @@ class TestPretradeProperties:
                 continue
             status = status_of(r, "class_drift", row.asset_class)
             away = abs(row.after_pct - row.target_pct)
-            was = abs(row.before_pct - row.target_pct)
+            # Outside the band after the buy is "over", however much nearer than before: a
+            # class line has no "warn" ("기준 가까움" reads as inside).
+            assert status != "warn", (row, where)
             if away > r.band_pt + margin:
-                assert status in ("warn", "over"), (row, where)
-                if status == "warn":
-                    assert away < was, (row, where)
+                assert status == "over", (row, where)
             elif away < r.band_pt - margin:
                 assert status == "ok", (row, where)
 
@@ -2338,7 +2360,7 @@ def recomputed(values: dict[str, float], cash, symbol, buy, cap, cut, risk, poli
     for asset_class, target in targets.items():
         away, was = abs(after[asset_class] - target), abs(before[asset_class] - target)
         inside, inside_before = away <= policy.rebalance_band_pt, was <= policy.rebalance_band_pt
-        statuses.append("ok" if inside else "warn" if away < was else "over")
+        statuses.append("ok" if inside else "over")  # no "warn" on a class line
         befores.append("ok" if inside_before else "over")
         effects.append(moved(was, away))
         outside.append((not inside_before, not inside))
@@ -2555,7 +2577,7 @@ class TestD039Wording:
 
     def texts(self) -> list[str]:
         results = [
-            pretrade(book(), 250_000, "BBB", 10_000),  # cash ok, class over and warn
+            pretrade(book(), 250_000, "BBB", 10_000),  # cash ok, class over (one nearer)
             pretrade(book(), 250_000, "BBB", 10_000, policy=CALM_POLICY),  # all ok
             pretrade(book(), None, "CCC", 250_000, cut=20, risk=6),  # cash unknown, over
             pretrade(book(), 30_000, "BBB", 50_000),  # cash short
@@ -2870,12 +2892,10 @@ class TestHeldBuyAlreadyUnderItsStop:
             assert total.detail_ko.endswith(note)
         else:
             assert total.detail_ko.endswith(f"{note})")
-        # `already_outside` from the other lines alone: over (class_drift: outside its band,
-        # so warn or over) before and after, and not made worse by the buy
+        # `already_outside` from the other lines alone: over (class_drift: outside its band is
+        # always "over") before and after, and not made worse by the buy
         others = [c for c in r.checks if c.code != "below_stop"]
-        out_after = [
-            c.status == "over" or (c.code == "class_drift" and c.status == "warn") for c in others
-        ]
+        out_after = [c.status == "over" for c in others]
         expected = sum(
             1
             for c, after in zip(others, out_after, strict=True)
@@ -3331,3 +3351,216 @@ class TestPresets:
         assert coach.matching_preset(Policy.from_config(shipped), RuleSettings(), shipped) == (
             "normal"
         )
+
+
+class TestPretradeClassLineNearerButStillOutside:
+    """A class line that is outside its band before the buy and is brought nearer its target
+    but stays outside is "over" after the buy (no "warn": "기준 가까움" reads as inside), with
+    effect "better". It counts as outside already and does not raise `status_from_buy`.
+
+    Book AAA 600,000 + BBB 200,000 (stocks) + CCC 200,000 (coin), cash 250,000 recorded:
+    equity 1,250,000; stock 64%, crypto 16%, cash 20%. Targets 62/26/12, band ±5:
+    stock +2 (inside), crypto −10 (outside), cash +8 (outside). Buy CCC 43,750 from cash
+    (3.5% of the equity, which does not change):
+    - crypto 243,750/1,250,000 = 19.5% → −6.5: nearer than −10, still outside → "over"
+    - cash 206,250/1,250,000 = 16.5% → +4.5: back inside → "ok" (was "over", better)
+    - stock 800,000/1,250,000 = 64% → +2: inside, same
+    - CCC under a 30% cap: 16% → 19.5% ≤ 27% (90% of 30) → "ok", worse
+    - coins as a whole 16% → 19.5% against 30% → "ok", worse
+    - stop lines (5% × 1,000,000 + 43,750 × 10%) / 1,043,750 = 54,375/1,043,750 = 5.2096%
+      against 8% (warn above 7.2%) → "ok", worse
+    - cash 250,000 covers 43,750 → "ok", same."""
+
+    POLICY = dataclasses.replace(
+        PRE_POLICY, target_stock_pct=62, target_crypto_pct=26, target_cash_pct=12
+    )
+
+    def test_nearer_but_outside_is_over_and_better_and_counts_as_outside_already(self):
+        r = pretrade(book(), 250_000, "CCC", 43_750, cap=30.0, cut=10, risk=5, policy=self.POLICY)
+        assert_class(r, "stock", 64.0, 64.0, 62.0, 2.0, True)
+        assert_class(r, "crypto", 16.0, 19.5, 26.0, -6.5, False)
+        assert_class(r, "cash", 20.0, 16.5, 12.0, 4.5, True)
+        assert r.weight_before_pct == pytest.approx(16.0)
+        assert r.weight_after_pct == pytest.approx(19.5)
+        assert r.crypto_after_pct == pytest.approx(19.5)
+        assert r.total_risk_after_pct == pytest.approx(54_375 / 1_043_750 * 100, abs=1e-9)
+        assert [(c.code, c.subject, c.status, c.status_before, c.effect) for c in r.checks] == [
+            ("position_cap", "CCC", "ok", "ok", "worse"),
+            ("crypto_cap", "crypto", "ok", "ok", "worse"),
+            ("class_drift", "stock", "ok", "ok", "same"),
+            ("class_drift", "crypto", "over", "over", "better"),  # −10 → −6.5, still out
+            ("class_drift", "cash", "ok", "over", "better"),  # +8 → +4.5, back inside
+            ("total_risk", None, "ok", "ok", "worse"),
+            ("cash", None, "ok", "ok", "same"),
+        ]
+        # The state after the buy is outside on the coin line, so the answer is "over"
+        # (it was "warn" under the old rule) ...
+        assert r.status == "over"
+        assert coach.PRETRADE_STATUS_LABELS_KO[status_of(r, "class_drift", "crypto")] == (
+            "기준 넘음"
+        )
+        # ... but the buy makes nothing worse that ends warn or over, and the coin line was
+        # outside before it: it is the one line outside already.
+        assert r.status_from_buy == "ok"
+        assert r.already_outside == 1
+        crypto = line(r, "class_drift", "crypto")
+        assert "목표 26.0%보다 6.5%포인트 적어요" in crypto.detail_ko
+        assert coach.drift_pt_ko(-6.5, 26.0) in crypto.detail_ko
+        assert crypto.detail_ko.endswith(coach.PRETRADE_ALREADY_OUT_BETTER_KO)
+        assert coach.pretrade_effect_label_ko("class_drift", crypto.effect) == (
+            "이 매수로 목표 비중에 가까워져요"
+        )
+        # the cash class line ends inside: its words, and no origin tail
+        cash_class = line(r, "class_drift", "cash")
+        assert "목표 12.0%보다 4.5%포인트 많아요" in cash_class.detail_ko
+        assert not any(tail in cash_class.detail_ko for tail in ORIGIN_TAILS)
+
+
+# --- 17. class line words at the band's edge (ISSUE-082) ------------------------------------------
+
+# How a reader takes a class line: the figure after "목표 …%보다" against the "허용 ±B" beside
+# it. "같아요"/"거의 같아요" read as inside; "N%포인트" reads inside when N ≤ B; "B%포인트 넘게"
+# and "조금 많아요/적어요" (only printed with B = 0) read as outside.
+_DRIFT_WORDS = re.compile(
+    r"· 목표 [\d.]+%(?:와 (?P<same>거의 )?같아요|보다 (?:(?P<n>[\d.]+)%포인트 (?P<more>넘게 )?"
+    r"|(?P<little>조금 ))(?:많아요|적어요)) \(허용 ±(?P<band>[\d.]+)%포인트"
+)
+
+
+def reads_inside(detail: str) -> bool:
+    m = _DRIFT_WORDS.search(detail)
+    assert m is not None, detail
+    band = float(m["band"])
+    if m["n"] is None:
+        if m["little"]:
+            assert band == 0.0, detail
+            return False
+        return True  # 같아요 / 거의 같아요
+    if m["more"]:
+        assert float(m["n"]) == band, detail
+        return False
+    return float(m["n"]) <= band
+
+
+class TestPretradeClassWordsAtTheBandEdge:
+    """The class line's words must read the way its chip does (ISSUE-082): "ok" inside the
+    band, "over" outside, "같아요" only when the weight is on the target. Cash is recorded
+    and covers every buy, so the equity E does not move and each weight is value / E.
+
+    Band 0: AAA 790,000 + CCC 200,000 + cash 10,000 (E = 1,000,000), targets 79/20/1 met
+    exactly. AAA 100 from cash → stock 790,100/E = 79.01% (+0.01), cash 9,900/E = 0.99%
+    (−0.01): both outside ±0 → "over", made so by the buy; the coin line stays 20.0 = 20.
+
+    Band 10: AAA 600,000 + CCC 200,000 + cash 200,000, targets 60/20/20 met exactly. AAA x
+    from cash → stock (600,000 + x)/E and cash (200,000 − x)/E, both x/10,000 points off:
+    x = 100,000 → ±10 exactly (inside), 100,400 → ±10.04, 100,040 → ±10.004 (outside)."""
+
+    BAND0 = dataclasses.replace(
+        PRE_POLICY,
+        rebalance_band_pt=0,
+        target_stock_pct=79,
+        target_crypto_pct=20,
+        target_cash_pct=1,
+    )
+    BAND10 = dataclasses.replace(
+        PRE_POLICY,
+        rebalance_band_pt=10,
+        target_stock_pct=60,
+        target_crypto_pct=20,
+        target_cash_pct=20,
+    )
+
+    def band10(self, buy: float):
+        holdings = book(600_000, None, 200_000)
+        return pretrade(holdings, 200_000, "AAA", buy, cap=100, policy=self.BAND10)
+
+    def triples(self, r) -> list:
+        drift = [c for c in r.checks if c.code == "class_drift"]
+        return [(c.subject, c.status, c.status_before, c.effect) for c in drift]
+
+    def assert_reads_as_chip(self, r) -> None:
+        for c in r.checks:
+            if c.code == "class_drift":
+                assert reads_inside(c.detail_ko) is (c.status == "ok"), c.detail_ko
+
+    def test_band_0_and_a_hundredth_of_a_point_is_over_and_not_the_same(self):
+        r = pretrade(book(790_000, None, 200_000), 10_000, "AAA", 100, cap=100, policy=self.BAND0)
+        assert r.equity_before_krw == 1_000_000 and r.equity_after_krw == 1_000_000
+        assert_class(r, "stock", 79.0, 79.01, 79.0, 0.01, False)
+        assert_class(r, "cash", 1.0, 0.99, 1.0, -0.01, False)
+        assert_class(r, "crypto", 20.0, 20.0, 20.0, 0.0, True)
+        assert self.triples(r) == [
+            ("stock", "over", "ok", "worse"),
+            ("crypto", "ok", "ok", "same"),
+            ("cash", "over", "ok", "worse"),
+        ]
+        stock, cash = line(r, "class_drift", "stock"), line(r, "class_drift", "cash")
+        assert stock.detail_ko == (
+            "주식 사면 79.0% · 목표 79.0%보다 0.01%포인트 많아요 (허용 ±0%포인트, 지금 79.0%)"
+            f" · {coach.PRETRADE_PUSHED_OUT_KO}"
+        )
+        assert cash.detail_ko == (
+            "현금 사면 1.0% · 목표 1.0%보다 0.01%포인트 적어요 (허용 ±0%포인트, 지금 1.0%)"
+            f" · {coach.PRETRADE_PUSHED_OUT_KO}"
+        )
+        assert "같아요" not in stock.detail_ko and "같아요" not in cash.detail_ko
+        assert line(r, "class_drift", "crypto").detail_ko == (
+            "코인 사면 20.0% · 목표 20.0%와 같아요 (허용 ±0%포인트, 지금 20.0%)"
+        )
+        assert coach.PRETRADE_STATUS_LABELS_KO[stock.status] == "기준 넘음"
+        self.assert_reads_as_chip(r)
+
+    def test_band_10_and_10_04_points_reads_10_04(self):
+        r = self.band10(100_400)
+        assert_class(r, "stock", 60.0, 70.04, 60.0, 10.04, False)
+        assert_class(r, "cash", 20.0, 9.96, 20.0, -10.04, False)
+        assert self.triples(r) == [
+            ("stock", "over", "ok", "worse"),
+            ("crypto", "ok", "ok", "same"),
+            ("cash", "over", "ok", "worse"),
+        ]
+        assert line(r, "class_drift", "stock").detail_ko == (
+            "주식 사면 70.0% · 목표 60.0%보다 10.04%포인트 많아요 (허용 ±10%포인트, 지금 60.0%)"
+            f" · {coach.PRETRADE_PUSHED_OUT_KO}"
+        )
+        assert line(r, "class_drift", "cash").detail_ko == (
+            "현금 사면 10.0% · 목표 20.0%보다 10.04%포인트 적어요 (허용 ±10%포인트, 지금 20.0%)"
+            f" · {coach.PRETRADE_PUSHED_OUT_KO}"
+        )
+        self.assert_reads_as_chip(r)
+
+    def test_band_10_and_10_004_points_reads_as_more_than_10(self):
+        # 10.004 rounds to "10.0" and "10.00", neither above the band: the words say "넘게".
+        r = self.band10(100_040)
+        assert_class(r, "stock", 60.0, 70.004, 60.0, 10.004, False)
+        assert self.triples(r) == [
+            ("stock", "over", "ok", "worse"),
+            ("crypto", "ok", "ok", "same"),
+            ("cash", "over", "ok", "worse"),
+        ]
+        assert line(r, "class_drift", "stock").detail_ko == (
+            "주식 사면 70.0% · 목표 60.0%보다 10%포인트 넘게 많아요 (허용 ±10%포인트, 지금 60.0%)"
+            f" · {coach.PRETRADE_PUSHED_OUT_KO}"
+        )
+        assert line(r, "class_drift", "cash").detail_ko == (
+            "현금 사면 10.0% · 목표 20.0%보다 10%포인트 넘게 적어요 (허용 ±10%포인트, 지금 20.0%)"
+            f" · {coach.PRETRADE_PUSHED_OUT_KO}"
+        )
+        self.assert_reads_as_chip(r)
+
+    def test_band_10_and_exactly_10_points_is_inside_with_no_tail(self):
+        r = self.band10(100_000)
+        assert_class(r, "stock", 60.0, 70.0, 60.0, 10.0, True)
+        assert_class(r, "cash", 20.0, 10.0, 20.0, -10.0, True)
+        assert self.triples(r) == [
+            ("stock", "ok", "ok", "worse"),
+            ("crypto", "ok", "ok", "same"),
+            ("cash", "ok", "ok", "worse"),
+        ]
+        assert line(r, "class_drift", "stock").detail_ko == (
+            "주식 사면 70.0% · 목표 60.0%보다 10.0%포인트 많아요 (허용 ±10%포인트, 지금 60.0%)"
+        )
+        assert line(r, "class_drift", "cash").detail_ko == (
+            "현금 사면 10.0% · 목표 20.0%보다 10.0%포인트 적어요 (허용 ±10%포인트, 지금 20.0%)"
+        )
+        self.assert_reads_as_chip(r)

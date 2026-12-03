@@ -6,11 +6,14 @@ const usdSmall = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 4,
 })
 
-/** 1,234,567원: Korean apps write the unit after the number rather than a ₩ prefix. */
-export const formatKrw = (v: number) => `${krw.format(v)}원`
+/** A real minus (−) before a negative figure, never the ASCII hyphen Intl writes (ISSUE-085). */
+const minus = (v: number, text: string) => (v < 0 && /[1-9]/.test(text) ? `−${text}` : text)
 
-/** Sub-dollar prices (e.g. XRP) keep 4 decimals so they don't round to $0.60. */
-export const formatUsd = (v: number) => (Math.abs(v) > 0 && Math.abs(v) < 1 ? usdSmall : usd).format(v)
+/** 1,234,567원: Korean apps write the unit after the number rather than a ₩ prefix. −4,749,897원 below zero. */
+export const formatKrw = (v: number) => minus(v, `${krw.format(Math.abs(v))}원`)
+
+/** Sub-dollar prices (e.g. XRP) keep 4 decimals so they don't round to $0.60. −$5.00 below zero. */
+export const formatUsd = (v: number) => minus(v, (Math.abs(v) > 0 && Math.abs(v) < 1 ? usdSmall : usd).format(Math.abs(v)))
 
 /** Prefix a sign with a real minus (−) and format the absolute value. */
 export function signed(v: number, format: (abs: number) => string): string {
@@ -21,12 +24,13 @@ export function signed(v: number, format: (abs: number) => string): string {
 export const formatSignedUsd = (v: number) => signed(v, formatUsd)
 
 export function formatUsdCompact(v: number): string {
-  return new Intl.NumberFormat('en-US', {
+  const text = new Intl.NumberFormat('en-US', {
     style: 'currency',
     currency: 'USD',
     notation: 'compact',
     maximumFractionDigits: 1,
-  }).format(v)
+  }).format(Math.abs(v))
+  return minus(v, text)
 }
 
 export function formatPct(v: number, signed = true, digits = 2): string {
@@ -65,9 +69,9 @@ export function formatQty(v: number): string {
 /** Korean compact units for axis ticks: 4,500만 / 1.2억. */
 export function formatKrwCompact(v: number): string {
   const abs = Math.abs(v)
-  if (abs >= 1e8) return `${trim(v / 1e8)}억`
-  if (abs >= 1e4) return `${trim(v / 1e4)}만`
-  return v.toLocaleString('ko-KR')
+  if (abs >= 1e8) return minus(v, `${trim(abs / 1e8)}억`)
+  if (abs >= 1e4) return minus(v, `${trim(abs / 1e4)}만`)
+  return minus(v, abs.toLocaleString('ko-KR'))
 }
 
 function trim(v: number): string {

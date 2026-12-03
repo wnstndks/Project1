@@ -504,6 +504,16 @@ def _pct(num: float, den: float) -> float:
     return (num / den - 1.0) * 100.0
 
 
+def signed_ko(x: float, digits: int = 1) -> str:
+    """A signed number for a sentence, with the minus sign the app writes everywhere ("−",
+    U+2212, never the ASCII hyphen): "+3.2", "−12.3", and "0.0" when it rounds to zero (no
+    "−0.0")."""
+    text = f"{abs(x):.{digits}f}"
+    if float(text) == 0.0:
+        return text
+    return f"+{text}" if x > 0 else f"−{text}"
+
+
 def _fmt(x: float) -> str:
     """A price for detail text: no currency, no thousands separator, two decimals at most."""
     if x >= 100:
@@ -830,7 +840,7 @@ def _add_step_trigger(
     ma_short: float | None,
     currency: str | None = None,
 ) -> RuleTrigger:
-    detail = f"평균단가 대비 {_pct(price, cost):+.1f}% (기준 −{rule.add_step_pct * step:g}%)"
+    detail = f"평균단가 대비 {signed_ko(_pct(price, cost))}% (기준 −{rule.add_step_pct * step:g}%)"
     if ma_short is not None:
         detail += f", {rule.ma_short}일 평균 가격 {money_ko(ma_short, currency)} 위"
     return RuleTrigger("add_step", f"추가 매수 {step}번째 가격에 왔어요", detail, "add")

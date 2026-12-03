@@ -182,7 +182,8 @@ describe('Login page', () => {
   it('shows why the session could not be checked, and still offers the form', async () => {
     fakeApi({ 'GET /api/auth/session': () => json(502, { detail: '서버에 연결하지 못했습니다' }) })
     renderLogin()
-    expect(await screen.findByText('서버에 연결하지 못했습니다')).toBeInTheDocument()
+    // A 5xx is said in the app's one plain line, whatever the server wrote (ISSUE-079).
+    expect(await screen.findByText('지금 정보를 가져오지 못했어요. 잠시 뒤 다시 시도해 주세요')).toBeInTheDocument()
     expect(await passwordField()).toBeInTheDocument()
   })
 })

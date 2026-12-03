@@ -22,11 +22,17 @@ from sqlalchemy import delete, func, inspect, select
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 
-from app.data.assets import FX_USDKRW
+from app.data.assets import FX_USDKRW, is_built_in_symbol
 from app.data.calendar import bar_is_final, expected_dates
-from app.data.provider import Bar, DataUnavailableError, MarketDataProvider, Quote
+from app.data.provider import (
+    Bar,
+    DataUnavailableError,
+    MarketDataError,
+    MarketDataProvider,
+    Quote,
+)
 from app.data.quality import FX_MAX_GAP_DAYS, validate_bars
-from app.db.models import PriceBar, SymbolSync
+from app.db.models import PriceBar, SymbolSync, Transaction
 
 log = logging.getLogger(__name__)
 
@@ -56,7 +62,24 @@ def drop_cached_bars(db: Session, symbol: str) -> None:
 
 
 class SymbolNotFoundError(LookupError):
-    pass
+    """The provider has never heard of this symbol (and the app has no record of it)."""
+
+
+class PriceUnavailableError(MarketDataError):
+    """The provider answered nothing for a symbol that is known to exist, so the provider
+    failed rather than the symbol being unknown (ISSUE-084). A MarketDataError: 502, "try
+    again later", never "search for another ticker".
+
+    yfinance 1.7 logs a network failure and an unknown ticker with the same "possibly
+    delisted; no price data found" line and returns an empty frame for both, so the
+    provider cannot tell them apart; the cache and the ledger can. Known means: a built-in
+    series (`assets.is_built_in_symbol`), a symbol with cached bars or a sync record, or one
+    that appears in the ledger (its ticker was checked when the trade was recorded).
+    """
+
+    def __init__(self, symbol: str) -> None:
+        super().__init__(f"{symbol} 시세를 지금 받지 못했어요. 잠시 뒤 다시 시도해 주세요")
+        self.symbol = symbol
 
 
 class QuoteCache:
@@ -139,7 +162,7 @@ class MarketDataService:
             .order_by(PriceBar.date)
         ).all()
         if not rows and not self._has_any_bars(symbol):
-            raise SymbolNotFoundError(symbol)
+            raise self._missing(symbol)
         rows = list(rows)
         if final_only:
             confirmed_at = self._confirmed_at(symbol, now_utc)
@@ -218,19 +241,55 @@ class MarketDataService:
         return [d for d in missing if d not in got]
 
     def get_quote(self, symbol: str) -> Quote:
+        """The latest price. Raises SymbolNotFoundError for a symbol nobody knows and
+        PriceUnavailableError (a MarketDataError) when the provider answers nothing for a
+        known one (see `_missing`)."""
+        quote = self._quote(symbol)
+        if quote is None:
+            raise self._missing(symbol)
+        return quote
+
+    def get_quotes(self, symbols: list[str]) -> dict[str, Quote]:
+        """Fetch several quotes concurrently; each provider call is a slow HTTP round trip.
+        The workers only call the provider: the session is read on this thread."""
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            quotes = list(pool.map(self._quote, symbols))
+        out: dict[str, Quote] = {}
+        for symbol, quote in zip(symbols, quotes, strict=True):
+            if quote is None:
+                raise self._missing(symbol)
+            out[symbol] = quote
+        return out
+
+    def _quote(self, symbol: str) -> Quote | None:
+        """Cached or fresh quote, None when the provider has none. No database access, so it
+        is safe on worker threads."""
         cached = self.quote_cache.get(symbol)
         if cached is not None:
             return cached
         quote = self.provider.get_quote(symbol)
-        if quote is None:
-            raise SymbolNotFoundError(symbol)
-        self.quote_cache.put(quote)
+        if quote is not None:
+            self.quote_cache.put(quote)
         return quote
 
-    def get_quotes(self, symbols: list[str]) -> dict[str, Quote]:
-        """Fetch several quotes concurrently; each provider call is a slow HTTP round trip."""
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            return dict(zip(symbols, pool.map(self.get_quote, symbols), strict=True))
+    def _missing(self, symbol: str) -> Exception:
+        """What an empty answer from the provider means for `symbol`: an unknown ticker
+        (SymbolNotFoundError, 404) or a provider that failed for a known one
+        (PriceUnavailableError, 502). Never a synthetic value."""
+        if self._known(symbol):
+            log.warning("%s: provider returned no data for a known symbol", symbol)
+            return PriceUnavailableError(symbol)
+        return SymbolNotFoundError(symbol)
+
+    def _known(self, symbol: str) -> bool:
+        if is_built_in_symbol(symbol):
+            return True
+        if self.db.get(SymbolSync, symbol) is not None or self._has_any_bars(symbol):
+            return True
+        return (
+            self.db.scalar(select(Transaction.id).where(Transaction.symbol == symbol).limit(1))
+            is not None
+        )
 
     def usd_krw(self) -> Quote:
         return self.get_quote(FX_USDKRW)

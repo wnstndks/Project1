@@ -81,9 +81,9 @@ def parse_symbols(raw: str | None, default: str = DEFAULT_BENCHMARKS) -> list[st
         if symbol not in out:
             out.append(symbol)
     if not out:
-        raise DomainError("No benchmark symbols given")
+        raise DomainError("비교할 종목을 하나 이상 골라 주세요.")
     if len(out) > MAX_BENCHMARKS:
-        raise DomainError(f"At most {MAX_BENCHMARKS} benchmarks at a time")
+        raise DomainError(f"비교할 종목은 한 번에 {MAX_BENCHMARKS}개까지 고를 수 있어요.")
     return out
 
 

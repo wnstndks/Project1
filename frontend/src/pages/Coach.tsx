@@ -19,6 +19,7 @@ import {
   useCoachReview,
   useResetKillSwitch,
   useRuleCheck,
+  useStandardState,
   useUpdateCoachPolicy,
 } from '../api/hooks'
 import { CorrelationHeatmap } from '../components/CorrelationHeatmap'
@@ -34,8 +35,9 @@ import {
   CASH_LABELS_KO,
   CASH_NOTE_KO,
   CASH_STALE_NOTE_KO,
+  checklistSourceLine,
   COACH_FOOTER_KO,
-  COACH_INTRO_KO,
+  coachIntro,
   DEFAULTS_NOTE_KO,
   defaultsToForm,
   drawdownPhrase,
@@ -49,6 +51,7 @@ import {
   liveTradingChip,
   withoutAdviceLine,
   monthLabel,
+  noViolationsLine,
   patternPhrase,
   POLICY_LABELS_KO,
   POLICY_PCT_KEYS,
@@ -71,6 +74,7 @@ import {
 } from '../lib/coach'
 import { displaySymbol, formatDate, formatKrw, formatKrwShort, formatPct } from '../lib/format'
 import { useDemoMode } from '../lib/session'
+import type { StandardState } from '../lib/standard'
 
 /**
  * The portfolio coach (D-033): the user's investment policy and where the holdings stand
@@ -85,12 +89,14 @@ export function Coach() {
   const policy = useCoachPolicy()
   const update = useUpdateCoachPolicy()
   const rules = useRuleCheck()
+  // "내가 정한 정책" only once a standard was saved; the default's name until then (D-040).
+  const std = useStandardState()
 
   return (
     <div className="space-y-6">
       <header>
         <h1 className="text-2xl font-bold">포트폴리오 코치</h1>
-        <p className="mt-2 max-w-3xl text-sm text-ink-2">{COACH_INTRO_KO}</p>
+        <p className="mt-2 max-w-3xl text-sm text-ink-2">{coachIntro(std)}</p>
         <StatusStrip rules={rules.data} />
       </header>
 
@@ -110,7 +116,7 @@ export function Coach() {
         />
       )}
 
-      <DiagnosisSection rules={rules.data} />
+      <DiagnosisSection rules={rules.data} std={std} />
       <RebalanceSection />
       <PatternsSection />
       <ReviewSection />
@@ -377,20 +383,20 @@ function Caveats({ items }: { items: string[] }) {
   )
 }
 
-function DiagnosisSection({ rules }: { rules: RuleCheckAll | undefined }) {
+function DiagnosisSection({ rules, std }: { rules: RuleCheckAll | undefined; std: StandardState }) {
   const diagnosis = useCoachDiagnosis()
   const d = diagnosis.data
   return (
     <>
       <SectionState title="진단" error={diagnosis.error} loading={!d} empty={d?.empty ?? false}>
-        {d && <DiagnosisBody d={d} />}
+        {d && <DiagnosisBody d={d} std={std} />}
       </SectionState>
-      {d && !d.empty && <ChecklistSection d={d} rules={rules} />}
+      {d && !d.empty && <ChecklistSection d={d} rules={rules} std={std} />}
     </>
   )
 }
 
-function DiagnosisBody({ d }: { d: CoachDiagnosis }) {
+function DiagnosisBody({ d, std }: { d: CoachDiagnosis; std: StandardState }) {
   const exposure = d.exposure!
   const concentration = d.concentration!
   const swing = swingPhrase(riskWindow(d, '1y'))
@@ -442,7 +448,7 @@ function DiagnosisBody({ d }: { d: CoachDiagnosis }) {
       <div>
         <h3 className="text-sm font-semibold">정책 위반 {warns.length}건</h3>
         {d.violations.length === 0 ? (
-          <p className="mt-1 text-sm text-muted">내 정책을 벗어난 항목이 없어요.</p>
+          <p className="mt-1 text-sm text-muted">{noViolationsLine(std)}</p>
         ) : (
           <ul className="mt-2 space-y-2">
             {[...warns, ...infos].map((v) => {
@@ -536,14 +542,14 @@ function Checklist({ title, items }: { title: string; items: ChecklistItem[] }) 
   )
 }
 
-function ChecklistSection({ d, rules }: { d: CoachDiagnosis; rules: RuleCheckAll | undefined }) {
+function ChecklistSection({ d, rules, std }: { d: CoachDiagnosis; rules: RuleCheckAll | undefined; std: StandardState }) {
   return (
     <Card title="체크리스트">
       <div className="grid gap-6 lg:grid-cols-2">
         <Checklist title="사기 전에" items={preBuyChecklist(d, rules)} />
-        <Checklist title="손실 중일 때" items={inLossChecklist(d, rules)} />
+        <Checklist title="손실 중일 때" items={inLossChecklist(d, rules, std)} />
       </div>
-      <p className="mt-4 text-xs text-muted">내 정책과 규칙 점검에서 조합한 확인 목록이에요. 무엇을 살지 말지는 정하지 않습니다.</p>
+      <p className="mt-4 text-xs text-muted">{checklistSourceLine(std)}</p>
     </Card>
   )
 }

@@ -21,6 +21,7 @@ import {
 } from '../api/hooks'
 import { AUTH_TEXT } from '../lib/auth'
 import { useMoney } from '../lib/currency'
+import { ERROR_TEXT, isReadableKorean } from '../lib/errorText'
 import {
   COVERAGE_PHRASE,
   edgeLabels,
@@ -37,6 +38,7 @@ import {
   rangePhrase,
   reasonLabel,
   SHOW_BAND_KO,
+  TRAINING_PROGRESS_KO,
   UP_PROB_KO,
   worstHorizonVerdict,
   type EdgeTone,
@@ -54,6 +56,9 @@ const ACTUAL = { label: '실제 수익률', color: 'var(--series-1)' }
 const FORECAST = { label: `당시 예측 범위 (${COVERAGE_PHRASE})`, color: 'var(--series-2)' }
 
 const day = (d: string) => new Date(`${d}T00:00:00`).getTime()
+
+/** The job's last log line when it is a plain Korean sentence, else the fixed progress line. */
+const progressLine = (line: string | undefined) => (line && isReadableKorean(line) ? line : TRAINING_PROGRESS_KO)
 
 /**
  * Training controls for the one global model, shared by every page that shows forecasts.
@@ -81,8 +86,9 @@ export function TrainButton({ notTrained }: { notTrained: boolean }) {
       >
         {running ? '학습 중…' : notTrained ? '예측 모델 학습하기' : '다시 학습'}
       </button>
-      {running && job?.log.at(-1) && <p className="text-xs text-muted">{job.log.at(-1)}</p>}
-      {job?.state === 'failed' && <ErrorBox error={`학습 실패: ${job.error}`} />}
+      {running && <p className="text-xs text-muted">{progressLine(job?.log.at(-1))}</p>}
+      {/* The job's error is a Python exception string: one plain line instead (ISSUE-079). */}
+      {job?.state === 'failed' && <ErrorBox error={ERROR_TEXT.trainingFailed} />}
       {start.error && <ErrorBox error={start.error} />}
     </div>
   )
