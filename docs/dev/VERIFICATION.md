@@ -2580,3 +2580,9 @@ ISSUE: 062~067을 `ISSUES.md`에 적었다(해결은 담당 팀원).
 - 같은 날 사회초년생 페르소나 검수(general-purpose, 실제 앱 390px 읽기 전용): 과제 1·3 첫 화면 0탭, 5번 4~5탭. 막힌 곳은 ISSUE-097~101.
 - 재현: 스크래치 `verify-L8\`(precommit_out.txt, neg_scan8.py·txt, neg094.py·txt, broken092.py·txt, int092\, api096.py·txt, dump8.mjs, count8.py·txt, pages390\, pages390dark\, sc_neg*.txt, unused_exports.*), 페르소나 `persona-1\`·`persona-2\`(실제 값이 찍혀 있어 밖으로 옮기지 않음). 임시 서버 8070·5230은 끄고 포트 비었음 확인.
 - 작업 중 변경: 16:40 임시 홈이 home.ts export 누락으로 그려지지 않음(app-fix9 진행 중), 문제로 세지 않음.
+
+## 계획 N 4단계 수정(ISSUE-097~108) — verifier 8회차 (2026-12-10, 커밋 9d86177, 스크래치 verify-L9)
+- 통과: ISSUE-092 남은 점, 098, 101, 103, 104, 107, 108. 부분 통과: 097, 099, 100, 102, 105, 106.
+- 확인: 무작위 장부 7,000개(합성)로 사기 전 확인 7항목, seed 사본 390px 20화면 + 기준 저장 전 7화면, 옛 이름 15개를 강의·용어 카드·서버·프론트 사본에 넣기, 관문 반례 52 + 18건, 깨진 현금 4종(2종은 화면에서 복구).
+- 재현: backend에서 `py -3.11 -m uv run python <verify-L9>\a_pretrade.py`(a_hand.py, a_risk_better.py, neg_scan9.py 같은 방식), `node <verify-L9>\dump9.mjs http://localhost:5231 <출력> 390 <경로…>`.
+- 발견: ISSUE-111~119(111이 가장 급함). 리드가 같은 날 따로 찾은 109(심각도 올림)·110. 전체 pytest·shifted_clock·ruff·tsc는 리드 관문 결과(2026-12-10)를 쓰고 다시 돌리지 않음.

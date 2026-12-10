@@ -2,7 +2,6 @@ import { describe, expect, it } from 'vitest'
 
 import {
   BAND_FOLDED_KO,
-  badCasePhrase,
   bandLabel,
   forecastLeads,
   HIDE_BAND_KO,
@@ -24,12 +23,9 @@ import {
   rangePhrase,
   reasonLabel,
   tailPhrase,
-  weekRangeHint,
   worstHorizonVerdict,
 } from './forecast'
 import { BANNED_WORDS_RE } from './learn'
-
-const week = { horizon: '1w', low_ratio: 0.964, high_ratio: 1.045, p_up: 0.53, direction_reason: 'not_significant' }
 
 describe('forecast wording', () => {
   it('names horizons in everyday words, with the next session for stocks', () => {
@@ -46,7 +42,6 @@ describe('forecast wording', () => {
     expect(midPhrase('1,537만원')).toBe('1,537만원 안팎')
     expect(midLegend()).toBe('예상 중간값(절반 지점)')
     expect(coverageNote()).toBe('약 80%(10번 중 8번꼴, 급락장에서는 더 자주 벗어남)')
-    expect(badCasePhrase()).toBe('운 나쁜 경우 (20번 중 1번꼴)')
     expect(esPhrase()).toBe('가장 나쁜 5% 상황의 평균 손실 (20번 중 1번은 이 정도 또는 그 이상)')
     expect(tailPhrase('bad')).toBe('운 나쁜 경우 (10번 중 1번)')
     expect(tailPhrase('good')).toBe('운 좋은 경우 (10번 중 1번)')
@@ -59,15 +54,6 @@ describe('forecast wording', () => {
     expect(isPastTarget('2026-10-23', today)).toBe(false)
     expect(pendingPhrase('2026-10-21', today)).toBe('채점 대기 (10.21 마감 기준)')
     expect(pendingPhrase('2025-12-31', today)).toBe('채점 대기 (25.12.31 마감 기준)')
-  })
-
-  it('writes the home list hint from the one-week ratios, with the rise probability only on an edge', () => {
-    expect(weekRangeHint(undefined)).toBeUndefined()
-    expect(weekRangeHint({ horizons: [{ ...week, horizon: '1d' }] })).toBeUndefined()
-    expect(weekRangeHint({ horizons: [week] })).toBe('1주 변동 범위 대체로 −3.6%~+4.5% 사이 (10번 중 8번) · 참고용')
-    expect(weekRangeHint({ horizons: [{ ...week, direction_reason: 'edge', p_up: 0.574 }] })).toBe(
-      '1주 변동 범위 대체로 −3.6%~+4.5% 사이 (10번 중 8번) · 상승 확률 57% · 참고용',
-    )
   })
 
   it('lets the numbers lead only where a direction or range verdict passed on every horizon', () => {

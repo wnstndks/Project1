@@ -108,6 +108,10 @@ class Fundamentals:
     debt_to_equity_pct: float | None  # total debt / shareholders' equity, percent
     annual: tuple[StatementRow, ...] = ()  # newest first, at most 4
     quarterly: tuple[StatementRow, ...] = ()  # newest first, at most 5
+    # Where `eps_trailing` and `per_trailing` come from: "statement" when both follow from the
+    # income statement, "provider" when either one given here is the provider's own figure
+    # (no diluted EPS in the statement, an ADR), None when neither is given or it is unknown.
+    eps_source: str | None = None
 
 
 def split_fraction(ratio: Decimal) -> Fraction:

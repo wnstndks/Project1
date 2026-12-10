@@ -10,7 +10,7 @@ import {
   isEstimate,
 } from './importDates'
 import { BANNED_WORDS_RE, GRADE_WORDS_RE } from './learn'
-import { againstLimit, FROM_PRETRADE, pretradeStatusWord, STATUS_CHIP_TONE, STATUS_CODE_ORDER, STATUS_WORDS_KO } from './status'
+import { FROM_PRETRADE, pretradeStatusWord, STATUS_CHIP_TONE, STATUS_WORDS_KO } from './status'
 import { sameMoneyParts } from './home'
 import { GLOSSARY_TEXT, searchGlossary, segmentsText, TERM_TEXT, TERMS } from './terms'
 import { IMPORT_TEXT } from './importPage'
@@ -119,9 +119,8 @@ describe('the glossary search', () => {
 })
 
 describe('the four status words', () => {
-  it('has exactly four words, one tone each, worst first', () => {
+  it('has exactly four words, one tone each', () => {
     expect(STATUS_WORDS_KO).toEqual({ inside: '기준 안', near: '기준 가까움', over: '기준 넘음', unknown: '확인 못 함' })
-    expect(STATUS_CODE_ORDER).toEqual(['over', 'near', 'unknown', 'inside'])
     expect(new Set(Object.values(STATUS_CHIP_TONE)).size).toBe(4)
   })
 
@@ -138,17 +137,6 @@ describe('the four status words', () => {
     expect(FROM_PRETRADE).toEqual({ ok: 'inside', warn: 'near', over: 'over', unknown: 'unknown' })
     expect(pretradeStatusWord('warn')).toBe('기준 가까움')
     expect(pretradeStatusWord('unknown')).toBe('확인 못 함')
-  })
-
-  it('compares a figure with its limit using the last tenth as "close"', () => {
-    expect(againstLimit(21, 20)).toBe('over')
-    expect(againstLimit(20, 20)).toBe('near')
-    expect(againstLimit(18.5, 20)).toBe('near')
-    expect(againstLimit(18, 20)).toBe('inside')
-    expect(againstLimit(0, 0)).toBe('inside')
-    expect(againstLimit(null, 20)).toBe('unknown')
-    expect(againstLimit(10, undefined)).toBe('unknown')
-    expect(againstLimit(Number.NaN, 20)).toBe('unknown')
   })
 })
 

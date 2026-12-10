@@ -19,7 +19,7 @@ import { ApiError } from '../api/errors'
 import { ERROR_TEXT } from '../lib/errorText'
 import { BANNED_WORDS_RE, GRADE_WORDS_RE } from '../lib/learn'
 import { SessionProvider } from '../lib/session'
-import { appliedLine, STANDARD_FIGURE_LABELS, STANDARD_TEXT, standardFigure } from '../lib/standard'
+import { appliedLine, nowFigures, STANDARD_FIGURE_LABELS, STANDARD_TEXT, standardFigure } from '../lib/standard'
 import { ownStandardClaims } from '../testing/ownStandardWords'
 import { MyStandard } from './MyStandard'
 
@@ -28,12 +28,14 @@ const preset = (over: Partial<CoachPreset>): CoachPreset => ({
   name: 'normal',
   label_ko: '보통',
   blurb_ko: '이 앱의 기본 기준이에요. 처음에는 이 기준으로 점검해요',
-  summary_ko: '한 종목은 전체의 최대 20%, 산 값(평균단가)보다 15% 내리면 다시 생각해 보기(100만원어치가 85만원이 될 때)',
-  crypto_summary_ko: '코인은 합쳐서 전체의 최대 30%, 산 값보다 25% 내리면 다시 생각해 보기',
+  summary_ko: '한 종목은 전체의 최대 20%, 산 값보다 15% 내리거나(100만원어치가 85만원) 최근 고점보다 20% 내리면 다시 생각해 보기',
+  crypto_summary_ko: '코인은 합쳐서 전체의 최대 30%, 산 값보다 25% 내리거나 최근 고점보다 30% 내리면 다시 생각해 보기',
   max_position_weight_pct: 20,
   cut_loss_pct: 15,
   max_crypto_weight_pct: 30,
   crypto_cut_loss_pct: 25,
+  trailing_drop_pct: 20,
+  crypto_trailing_drop_pct: 30,
   drawdown_tolerance_pct: 20,
   notes_ko: [],
   ...over,
@@ -143,6 +145,7 @@ const rebalance: CoachRebalance = {
   cash_known: false,
   band_pt: 5,
   class_targets: { stock: 80, crypto: 20, cash: null },
+  cash_kept: false,
   unallocated_pct: 0,
   targets: [
     { symbol: 'AAA', asset_class: 'stock', current_pct: 70, target_pct: 20, drift_pt: 50, source: 'remainder', capped: true },
@@ -274,7 +277,7 @@ describe('내 기준', () => {
     renderPage()
     const c = card('careful')
     expect(c).toHaveTextContent('덜 흔들리는 기준이에요')
-    expect(c).toHaveTextContent('100만원어치가 85만원이 될 때')
+    expect(c).toHaveTextContent('산 값보다 15% 내리거나(100만원어치가 85만원) 최근 고점보다 20% 내리면')
     const names = Array.from(c.querySelectorAll('dt'), (dt) => dt.textContent?.replace(', 뜻 보기', ''))
     expect(names).toEqual(Object.values(STANDARD_FIGURE_LABELS))
     const row = (name: string) => Array.from(c.querySelectorAll('dt')).find((dt) => dt.textContent?.startsWith(name))!.parentElement!
@@ -647,7 +650,7 @@ describe('지금 쓰는 숫자 (ISSUE-101)', () => {
     const rows = Array.from(box.querySelectorAll('dt'), (dt) => [dt.textContent, dt.nextElementSibling?.textContent])
     expect(rows).toEqual([
       ['한 종목 최대 비중', '20%'],
-      ['손절선', '평균단가보다 15% 아래 (코인은 25% 아래)'],
+      ['손절선', '평균단가보다 15% 아래 (코인 25%)최근 고점보다 20% 아래 (코인 30%)'],
       ['코인 전체 최대 비중', '30%'],
       ['견딜 수 있는 하락', '20%'],
     ])
@@ -679,5 +682,73 @@ describe('지금 쓰는 숫자 (ISSUE-101)', () => {
     expect(line).toHaveTextContent('목표 비중 주식 100% · 코인 목표 없음 · 현금 목표 없음')
     expect(line.textContent).not.toMatch(/코인 0%|현금 0%/)
     expect(screen.getByText(NOTE)).toBeInTheDocument()
+  })
+
+  it('keeps the numbers in use while only the cash could not be read (ISSUE-118)', () => {
+    // `GET /policy` flags both cases alike; the stored standard itself is in `policy`.
+    const stored = { ...defaults, max_position_weight_pct: 12 }
+    state.policy = { data: { ...unsetPolicy, policy: stored, policy_set: true, stored_invalid: true, stored_invalid_ko: '적어 둔 현금을 읽지 못했어요.' } }
+    state.presets = { data: { ...data(null), stored_cash_invalid: true, stored_cash_invalid_ko: '적어 둔 현금을 읽지 못했어요.' } }
+    renderPage()
+    expect(screen.getByTestId('now-figures')).toHaveTextContent('한 종목 최대 비중12%')
+    // These are worked out with the cash, and the server refuses them until it is saved again.
+    expect(screen.queryByText(STANDARD_TEXT.rebalance, { selector: 'summary' })).toBeNull()
+    expect(screen.queryByText(STANDARD_TEXT.whatIf, { selector: 'summary' })).toBeNull()
+    cleanup()
+    // Without the presets' cash flag the same answer means the standard is unreadable.
+    state.presets = { data: data(null) }
+    renderPage()
+    expect(screen.queryByTestId('now-figures')).toBeNull()
+  })
+
+  it('says what a cash target of 0 means, under its own field (ISSUE-109)', () => {
+    renderPage()
+    open(STANDARD_TEXT.fineTune)
+    expect(field('현금 목표 비중 (%)')).toHaveAccessibleDescription(
+      '0이면 현금 목표를 정하지 않은 거예요. 적어 둔 현금은 그대로 두고, 주식·코인은 가진 종목 안에서 맞춰요.',
+    )
+    expect(field('주식 목표 비중 (%)')).not.toHaveAccessibleDescription()
+  })
+
+  it('with the cash kept, puts the server notes before the rows and names the weight as cash included', () => {
+    const NOTE = '현금 목표를 정하지 않아, 적어 둔 현금은 그대로 두고 가진 종목 안에서만 맞췄어요. 종목 옆 비중은 적어 둔 현금까지 넣은 전체에서 차지하는 몫이에요'
+    state.rebalance = { data: { ...rebalance, cash_kept: true, cash_known: true, unallocated_pct: 12, notes: [NOTE] } }
+    renderPage()
+    open(STANDARD_TEXT.rebalance)
+    const row = document.querySelector('[data-rebalance-row="AAA"]') as HTMLElement
+    const note = screen.getByText(NOTE)
+    expect(note.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(row).toHaveTextContent('지금 비중(현금 포함) 70.0%')
+    expect(screen.getByText(/종목 목표를 모두 0%로 적어 나누지 못한 몫 12%/)).toBeInTheDocument()
+  })
+})
+
+describe('both bases of the stop line (ISSUE-121)', () => {
+  beforeEach(resetState)
+  afterEach(() => cleanup())
+
+  it('says in the summary that the higher of the two prices is used, one line per basis', () => {
+    renderPage()
+    const box = screen.getByTestId('now-figures')
+    expect(within(box).getByText('평균단가보다 15% 아래 (코인 25%)')).toBeInTheDocument()
+    expect(within(box).getByText('최근 고점보다 20% 아래 (코인 30%)')).toBeInTheDocument()
+    expect(box).toHaveTextContent('손절선은 두 가격 중 높은 쪽이에요. 최근 고점은 지난 60거래일(코인은 60일) 중 가장 높았던 가격이에요.')
+  })
+
+  it('leaves the coin part out where coins use the same number', () => {
+    const rules = { global: globalRule, crypto: { cut_loss_pct: 15, trailing_drop_pct: null } }
+    expect(nowFigures(defaults, rules).find((f) => f.key === 'stop')!.lines).toEqual(['평균단가보다 15% 아래', '최근 고점보다 20% 아래'])
+  })
+
+  it('draws both bases on every card, with the server numbers', () => {
+    const d = data('normal')
+    const sent = d.presets.map((p) => ({ ...p, trailing_drop_pct: 18, crypto_trailing_drop_pct: 28 }))
+    state.presets = { data: { ...d, presets: sent } }
+    renderPage()
+    for (const name of ['careful', 'normal', 'bold']) {
+      expect(card(name)).toHaveTextContent('손절선 (최근 고점 대비)−18%')
+      expect(card(name)).toHaveTextContent('코인 손절선 (최근 고점 대비)−28%')
+      expect(card(name)).toHaveTextContent('손절선은 두 가격 중 높은 쪽이에요.')
+    }
   })
 })

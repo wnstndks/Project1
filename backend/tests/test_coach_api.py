@@ -572,7 +572,7 @@ def test_rebalance_sells_first_and_notes_the_missing_cash(client):
         assert o["realized_pnl_krw_if_sold"] is None
         assert len(o["labels"]) == len(o["reasons"])
         if "max_order_fraction" in o["reasons"]:
-            assert "1회 주문 상한" in o["labels"]
+            assert "한 번에 살 수 있는 최대 금액" in o["labels"]
     # The book after the orders: AAPL is down to its cap, the proceeds not spent stay as cash.
     after = {w["symbol"]: w["weight_pct"] for w in body["after"]["weights"]}
     assert after["AAPL"] == pytest.approx(20, abs=0.5)
@@ -2088,3 +2088,270 @@ def test_pretrade_sentences_name_no_screen_that_is_gone(client):
         coach_engine.INPUT_TOTAL_RISK_KO,
     ):
         assert "규칙 점검" not in text, text
+
+
+# --- ISSUE-111: one "한 종목 최대 비중" on every screen ---------------------------------------
+
+
+def buy_shares(client, provider, shares: dict[str, float], total_usd: float = 100_000.0):
+    """Buy each symbol so that it is about `shares` percent of the book at today's price."""
+    for symbol, pct_of_book in shares.items():
+        price = provider.get_quote(symbol).price
+        qty = round(total_usd * pct_of_book / 100 / price, 6)
+        kind = "crypto" if symbol.endswith("-USD") else "stock"
+        res = buy(client, symbol.removesuffix("-USD"), qty, round(price, 4), asset_type=kind)
+        assert res.status_code == 201, res.text
+
+
+SIX_SHARES = {"AAPL": 19, "MSFT": 18.5, "NVDA": 17.5, "TSLA": 15, "VOO": 21, "ETH-USD": 9}
+
+
+def rule_caps(client) -> dict[str, float]:
+    """The cap each holding is judged by on the rule check, from its own numbers."""
+    res = client.get("/api/rules/check")
+    assert res.status_code == 200, res.text
+    return {
+        c["symbol"]: round(c["weight_pct"] + c["weight_room_pt"] - c["over_cap_pt"], 6)
+        for c in res.json()["checks"]
+    }
+
+
+@pytest.mark.parametrize("name", ["careful", "normal", "bold"])
+def test_every_screen_uses_the_saved_one_stock_limit(client, provider, name):
+    """ "조심스럽게" is 10% in "내 기준" and the coach; the rule check, the buy-more hold-back and
+    the learn page's week read the app's 20% until it was narrowed by the saved standard."""
+    buy_shares(client, provider, SIX_SHARES)
+    chosen = client.put("/api/coach/preset", json={"name": name}).json()
+    cap = next(p for p in chosen["presets"] if p["name"] == name)["max_position_weight_pct"]
+    assert cap == {"careful": 10, "normal": 20, "bold": 20}[name]
+
+    assert set(rule_caps(client).values()) == {cap}
+    diagnosis = client.get("/api/coach/diagnosis").json()
+    assert {w["cap_pct"] for w in diagnosis["weights"]} == {cap}
+    over = {v["subject"] for v in diagnosis["violations"] if v["code"] == "position_over_cap"}
+    for symbol in ("AAPL", "VOO", "TSLA"):
+        assert pretrade(client, symbol, 10_000).json()["cap_pct"] == cap
+    example = client.get("/api/learn/glossary/max-single-weight/mine").json()["lines_ko"]
+    assert any(f"최대 비중은 {cap:g}%예요" in line for line in example), example
+    # The weight sentence names that cap and no other.
+    checks = {c["symbol"]: c for c in client.get("/api/rules/check").json()["checks"]}
+    for c in checks.values():
+        assert f"최대 비중은 {cap:g}%" in c["weight_room_ko"] or (
+            f"최대 비중 {cap:g}%보다 많아요" in c["weight_room_ko"]
+        )
+        assert (c["over_cap_pt"] > 0) == (c["symbol"] in over)
+    # Over the limit is never "near" it, on the list home draws.
+    week = client.get("/api/learn/week").json()["items"]
+    near = {i["symbol"] for i in week if i["kind"] == "near_cap"}
+    assert near.isdisjoint(over), (near, over)
+    for i in week:
+        if i["kind"] == "near_cap" and "최대 비중 " in i["title_ko"]:
+            assert f"최대 비중 {cap:g}%" in i["title_ko"]
+    if name == "careful":
+        assert {"AAPL", "MSFT", "NVDA", "TSLA", "VOO"} <= over and near == {"ETH-USD"}
+    else:
+        assert over == {"VOO"} and {"AAPL", "MSFT"} <= near
+
+
+def test_buying_more_is_held_back_by_the_saved_limit(client, provider):
+    """A holding at 12% (one more order of 5% still fits under 20%): buying more is held back
+    by "한 종목 최대 비중" on a 10% standard, not on a 20% one."""
+    price = provider.get_quote("AAPL").price
+    assert buy(client, "AAPL", 10, round(price, 2)).status_code == 201
+    rest = {"MSFT": 17.6, "NVDA": 17.6, "TSLA": 17.6, "VOO": 17.6, "ETH-USD": 17.6}
+    buy_shares(client, provider, rest, total_usd=price * 10 / 0.12)
+
+    def blocked() -> list[str]:
+        checks = client.get("/api/rules/check").json()["checks"]
+        return next(c for c in checks if c["symbol"] == "AAPL")["blocked_by"]
+
+    client.put("/api/coach/preset", json={"name": "normal"})
+    assert "max_position_weight" not in blocked()
+    client.put("/api/coach/preset", json={"name": "careful"})
+    assert "max_position_weight" in blocked()
+
+
+@pytest.mark.parametrize("name", [n for n in BROKEN_ROWS if n.startswith("policy")])
+def test_a_broken_standard_leaves_the_rule_check_on_the_safety_limit(client, db, name):
+    """ISSUE-111 with ISSUE-092: the stored standard cannot be read, so the app's own limit
+    (20%) is in force and the check still answers."""
+    seed_mixed(client)
+    client.put("/api/coach/preset", json={"name": "careful"})
+    assert set(rule_caps(client).values()) == {10}
+    column, change = BROKEN_ROWS[name]
+    break_row(db, column, change)
+    caps = set(rule_caps(client).values())
+    # A row whose goal alone is broken still holds a readable limit, which is the stricter one.
+    assert caps == ({10} if name == "policy a value refused" else {20})
+
+
+def test_a_limit_above_the_safety_one_is_never_the_one_in_force(client, provider):
+    """35% typed into "세부 조정" is saved with a note; every screen keeps judging by 20%."""
+    buy_shares(client, provider, SIX_SHARES)
+    put_policy(client, max_position_weight_pct="35")
+    assert set(rule_caps(client).values()) == {20}
+    assert pretrade(client, "AAPL", 10_000).json()["cap_pct"] == 20
+    example = client.get("/api/learn/glossary/max-single-weight/mine").json()["lines_ko"]
+    assert any("최대 비중은 20%예요" in line for line in example), example
+
+
+def test_paper_trading_keeps_the_app_limits_whatever_the_standard(client, db):
+    """D-033: a personal standard narrows what the screens judge, never the paper track."""
+    import inspect
+
+    from app.strategy import paper
+    from app.strategy.risk import RiskLimits
+
+    client.put("/api/coach/preset", json={"name": "careful"})
+    assert RiskLimits.from_settings(get_settings()).max_position_weight == 0.20
+    assert "effective_limits" not in inspect.getsource(paper)
+
+
+# --- ISSUE-109/110/114: cash, classes and the stop total, the same on every screen ------------
+
+
+def test_writing_down_cash_changes_no_class_verdict_on_the_default_standard(client, provider):
+    """The four screens on one seeded book: nothing about a stock-only book is outside its class
+    targets, and the cash written down is not put to work."""
+    buy_shares(client, provider, {"AAPL": 25, "MSFT": 25, "NVDA": 25, "TSLA": 25})
+    client.put("/api/coach/preset", json={"name": "normal"})
+    for cash in (None, {"krw": "150000000", "usd": "0", "as_of": DAY}):
+        put_policy(client, cash=cash)
+        found = client.get("/api/coach/diagnosis").json()["violations"]
+        assert [v for v in found if v["code"] == "class_drift"] == []
+        body = pretrade(client, "AAPL", 10_000).json()
+        drift = [c for c in body["checks"] if c["code"] == "class_drift"]
+        assert [(c["subject"], c["status"], c["status_before"]) for c in drift] == [
+            ("stock", "ok", "ok")
+        ]
+        rebalance = client.get("/api/coach/rebalance").json()
+        assert rebalance["class_targets"] == {"stock": 100, "crypto": None, "cash": None}
+        assert rebalance["cash_kept"] is (cash is not None)
+        sold = sum(o["allowed_krw"] for o in rebalance["orders"] if o["side"] == "sell")
+        bought = sum(o["allowed_krw"] for o in rebalance["orders"] if o["side"] == "buy")
+        assert bought <= sold * (1 + 1e-9)
+        skills = client.get("/api/learn/skills").json()["skills"]
+        item = next(s for s in skills if s["code"] == "class_drift")
+        assert item["level"] == "none"
+        assert "코인" not in item["lines"][0]["text_ko"].split("현금은")[0]
+
+
+def test_the_stop_total_says_what_it_leaves_out_on_every_response(client, provider):
+    """ISSUE-114: holdings under their stop lines are 0 in the total, so each response that
+    carries it says how many there are."""
+    seed_mixed(client)
+    price = provider.get_quote("NVDA").price
+    assert buy(client, "NVDA", 5, round(price * 1.6, 2)).status_code == 201
+    check = client.get("/api/rules/check").json()
+    under = sum(c["below_stop"] for c in check["checks"])
+    assert under >= 1 and check["total_risk_left_out"] == under
+    put_policy(client, max_total_risk_pct="0.1")
+    diagnosis = client.get("/api/coach/diagnosis").json()
+    assert diagnosis["total_risk_left_out"] == under
+    said = next(v for v in diagnosis["violations"] if v["code"] == "total_risk_over_cap")
+    assert said["detail"].startswith(f"손절선 아래 {under}종목은 빼고 ")
+    assert pretrade(client, "AAPL", 10_000).json()["total_risk_left_out"] == under
+
+
+def test_server_sentences_use_the_screens_own_names_for_limits(client):
+    """No "상한" or "벤치마크" in what the coach sends to the screen: the limits have one name."""
+    over = {"target_stock_pct": "60", "target_crypto_pct": "40", "target_cash_pct": "0"}
+    res = client.put(
+        "/api/coach/policy", json=policy_body(client, max_crypto_weight_pct="30", **over)
+    )
+    assert res.status_code == 422
+    assert res.json()["detail"] == "코인 목표 비중(40%)이 코인 전체 최대 비중(30%)보다 커요"
+    seed_mixed(client)
+    assert BENCHMARK_CAVEAT_KO.startswith("비교 대상은 ")
+    for path in ("review", "rebalance", "diagnosis", "patterns", "policy"):
+        res = client.get(f"/api/coach/{path}")
+        assert res.status_code == 200, res.text
+        assert "상한" not in res.text and "벤치마크" not in res.text, path
+
+
+# --- ISSUE-123: the one-stock cap over the same whole on every screen --------------------------
+
+
+@pytest.mark.parametrize("name", ["careful", "normal", "bold"])
+def test_every_screen_gives_the_same_cap_verdict_with_and_without_cash(client, provider, name):
+    buy_shares(client, provider, SIX_SHARES)
+    assert client.put("/api/coach/preset", json={"name": name}).status_code == 200
+    seen = set()
+    for cash in (None, "0", "20000000", "900000000"):
+        record = None if cash is None else {"krw": cash, "usd": "100", "as_of": DAY}
+        put_policy(client, cash=record)
+        checks = {c["symbol"]: c for c in client.get("/api/rules/check").json()["checks"]}
+        verdict = {s: c["cap_status"] for s, c in checks.items()}
+        over = {s for s, v in verdict.items() if v == "over"}
+        diagnosis = client.get("/api/coach/diagnosis").json()
+        for w in diagnosis["weights"]:
+            assert checks[w["symbol"]]["weight_pct"] == pytest.approx(w["weight_pct"], abs=1e-9)
+        found = {v["subject"] for v in diagnosis["violations"] if v["code"] == "position_over_cap"}
+        assert found == over
+        for s, c in checks.items():
+            before = pretrade(client, s, 10_000).json()
+            cap_line = next(x for x in before["checks"] if x["code"] == "position_cap")
+            assert cap_line["status_before"] == verdict[s], (cash, s)
+            assert s not in over or before["room_krw"] is None or before["room_krw"] <= 0
+            assert c["weight_includes_cash"] is (cash is not None)
+            assert c["weight_room_ko"].startswith("현금까지 넣은 전체") is (cash is not None)
+            assert ("현금 기록이 없어" in " ".join(c["notes"])) is (cash is None)
+        week = client.get("/api/learn/week").json()["items"]
+        assert {i["symbol"] for i in week if i["kind"] == "near_cap"} == {
+            s for s, v in verdict.items() if v == "warn"
+        }
+        assert {i["symbol"] for i in week if i["title_ko"].endswith("최대 비중 넘음")} == over
+        example = client.get("/api/learn/glossary/max-single-weight/mine").json()["lines_ko"]
+        assert ("현금까지 넣은 전체의" in example[0]) is (cash is not None)
+        seen.add(frozenset(over))
+    assert len(seen) > 1  # the cash really moves verdicts
+
+
+def test_the_rule_check_answers_without_a_readable_cash_record(client, db, provider):
+    """A broken cash column: the weights go without cash, never a 500."""
+    buy_shares(client, provider, SIX_SHARES)
+    for name in [n for n in BROKEN_ROWS if n.startswith("cash")]:
+        put_policy(client, cash={"krw": "900000000", "usd": "0", "as_of": DAY})
+        with_cash = client.get("/api/rules/check").json()["checks"]
+        assert all(c["weight_includes_cash"] for c in with_cash)
+        break_row(db, *BROKEN_ROWS[name])
+        res = client.get("/api/rules/check")
+        assert res.status_code == 200, (name, res.text)
+        checks = res.json()["checks"]
+        assert not any(c["weight_includes_cash"] for c in checks), name
+        assert sum(c["weight_pct"] for c in checks) == pytest.approx(100)
+
+
+def test_own_target_is_compared_over_the_rebalances_base(client, provider):
+    """Cash without a cash target stays out of "목표 비중 미달", as it stays out of the
+    rebalance; with a cash target both read the whole."""
+    buy_shares(client, provider, {"AAPL": 30, "MSFT": 30, "NVDA": 40})
+    body = client.get("/api/rules/settings").json()
+    rules = {"global": body["global"], "crypto": body["crypto"]}
+    rules["targets"] = {"AAPL": {"target_weight_pct": "32"}}
+    assert client.put("/api/rules/settings", json=rules).status_code == 200
+
+    def below() -> bool:
+        checks = client.get("/api/rules/check").json()["checks"]
+        triggers = next(c for c in checks if c["symbol"] == "AAPL")["triggers"]
+        return any(t["code"] == "below_target" for t in triggers)
+
+    cash = {"krw": "900000000", "usd": "0", "as_of": DAY}
+    no_target = {"target_stock_pct": "80", "target_crypto_pct": "20", "target_cash_pct": "0"}
+    with_target = {"target_stock_pct": "60", "target_crypto_pct": "10", "target_cash_pct": "30"}
+    put_policy(client, **no_target)
+    assert below() is False
+    put_policy(client, cash=cash, **no_target)
+    assert below() is False
+    put_policy(client, cash=cash, **with_target)
+    assert below() is True
+
+
+def test_presets_give_both_stop_distances(client):
+    """ISSUE-121: the stop line is the higher of two, so a preset names both."""
+    for p in client.get("/api/coach/presets").json()["presets"]:
+        engine = coach_engine.PRESETS[p["name"]]
+        assert p["trailing_drop_pct"] == engine.trailing_drop_pct
+        assert p["crypto_trailing_drop_pct"] == engine.crypto_trailing_drop_pct
+        assert f"최근 고점보다 {p['trailing_drop_pct']:g}% 내리면" in p["summary_ko"]
+        assert f"최근 고점보다 {p['crypto_trailing_drop_pct']:g}% 내리면" in p["crypto_summary_ko"]

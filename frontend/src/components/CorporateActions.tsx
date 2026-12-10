@@ -51,7 +51,7 @@ export function CorporateActions() {
         <>
           {formatQty(a.shares_before)}주 → {formatQty(a.effect)}주
           {fractional && (
-            <span className="block text-xs text-muted">
+            <span className="block text-[13px] text-muted">
               현금으로 정산받았다면 소수점 {formatQty(a.effect - Math.floor(a.effect))}주를 정산 금액으로 매도
               거래로 입력하세요
             </span>
@@ -110,7 +110,7 @@ export function CorporateActions() {
           {pendingDividends.length > 0 && (
             <button
               type="button"
-              className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium hover:bg-hover disabled:opacity-50"
+              className="rounded-lg border border-line px-3 py-1.5 text-[13px] font-medium hover:bg-hover disabled:opacity-50"
               disabled={confirmAll.isPending || demo}
               title={demo ? AUTH_TEXT.demoReadOnly : undefined}
               onClick={() => confirmAll.mutate()}
@@ -126,7 +126,7 @@ export function CorporateActions() {
       <div className={`${CARD_BLEED} overflow-x-auto`}>
         <table className="num w-full min-w-[720px] text-sm">
           <thead>
-            <tr className="border-b border-line text-left text-xs text-muted">
+            <tr className="border-b border-line text-left text-[13px] text-muted">
               <th className={`${CARD_PX} py-2 font-medium`}>배당락일·적용일</th>
               <th className="px-3 py-2 font-medium">종목</th>
               <th className="px-3 py-2 font-medium">내용</th>
@@ -170,7 +170,7 @@ export function CorporateActions() {
                       </button>
                     </>
                   ) : (
-                    <span className="text-xs text-muted">{a.status === 'confirmed' ? '반영됨' : '무시함'}</span>
+                    <span className="text-[13px] text-muted">{a.status === 'confirmed' ? '반영됨' : '무시함'}</span>
                   )}
                 </td>
               </tr>
@@ -178,7 +178,7 @@ export function CorporateActions() {
           </tbody>
         </table>
       </div>
-      <ul className="list-disc space-y-1 pl-4 text-xs text-muted">
+      <ul className="list-disc space-y-1 pl-4 text-[13px] text-muted">
         <li>
           배당은 배당락일 전날 장 마감 기준 보유 수량으로 계산하고 미국 원천징수(기본 15%)만 뺀 금액입니다. 실제 입금은 지급일에,
           지급일 환율로 이뤄지며 연 2천만 원을 넘으면 금융소득종합과세가 더해질 수 있습니다.

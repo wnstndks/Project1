@@ -174,13 +174,26 @@ describe('Compare page', () => {
     expect(document.body.textContent).not.toMatch(/request failed|HTTP 503/)
   })
 
+  it('marks a chip whose tooltip is a company a fund holds, so only that attribute is left out of the screen check (ISSUE-116)', () => {
+    const g = item(guru('fund-a', '펀드 A (ARK)', { source: 'ark', synced_at: '2026-10-22T01:00:00Z', error: null, holdings_count: 5 }))
+    state.compare = {
+      data: { syncing: false, gurus: [{ ...g, top_missing: [{ symbol: 'BBB', name: 'BBB COMPANY PBC', weight_pct: 3 }] }] },
+    }
+    state.holdings = { data: [] }
+    renderPage()
+    const chip = screen.getByTitle('BBB COMPANY PBC')
+    expect(chip).toHaveAttribute('data-external-attr', 'title')
+    // Its own words (the ticker and the weight) are still read by the check.
+    expect(chip.closest('[data-company-name], [data-external-text]')).toBeNull()
+  })
+
   it('keeps only the investors and the House members: the benchmark curves live in "내 돈 자세히 › 성과" (plan N)', () => {
     state.compare = { data: { syncing: false, gurus: [] } }
     state.holdings = { data: [holding('AAA', 'stock')] }
     state.congress = { data: { syncing: false, status: congressStatus, trades: [] } }
     renderPage()
     expect(screen.queryByRole('heading', { name: '같은 날 같은 돈을 넣었다면' })).toBeNull()
-    expect(screen.queryByRole('group', { name: '벤치마크' })).toBeNull()
+    expect(screen.queryByRole('group', { name: '비교 대상' })).toBeNull()
     expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
       '유명 투자자와 겹치는 종목',
       '내 종목을 최근 거래한 미국 하원 의원',

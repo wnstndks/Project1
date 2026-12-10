@@ -23,10 +23,10 @@ export function ReferenceList({ references }: { references: LessonReference[] })
             >
               {r.title}
             </a>
-            <div className="num mt-0.5 text-xs text-ink-2">
+            <div className="num mt-0.5 text-[13px] text-ink-2">
               {r.publisher} · {LANG_KO[r.lang] ?? r.lang} · {r.accessed} 확인
             </div>
-            {r.note_ko && <div className="mt-0.5 text-xs text-muted">{r.note_ko}</div>}
+            {r.note_ko && <div className="mt-0.5 text-[13px] text-muted">{r.note_ko}</div>}
           </div>
         </li>
       ))}

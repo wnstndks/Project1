@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  cardNotes,
   currencyMismatchNote,
+  epsSourceNote,
   FUNDAMENTALS_BANNED_RE,
   FUNDAMENTALS_INTRO_KO,
   FUNDAMENTALS_TITLE_KO,
@@ -19,6 +21,7 @@ import {
   NOTE_TEXT_KO,
   OPERATING_LOSS_SHORT_KO,
   profileLine,
+  REVENUE_UNCONFIRMED_SHORT_KO,
   SECTION_TITLES_KO,
   sourceLine,
   STALE_LABEL_KO,
@@ -55,6 +58,7 @@ const fixed = [
   OPERATING_LOSS_SHORT_KO,
   NO_OPERATING_INCOME_SHORT_KO,
   ZERO_REVENUE_SHORT_KO,
+  REVENUE_UNCONFIRMED_SHORT_KO,
   ...Object.values(METRICS_KO).flatMap((m) => [m.label, m.meaning]),
   ...Object.values(SECTION_TITLES_KO),
   ...Object.values(NOTE_TEXT_KO),
@@ -165,8 +169,30 @@ describe('fundamentals wording', () => {
       expect(NOTE_TEXT_KO[code]).not.toMatch(/때문|덕분|일회성|주의/)
     }
     // Every note code the API can send has a text (the ADR one is a card-level line).
-    expect(Object.keys(NOTE_TEXT_KO)).toHaveLength(8)
+    expect(Object.keys(NOTE_TEXT_KO)).toHaveLength(10)
     expect(UNSUPPORTED_KO).toBe('재무제표가 없는 자산이에요 (코인·ETF 등).')
     expect(STALE_LABEL_KO).toBe('마지막으로 받은 값')
+  })
+
+  const withNotes = (notes: string[]) => ({ ...AAA, notes: notes as typeof AAA.notes })
+
+  it('says where revenue is blank and where the EPS came from (ISSUE-120, ISSUE-122)', () => {
+    const d = withNotes(['revenue_not_confirmed', 'eps_from_provider', 'currency_mismatch'])
+    expect(cardNotes(d)).toEqual([currencyMismatchNote(AAA.currency), '이 회사는 매출을 지금 확인하지 못해 비워 뒀어요.'])
+    // The EPS source is one line of small print, on no row.
+    expect(metricSections(d)).toEqual(metricSections(AAA))
+    expect(epsSourceNote(d)).toBe(NOTE_TEXT_KO.eps_from_provider)
+    expect(epsSourceNote(AAA)).toBeUndefined()
+    // On the summary a blank figure says why; a figure that is there is left as it is.
+    const cells = heldRows([{ ...d, operating_margin_pct: null, revenue_growth_pct: null }])[0].cells.map((c) => c.value)
+    expect(cells.slice(2)).toEqual(['– (확인 못 함)', '– (확인 못 함)'])
+    expect(heldRows([d])[0].cells).toEqual(heldRows([AAA])[0].cells)
+  })
+
+  it('ignores a note code it does not know: the same card as without it', () => {
+    const d = withNotes(['some_future_code'])
+    expect(cardNotes(d)).toEqual([])
+    expect(metricSections(d)).toEqual(metricSections(AAA))
+    expect(heldRows([d])).toEqual(heldRows([AAA]))
   })
 })

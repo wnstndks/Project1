@@ -199,7 +199,7 @@ export function AssetDetail() {
                   type="button"
                   aria-pressed={on}
                   onClick={() => togglePeriod(n)}
-                  className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
+                  className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[13px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
                     on ? 'bg-accent-soft text-accent' : 'bg-fill text-ink-2 hover:text-ink'
                   }`}
                 >
@@ -277,7 +277,7 @@ export function AssetDetail() {
               <span className="flex gap-2">
                 <button
                   type="button"
-                  className="rounded-lg bg-ink px-3 py-1.5 text-xs font-medium text-surface disabled:opacity-50"
+                  className="rounded-lg bg-ink px-3 py-1.5 text-[13px] font-medium text-surface disabled:opacity-50"
                   disabled={convert.isPending || demo}
                   title={demo ? AUTH_TEXT.demoReadOnly : undefined}
                   onClick={() =>
@@ -286,14 +286,14 @@ export function AssetDetail() {
                 >
                   원화로 전환 확인
                 </button>
-                <button type="button" className="text-xs text-ink-2 hover:underline" onClick={() => setConfirmConvert(false)}>
+                <button type="button" className="text-[13px] text-ink-2 hover:underline" onClick={() => setConfirmConvert(false)}>
                   취소
                 </button>
               </span>
             ) : (
               <button
                 type="button"
-                className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium hover:bg-hover disabled:opacity-50"
+                className="rounded-lg border border-line px-3 py-1.5 text-[13px] font-medium hover:bg-hover disabled:opacity-50"
                 disabled={demo}
                 title={demo ? AUTH_TEXT.demoReadOnly : undefined}
                 onClick={() => setConfirmConvert(true)}
@@ -414,7 +414,7 @@ function MyHolding({ position, qty, suspicious }: { position: Holding; qty: stri
           value={
             <span data-figure={HOLDINGS_TEXT.value}>
               {format(pick(position.market_value, position.market_value_krw))}
-              <span className="ml-1.5 text-xs font-normal text-muted">{formatOther(position.market_value, position.market_value_krw)}</span>
+              <span className="ml-1.5 text-[13px] font-normal text-muted">{formatOther(position.market_value, position.market_value_krw)}</span>
             </span>
           }
         />

@@ -35,7 +35,7 @@ export function Field({ label, value, onChange, placeholder, integer = false, ty
         />
       </label>
       {hint && (
-        <span id={hintId} className="mt-1 block text-xs text-muted">
+        <span id={hintId} className="mt-1 block text-[13px] text-muted">
           {hint}
         </span>
       )}

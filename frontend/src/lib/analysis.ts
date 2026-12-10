@@ -120,8 +120,8 @@ export const BENCHMARK_EXPLAIN_KO: Record<string, string> = {
 
 // --- 구성 -----------------------------------------------------------------------------------------
 
-/** `보유 3종목 · 투자한 돈에서 각 종목이 차지하는 몫이에요` over the weight bars. */
-export const weightsIntro = (count: number) => `보유 ${count}종목 · 투자한 돈에서 각 종목이 차지하는 몫이에요.`
+/** `보유 3종목 · 가진 종목의 지금 가치에서 각 종목이 차지하는 몫이에요` over the weight bars. */
+export const weightsIntro = (count: number) => `보유 ${count}종목 · 가진 종목의 지금 가치에서 각 종목이 차지하는 몫이에요.`
 
 /**
  * Before and after the term "비중", naming the biggest holding without its figure: the figure is
@@ -148,11 +148,11 @@ export const weightsRest = (n: number) => `나머지 ${n}종목 보기`
 export const coinsTogether = (n: number) => `코인 ${n}종은 함께 움직이는 편이라 사실상 한 덩어리로 보는 게 좋아요.`
 
 /**
- * What the dollar share is a share of: the money invested, or, once a cash balance was written
+ * What the dollar share is a share of: what the holdings are worth now (not the money put in), or, once a cash balance was written
  * down, everything including that cash (the server's `exposure.usd_pct`, not recomputed here).
  */
 export function usdNote(cashKnown: boolean): string {
-  const base = cashKnown ? '적어 둔 현금까지 넣은 전체' : '투자한 돈'
+  const base = cashKnown ? '적어 둔 현금까지 넣은 전체' : '가진 종목의 지금 가치'
   return `${base} 가운데 미국 주식·달러 코인처럼 달러로 산 자산의 몫이에요. 환율이 오르내리면 원화로 본 금액도 함께 움직여요.`
 }
 

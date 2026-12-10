@@ -177,6 +177,8 @@ describe('Import page: typing holdings in', () => {
     expect(screen.getByRole('checkbox', { name: 'Bitcoin 가져오기' })).toBeChecked()
     expect(screen.getByText('코인 · 직접 입력')).toBeInTheDocument()
     expect(screen.getByText('원화 거래')).toBeInTheDocument()
+    // Someone else's name in a spoken name: that attribute alone is left out of the screen check (ISSUE-116).
+    for (const el of screen.getAllByLabelText(/^Bitcoin /)) expect(el).toHaveAttribute('data-external-attr', 'aria-label')
   })
 
   it('switching to dollars for a coin is sent along', () => {

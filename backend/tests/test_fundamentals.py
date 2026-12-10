@@ -191,6 +191,7 @@ def test_contract_field_names_and_order():
         "debt_to_equity_pct",
         "annual",
         "quarterly",
+        "eps_source",
     ]
 
 
@@ -241,6 +242,7 @@ def test_yfinance_full_response_in_fixed_units(monkeypatch):
             StatementRow(date(2025, 12, 31), 9.5e9, 2.8e9, 1.9e9),
             StatementRow(date(2025, 9, 30), 8.8e9, 2.5e9, 1.76e9),
         ),
+        eps_source="provider",  # no "Diluted EPS" line in this statement
     )
     # One Ticker, one read of each of the three sources.
     assert asked == ["AAA", "AAA.info", "AAA.income_stmt", "AAA.quarterly_income_stmt"]
@@ -442,7 +444,9 @@ def test_info_close_to_the_statement_is_not_logged(caplog):
     with caplog.at_level(logging.WARNING, logger=yfp.__name__):
         f = parse(profitMargins=0.209, revenueGrowth=0.26, operatingMargins=0.10)
     assert (f.operating_margin_pct, f.net_margin_pct, f.revenue_growth_pct) == (30.0, 20.0, 25.0)
-    assert caplog.text == ""
+    # The fixture's statements have no "Diluted EPS" line, which is logged on its own
+    # (ISSUE-120); no comparison is.
+    assert [r.getMessage() for r in caplog.records if "Diluted EPS" not in r.getMessage()] == []
 
 
 @pytest.mark.parametrize(
@@ -969,7 +973,9 @@ def test_psr_is_the_market_cap_over_the_four_quarters_revenue(changes):
 def test_psr_rounds_and_logs_only_a_large_difference(caplog):
     with caplog.at_level(logging.WARNING, logger=yfp.__name__):
         f = parse(marketCap=123.456789e9, priceToSalesTrailing12Months=3.2)  # 3.7% above
-    assert f.psr == 3.0864 and caplog.text == ""
+    assert f.psr == 3.0864
+    # Only the fixture's missing "Diluted EPS" line is logged (ISSUE-120), not the PSR.
+    assert [r.getMessage() for r in caplog.records if "Diluted EPS" not in r.getMessage()] == []
     with caplog.at_level(logging.WARNING, logger=yfp.__name__):
         parse(priceToSalesTrailing12Months=0.4159)
     assert "priceToSalesTrailing12Months=0.4159" in caplog.text
@@ -1400,7 +1406,8 @@ def test_payload_round_trip_through_json(data):
 def test_payload_is_plain_json_with_iso_dates():
     data = FakeProvider(today=TODAY).get_fundamentals("AAA")
     payload = to_payload(data)
-    assert set(payload) == {f.name for f in fields(Fundamentals)}
+    assert set(payload) == {f.name for f in fields(Fundamentals)} | {"payload_version"}
+    assert payload["payload_version"] == fundamentals_service.PAYLOAD_VERSION
     assert isinstance(payload["annual"], list) and isinstance(payload["quarterly"], list)
     assert payload["quarterly"][0] == {
         "period_end": "2026-09-30",
@@ -1899,3 +1906,286 @@ def test_refresh_lock_is_released_when_the_write_fails(db, clock):
         svc.get("AAA")
     assert fundamentals_service._REFRESH_LOCK.acquire(blocking=False)
     fundamentals_service._REFRESH_LOCK.release()
+
+
+# --- revenue line (ISSUE-120) ----------------------------------------------------------------
+# Since December 2026 Yahoo leaves "Total Revenue" and "Diluted EPS" out of every statement.
+# The numbers below are cut from responses fetched on 2026-12-10, in millions.
+
+REAL_ROWS = (
+    "Operating Revenue",
+    "Cost Of Revenue",
+    "Gross Profit",
+    "Total Expenses",
+    "Operating Income",
+    "Net Income",
+)
+
+
+def real(columns: dict, rows=REAL_ROWS) -> pd.DataFrame:
+    frame = pd.DataFrame(
+        {pd.Timestamp(k): [v * 1e6 for v in vs] for k, vs in columns.items()}, index=list(rows)
+    )
+    return frame.astype(float)
+
+
+AAPL_QUARTERLY = real(
+    {
+        "2026-09-30": (114477, 59657, 54820, 78846, 35631, 30711),
+        "2026-06-30": (109417, 54647, 54770, 73722, 35695, 29789),
+        "2026-03-31": (111184, 56403, 54781, 75299, 35885, 29578),
+        "2025-12-31": (143756, 74525, 69231, 92904, 50852, 42097),
+        "2025-09-30": (102466, 54125, 48341, 70039, 32427, 27466),
+    }
+)
+AAPL_INFO = {
+    "quoteType": "EQUITY",
+    "currency": "USD",
+    "financialCurrency": "USD",
+    "totalRevenue": 478833999872,
+    "mostRecentQuarter": int(datetime(2026, 9, 26, tzinfo=UTC).timestamp()),
+    "profitMargins": 0.27604,
+    "revenueGrowth": 0.117,
+}
+# A REIT: "Operating Revenue" is the rental line, not the total (5.7% and 4.5% below it).
+REIT_ANNUAL = real(
+    {
+        "2025-12-31": (5437.332, 428.8, 5320.577, 3155.554, 2593.823, 1058.59),
+        "2024-12-31": (5043.748, 377.675, 4893.467, 2950.214, 2320.928, 860.772),
+    }
+)
+# A bank: no cost of revenue, gross profit, total expenses or operating income at all.
+BANK_QUARTERLY = real(
+    {
+        "2026-09-30": (50172, 15305),
+        "2026-06-30": (52852, 21155),
+        "2026-03-31": (49833, 16494),
+        "2025-12-31": (45796, 13025),
+    },
+    rows=("Operating Revenue", "Net Income"),
+)
+BANK_INFO = {
+    "totalRevenue": 190732992512,  # 4% below the sum of the four quarters
+    "mostRecentQuarter": int(datetime(2026, 9, 30, tzinfo=UTC).timestamp()),
+}
+
+
+def revenues(frame, **kw) -> list:
+    return [row.revenue for row in yfp.statement_rows(frame, 5, **kw)]
+
+
+def without_total(frame: pd.DataFrame) -> pd.DataFrame:
+    """The same statement as Yahoo sends it now: the revenue under "Operating Revenue", with
+    the cost and expense lines that go with it."""
+    out = frame.rename(index={"Total Revenue": "Operating Revenue"})
+    revenue = out.loc["Operating Revenue"]
+    out.loc["Cost Of Revenue"] = revenue * 0.6
+    out.loc["Gross Profit"] = revenue * 0.4
+    out.loc["Total Expenses"] = revenue - out.loc["Operating Income"]
+    return out
+
+
+def test_revenue_from_operating_revenue_on_a_real_response():
+    """Hand-checked: 35631 / 114477 = 31.125%, (30711 + 29789 + 29578 + 42097) / 478834 =
+    27.6035%, 114477 / 102466 - 1 = 11.7219%; Yahoo's own figures beside them agree."""
+    f = yfp.parse_fundamentals("AAPL", AAPL_INFO, None, AAPL_QUARTERLY)
+    assert [r.revenue for r in f.quarterly] == [114477e6, 109417e6, 111184e6, 143756e6, 102466e6]
+    assert f.operating_margin_pct == 31.125
+    assert f.net_margin_pct == 27.6035
+    assert f.revenue_growth_pct == 11.7219
+
+
+def test_renamed_statement_gives_the_same_figures_as_before():
+    """Every figure that went blank with the line is back, with the same definition."""
+    new = parse(annual=without_total(ANNUAL), quarterly=without_total(QUARTERLY))
+    assert new == parse()
+    assert (new.operating_margin_pct, new.net_margin_pct) == (30.0, 20.0)
+    assert (new.revenue_growth_pct, new.psr) == (25.0, 5.0)
+
+
+def test_total_revenue_wins_when_both_lines_are_there():
+    both = stmt(
+        {"2025-12-31": (10.0e9, 3.0e9, 2.0e9, 7.0e9)},
+        rows=("Total Revenue", "Operating Income", "Net Income", "Operating Revenue"),
+    )
+    assert revenues(both) == [10.0e9]
+
+
+def test_empty_total_revenue_line_does_not_hide_operating_revenue():
+    frame = AAPL_QUARTERLY.copy()
+    frame.loc["Total Revenue"] = NAN
+    assert revenues(frame) == revenues(AAPL_QUARTERLY) != [None] * 5
+
+
+def test_operating_revenue_that_is_only_a_part_is_left_out(caplog):
+    with caplog.at_level(logging.WARNING, logger=yfp.__name__):
+        rows = yfp.statement_rows(REIT_ANNUAL, 4, symbol="O")
+    assert [r.revenue for r in rows] == [None, None]
+    assert [r.operating_income for r in rows] == [2593.823e6, 2320.928e6]  # the rest stays
+    assert "O: " in caplog.text and "Operating Revenue is left out" in caplog.text
+    assert "gross profit + cost of revenue" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("line", "factor", "kept"),
+    [
+        ("Gross Profit", 1.0005, True),  # 0.05% of it: rounding upstream
+        ("Gross Profit", 1.01, False),
+        ("Total Expenses", 1.01, False),  # either identity is enough to refuse
+    ],
+)
+def test_one_period_off_leaves_the_whole_statement_without_revenue(line, factor, kept):
+    """Not only the period that fails: growth and sums must not mix two definitions."""
+    frame = AAPL_QUARTERLY.copy()
+    frame.loc[line, pd.Timestamp("2026-03-31")] *= factor
+    expected = revenues(AAPL_QUARTERLY) if kept else [None] * 5
+    assert revenues(frame) == expected
+
+
+def test_bank_shape_has_no_revenue_unless_the_twelve_months_confirm_it(caplog):
+    with caplog.at_level(logging.WARNING, logger=yfp.__name__):
+        assert revenues(BANK_QUARTERLY) == [None] * 4
+    assert "nothing in the response to check it against" in caplog.text
+    assert revenues(BANK_QUARTERLY, info=BANK_INFO) == [None] * 4  # 4% apart
+    exact = {**BANK_INFO, "totalRevenue": 198653e6}  # the sum of the four quarters
+    assert revenues(BANK_QUARTERLY, info=exact) == [50172e6, 52852e6, 49833e6, 45796e6]
+    # A sum of other twelve months, or of an unknown quarter, confirms nothing.
+    ahead = int(datetime(2026, 12, 31, tzinfo=UTC).timestamp())
+    for quarter in (ahead, None):
+        assert revenues(BANK_QUARTERLY, info={**exact, "mostRecentQuarter": quarter}) == [None] * 4
+
+
+def test_bank_keeps_yahoos_ratios_while_its_revenue_rows_are_empty():
+    info_value = info(
+        **BANK_INFO, netIncomeToCommon=0.34592 * 190732992512, profitMargins=0.34592
+    ) | {"marketCap": 4.0 * 190732992512, "priceToSalesTrailing12Months": 4.0}
+    f = yfp.parse_fundamentals("BBB", info_value, None, BANK_QUARTERLY)
+    assert [r.net_income for r in f.quarterly] == [15305e6, 21155e6, 16494e6, 13025e6]
+    assert f.operating_margin_pct is None
+    assert (f.net_margin_pct, f.revenue_growth_pct, f.psr) == (34.592, 25.0, 4.0)
+
+
+def test_info_a_quarter_ahead_does_not_reject_a_line_the_identities_confirm():
+    """Seen on 2026-12-10: the statement table was one quarter behind `info`, whose twelve
+    months were then 19% above the table's."""
+    ahead = {
+        "totalRevenue": 570e9,
+        "mostRecentQuarter": int(datetime(2026, 12, 26, tzinfo=UTC).timestamp()),
+    }
+    assert revenues(AAPL_QUARTERLY, info=ahead) == revenues(AAPL_QUARTERLY)
+    assert revenues(AAPL_QUARTERLY, info=AAPL_INFO) == revenues(AAPL_QUARTERLY)
+    same_quarter = {**AAPL_INFO, "totalRevenue": 570e9}
+    assert revenues(AAPL_QUARTERLY, info=same_quarter) == [None] * 5
+
+
+def test_lines_gone_from_the_statement_are_logged(caplog):
+    neither = AAPL_QUARTERLY.drop(index="Operating Revenue")
+    with caplog.at_level(logging.WARNING, logger=yfp.__name__):
+        f = yfp.parse_fundamentals("AAPL", AAPL_INFO, None, neither)
+    assert all(r.revenue is None and r.operating_income is not None for r in f.quarterly)
+    assert f.operating_margin_pct is None
+    assert "AAPL: no revenue in any quarterly period" in caplog.text
+    assert "annual" not in caplog.text  # there is no annual statement to miss a line
+    assert "AAPL: no Diluted EPS line" in caplog.text
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING, logger=yfp.__name__):
+        yfp.parse_fundamentals("AAPL", AAPL_INFO, None, AAPL_QUARTERLY)
+    assert "no revenue" not in caplog.text
+
+
+def older_payload(data: Fundamentals, version: int) -> dict:
+    """`data` as generation 1 (no version field) or 2 stored it: both without `eps_source`."""
+    payload = {k: v for k, v in to_payload(data).items() if k != "eps_source"}
+    if version == 1:
+        del payload["payload_version"]
+    else:
+        payload["payload_version"] = version
+    return payload
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_row_of_an_older_parser_is_fetched_again_once_inside_the_ttl(db, clock, version):
+    """Cached an hour ago with the revenue missing: not shown for another 23 hours. And when
+    the new answer has no revenue either, it is held for the TTL like any other."""
+    data = replace(FakeProvider(today=TODAY).get_fundamentals("AAA"), eps_source=None)
+    blank = replace(
+        data,
+        annual=tuple(replace(r, revenue=None) for r in data.annual),
+        quarterly=tuple(replace(r, revenue=None) for r in data.quarterly),
+    )
+    old = older_payload(blank, version)
+    assert from_payload(old) == blank  # still readable: the stress card takes the sector
+    before = NOW - timedelta(hours=1)
+    db.add(
+        FundamentalsRow(
+            symbol="AAA", fetched_at=before, attempted_at=before, payload=old, error=None
+        )
+    )
+    db.commit()
+
+    p = FakeProvider(today=TODAY, fundamentals={"AAA": blank})  # the source has none
+    svc = make(db, p, clock)
+    assert svc.get("AAA") == FundamentalsView("AAA", blank, NOW, False, None, True)
+    assert p.fundamentals_calls == ["AAA"]
+    for hours in (0, 1, 23):
+        clock.t = NOW + timedelta(hours=hours)
+        svc.get("AAA")
+    assert p.fundamentals_calls == ["AAA"]
+
+
+def test_failed_refetch_of_an_older_row_keeps_its_figures_and_waits(db, clock):
+    data = replace(FakeProvider(today=TODAY).get_fundamentals("AAA"), eps_source=None)
+    old = older_payload(data, 2)
+    before = NOW - timedelta(hours=1)
+    db.add(
+        FundamentalsRow(
+            symbol="AAA", fetched_at=before, attempted_at=before, payload=old, error=None
+        )
+    )
+    db.commit()
+    p = FailingProvider(fail={"AAA"}, today=TODAY)
+    svc = make(db, p, clock)
+    view = svc.get("AAA")
+    assert view == FundamentalsView("AAA", data, before, True, "fundamentals down for AAA", True)
+    assert svc.get("AAA") == view
+    assert p.fundamentals_calls == ["AAA"]  # held back by `error_ttl`, not asked every time
+
+
+@pytest.mark.parametrize("version", [0, -1, True, "2", 2.0, None])
+def test_payload_with_a_damaged_version_is_unreadable(version):
+    good = to_payload(FakeProvider(today=TODAY).get_fundamentals("AAA"))
+    assert from_payload({**good, "payload_version": version}) is None
+
+
+# --- where the trailing EPS and PER come from (ISSUE-122) ------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("changes", "source"),
+    [
+        ({"quarterly": QUARTERLY_EPS}, "statement"),
+        ({"quarterly": with_eps([-0.5, -0.6, 0.1, -0.2, 0.3]), "trailingEps": ...}, "statement"),
+        ({}, "provider"),  # no "Diluted EPS" line: Yahoo's pair
+        ({"trailingEps": -1.2, "trailingPE": ...}, "provider"),  # its loss, without a PER
+        ({"trailingEps": ...}, "provider"),  # its PER alone
+        ({"quarterly": QUARTERLY_EPS, "currency": "TWD"}, "provider"),  # an ADR: its PER
+        ({"trailingEps": ..., "trailingPE": ...}, None),  # nothing given, nothing to label
+        ({"quarterly": QUARTERLY_EPS, "trailingEps": 80.0}, None),  # neither was trusted
+        (  # no price: the statement's EPS beside Yahoo's PER
+            {"quarterly": QUARTERLY_EPS, "currentPrice": ..., "regularMarketPrice": ...},
+            "provider",
+        ),
+    ],
+)
+def test_eps_source_says_whose_figure_is_given(changes, source):
+    f = parse(**changes)
+    assert f.eps_source == source
+    assert (f.eps_trailing is None and f.per_trailing is None) == (source is None)
+    assert from_payload(json.loads(json.dumps(to_payload(f)))) == f
+
+
+def test_current_payload_without_the_eps_source_is_unreadable():
+    """Only a payload of an older generation may lack it."""
+    good = to_payload(parse())
+    assert from_payload({k: v for k, v in good.items() if k != "eps_source"}) is None

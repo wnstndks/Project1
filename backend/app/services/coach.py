@@ -14,7 +14,6 @@ like the ledger. Validation goes through the engine's `Policy` / `CashRecord` da
 their ValueError becomes a 422.
 """
 
-import json
 import logging
 import math
 import re
@@ -50,6 +49,7 @@ from app.services.benchmarks import BenchmarkService, cash_flows
 from app.services.corporate_actions import confirmed_events, split_events
 from app.services.errors import DomainError, NotFoundError
 from app.services.ledger import ZERO, Position, build_positions, ordered, timeline, trade_fx
+from app.services.limits import decode_json_object, parse_cash
 from app.services.market_data import MarketDataService, SymbolNotFoundError
 from app.services.portfolio import Holding, PortfolioService, quote_symbol
 from app.services.rules import RuleService, _global_dict
@@ -120,7 +120,7 @@ ACTUAL_CURVE_NOTE_KO = (
 REQUIRED_RETURN_NOTE_KO = "목표 달성에 필요한 수익률은 산수이지 예측이 아닙니다."
 FEES_CAVEAT_KO = "수수료·세금·환전 비용은 포함하지 않았습니다."
 BENCHMARK_CAVEAT_KO = (
-    "벤치마크는 같은 날 같은 돈을 넣었을 때의 값이며, 배당은 양쪽 모두 빠져 있습니다."
+    "비교 대상은 같은 날 같은 돈을 넣었을 때의 값이며, 배당은 양쪽 모두 빠져 있습니다."
 )
 # N-COACH-1: a mis-priced trade turns the deposit of its day into a 10,000% "loss", so the
 # time-weighted curve is not computed at all while one exists (fail closed, never a proxy).
@@ -360,29 +360,6 @@ def _window_problem_ko(cut: pd.DataFrame, exc: ValueError, name: str) -> str:
     return WINDOW_FAILED_KO
 
 
-def _decode_json_object(raw: object) -> dict | None:
-    """A stored JSON column as a dict: `{}` for null, None when the text is not JSON or not an
-    object (ISSUE-092). The caller logs and reports it; nothing raw reaches the screen."""
-    if raw is None:
-        return {}
-    if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, bytes | bytearray):
-        try:
-            raw = raw.decode("utf-8")
-        except UnicodeDecodeError:
-            return None
-    if not isinstance(raw, str):
-        return None
-    try:
-        value = json.loads(raw)
-    except ValueError:
-        return None
-    if value is None:
-        return {}
-    return value if isinstance(value, dict) else None
-
-
 @dataclass(frozen=True)
 class StoredPolicyRow:
     """The `policy_settings` row read without the ORM's JSON decoding, so a row that is not
@@ -468,7 +445,7 @@ class CoachService:
 
     def _stored(self) -> StoredPolicyRow | None:
         """The stored row, or None while nothing is stored. The JSON columns are read as text
-        and decoded here (`_decode_json_object`), never by the ORM: a row that is not JSON
+        and decoded here (`decode_json_object`), never by the ORM: a row that is not JSON
         would otherwise fail every coach and learn request with a 500 (ISSUE-092)."""
         table = PolicySettingsRow.__table__
         row = self.db.execute(
@@ -481,8 +458,8 @@ class CoachService:
         if row is None:
             return None
         return StoredPolicyRow(
-            policy=_decode_json_object(row[0]),
-            cash=_decode_json_object(row[1]),
+            policy=decode_json_object(row[0]),
+            cash=decode_json_object(row[1]),
             updated_at=row[2],
         )
 
@@ -552,20 +529,11 @@ class CoachService:
         if stored.cash is None:
             log.warning("Stored cash record is not a JSON object")
             return None, False
-        if not stored.cash:
-            return None, True
-        raw = stored.cash
         try:
-            cash = {
-                "krw": _dec(raw.get("krw", 0), "krw"),
-                "usd": _dec(raw.get("usd", 0), "usd"),
-                "as_of": _date(raw.get("as_of"), "as_of"),
-            }
-            self._cash_record(cash)
-        except (DomainError, ValueError, TypeError) as exc:
+            return parse_cash(stored.cash), True
+        except (ValueError, TypeError) as exc:
             log.warning("Stored cash record rejected: %s", exc)
             return None, False
-        return cash, True
 
     def get_policy(self) -> dict:
         """The stored policy, or the defaults while nothing is stored. A stored row the current
@@ -682,9 +650,7 @@ class CoachService:
         items = []
         for name in engine.PRESET_NAMES:
             p = engine.resolved_preset(name, self.settings)
-            crypto_cut = (
-                p.crypto_cut_loss_pct if p.crypto_cut_loss_pct is not None else p.cut_loss_pct
-            )
+            crypto_cut, crypto_trail = engine.preset_crypto_stops(p)
             items.append(
                 {
                     "name": name,
@@ -694,8 +660,10 @@ class CoachService:
                     "crypto_summary_ko": engine.preset_crypto_summary_ko(name, self.settings),
                     "max_position_weight_pct": p.max_position_weight_pct,
                     "cut_loss_pct": p.cut_loss_pct,
+                    "trailing_drop_pct": p.trailing_drop_pct,
                     "max_crypto_weight_pct": p.max_crypto_weight_pct,
                     "crypto_cut_loss_pct": crypto_cut,
+                    "crypto_trailing_drop_pct": crypto_trail,
                     "drawdown_tolerance_pct": p.drawdown_tolerance_pct,
                     "notes_ko": self._preset_notes(name),
                 }
@@ -777,7 +745,7 @@ class CoachService:
         crypto, cap = values["target_crypto_pct"], values["max_crypto_weight_pct"]
         if crypto > cap:
             raise DomainError(
-                f"코인 목표 비중({_text(crypto)}%)이 코인 합산 상한({_text(cap)}%)보다 큽니다",
+                f"코인 목표 비중({_text(crypto)}%)이 코인 전체 최대 비중({_text(cap)}%)보다 커요",
                 code="invalid_policy",
             )
         try:
@@ -982,6 +950,7 @@ class CoachService:
                 "correlation": None,
                 "betas": [],
                 "total_risk_pct_equity": None,
+                "total_risk_left_out": 0,
                 "violations": [],
                 "required_annual_return_pct": None,
                 "goal_years": None,
@@ -1017,9 +986,19 @@ class CoachService:
 
         check = self.rules.check_all()
         total_risk = check["total_risk_pct_equity"]
+        left_out = check["total_risk_left_out"]
         kill_tripped = bool(check["kill_switch"]["tripped"])
         viols = engine.violations(
-            policy, w, exp, risk3y, total_risk, cash, today, kill_tripped, limits
+            policy,
+            w,
+            exp,
+            risk3y,
+            total_risk,
+            cash,
+            today,
+            kill_tripped,
+            limits,
+            below_stop_count=left_out,
         )
 
         required, years = None, None
@@ -1046,6 +1025,7 @@ class CoachService:
             "correlation": correlation,
             "betas": betas,
             "total_risk_pct_equity": total_risk,
+            "total_risk_left_out": left_out,
             "violations": [asdict(v) for v in viols],
             "required_annual_return_pct": required,
             "goal_years": years,
@@ -1764,6 +1744,7 @@ class CoachService:
                 "equity_krw": cash_krw or 0.0,
                 "class_targets": {},
                 "unallocated_pct": 0.0,
+                "cash_kept": False,
                 "targets": [],
                 "orders": [],
                 "after": None,
@@ -1771,7 +1752,9 @@ class CoachService:
             }
 
         limits = policy.limits(RiskLimits.from_settings(self.settings))
-        plan = engine.construct_targets(views, policy, limits, cash_known=cash is not None)
+        plan = engine.construct_targets(
+            views, policy, limits, cash_known=cash is not None, cash_krw=cash_krw
+        )
         book = Book(cash_krw or 0.0, {h.symbol: h.value_krw for h in views})
         decisions = engine.rebalance_plan(book, plan, limits, policy.rebalance_band_pt)
         w = {x.symbol: x for x in engine.weights(views, cash_krw)}
@@ -1824,6 +1807,7 @@ class CoachService:
 
         equity_after = after.equity
         notes = list(plan.notes)
+        notes += engine.rebalance_notes(views, plan, decisions, policy, cash_krw)
         if cash is None:
             notes.append(engine.NO_CASH_NOTE_KO)
         notes.append(FEES_CAVEAT_KO)
@@ -1832,6 +1816,7 @@ class CoachService:
             "equity_krw": book.equity,
             "class_targets": dict(plan.class_targets),
             "unallocated_pct": plan.unallocated_pct,
+            "cash_kept": plan.cash_kept,
             "targets": targets,
             "orders": orders,
             "after": {

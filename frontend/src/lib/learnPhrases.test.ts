@@ -3,7 +3,6 @@ import { describe, expect, it } from 'vitest'
 import type { LearnSkills, LearnWeek, LessonDetail, LessonList } from '../api/client'
 import {
   BANNED_WORDS_RE,
-  EMPTY_WEEK_KO,
   EVIDENCE_NOTE_KO,
   EXTERNAL_LINK_NOTE_KO,
   FIRST_TOPICS_DEFAULT_NOTE_KO,
@@ -23,8 +22,6 @@ import {
   quizResultPhrase,
   refMarkers,
   SECTION_KIND_LABELS_KO,
-  SEVERITY_LABELS_KO,
-  SEVERITY_TONE,
   SKILL_LABELS_KO,
   skillLine,
   skillLineFull,
@@ -38,7 +35,6 @@ import {
   ownSkillCaveat,
   sharedSkillCaveatPhrase,
   sharedSkillCaveats,
-  WATCH_KIND_LABELS_KO,
   watchItemPhrase,
 } from './learn'
 
@@ -126,15 +122,12 @@ describe('learn wording: fixed sentences and labels', () => {
     FIRST_TOPICS_NOTE_KO,
     FIRST_TOPICS_DEFAULT_NOTE_KO,
     NO_RECORD_EXAMPLE_KO,
-    EMPTY_WEEK_KO,
     EXTERNAL_LINK_NOTE_KO,
     EVIDENCE_NOTE_KO,
     ...Object.values(LEVEL_LABELS_KO),
     ...Object.values(SKILL_LABELS_KO),
     ...Object.values(LESSON_LEVEL_LABELS_KO),
     ...Object.values(SECTION_KIND_LABELS_KO),
-    ...Object.values(WATCH_KIND_LABELS_KO),
-    ...Object.values(SEVERITY_LABELS_KO),
   ]
 
   it('never uses an advice word or a grading word', () => {
@@ -149,27 +142,17 @@ describe('learn wording: fixed sentences and labels', () => {
     expect('반드시 오릅니다').toMatch(BANNED_WORDS_RE)
   })
 
-  it('covers every level, 12 watch kinds and 3 severities, with the agreed texts', () => {
+  it('covers every level with the agreed texts and tones', () => {
     expect(LEVEL_LABELS_KO).toEqual({ strong: '뚜렷함', some: '조금 보임', none: '걸린 것 없음', insufficient: '기록 부족' })
-    // No "save a policy / enter cash" reminders any more (plan L); nothing is called "근접".
-    expect(Object.keys(WATCH_KIND_LABELS_KO)).toHaveLength(12)
-    expect(Object.values(WATCH_KIND_LABELS_KO).join(' ')).not.toMatch(/근접|미설정|미입력/)
-    expect(WATCH_KIND_LABELS_KO.ex_dividend).toBe('배당락')
-    // Not "내 규칙": the same words before and after a standard is saved (ISSUE-105).
-    expect(WATCH_KIND_LABELS_KO.rule_triggered).toBe('기준에 걸림')
-    expect(Object.values(WATCH_KIND_LABELS_KO).join(' ')).not.toMatch(/내 규칙|내가 정한/)
-    expect(SEVERITY_LABELS_KO).toEqual({ now: '지금 확인', soon: '이번 주', setup: '준비' })
-    // Red is a gain in this app: the strongest level and "지금 확인" use the amber warn tone, never red.
+    // Red is a gain in this app: the strongest level uses the amber warn tone, never red.
     expect(LEVEL_TONE.strong).toBe('bg-warn-soft text-warn')
-    expect(SEVERITY_TONE.now).toBe('bg-warn-soft text-warn')
     expect(LEVEL_TONE.insufficient).toContain('text-muted')
-    for (const tone of [...Object.values(LEVEL_TONE), ...Object.values(SEVERITY_TONE)]) {
+    for (const tone of Object.values(LEVEL_TONE)) {
       // No red (a gain) and no accent blue (the same blue as a loss).
       expect(tone).not.toMatch(/gain|loss|danger|accent/)
     }
-    // Every level and every severity still looks different from the others.
+    // Every level still looks different from the others.
     expect(new Set(Object.values(LEVEL_TONE)).size).toBe(Object.keys(LEVEL_TONE).length)
-    expect(new Set(Object.values(SEVERITY_TONE)).size).toBe(Object.keys(SEVERITY_TONE).length)
   })
 })
 

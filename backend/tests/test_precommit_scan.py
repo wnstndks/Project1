@@ -668,3 +668,99 @@ def test_hygiene_without_an_issues_file_says_it_skipped(repo, capsys):
     code, out = _run(capsys, "hygiene", "--repo", str(repo))
     assert code == 0
     assert "ISSUES.md 없음(절 구조 검사 건너뜀)" in _result(out)
+
+
+# --- ISSUE-119: heads in another shape, other encodings, the staged version ------------------
+ISSUES = "docs/dev/ISSUES.md"
+HEAD_SHAPE = "머리 모양이 다름(### [ISSUE-번호] 제목)"
+
+
+@pytest.mark.parametrize(
+    "head",
+    [
+        "### ISSUE-002 대괄호 없음",
+        "## [ISSUE-002] 두 단계",
+        "#### [ISSUE-002] 네 단계",
+        "###  [ISSUE-002] 빈칸 두 개",
+        "###[ISSUE-002] 빈칸 없음",
+        " ### [ISSUE-002] 들여씀",
+        "### [ISSUE‑002] 다른 하이픈",
+        "### [ISSUE–002] 다른 하이픈",
+        "### [ISSUE 002] 하이픈 없음",
+        "### [issue-002] 소문자",
+        "### [ISSUE-002]",
+        "### [ISSUE-2] 두 자리 모자람",
+    ],
+)
+def test_119_a_head_in_another_shape_is_a_problem(head):
+    # Full fields under it too: the shape alone is refused.
+    text = _issue(1, *FULL) + head + "\n" + "".join(f"- {f}: 내용\n" for f in FULL)
+    assert scan.issues_structure_problems(text) == [
+        f"ISSUES.md 절 구조: 7번째 줄 {HEAD_SHAPE}",
+    ]
+
+
+def test_119_other_headings_and_mentions_are_not_heads():
+    text = HEADER + _issue(1, *FULL) + "## 다음 할 일(ISSUE-001 뒤)\n- ISSUE-001 참고\n[ISSUE-1]\n"
+    assert scan.issues_structure_problems(text) == []
+
+
+@pytest.mark.parametrize("text", ["", "# ISSUES\n\n## 상태 요약\n"])
+def test_119_a_file_without_sections_is_a_problem(text):
+    assert scan.issues_structure_problems(text) == ["ISSUES.md 절 구조: 절이 0개"]
+
+
+def test_119_an_exception_covers_two_causes_only():
+    assert scan.issues_structure_problems(_issue(39, "현상", "원인", "원인", *FULL[2:])) == []
+    assert len(scan.issues_structure_problems(_issue(39, "현상"))) == 4
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-16-be"])
+def test_119_bom_and_utf16_files_are_read(repo, capsys, encoding):
+    path = _write(repo, ISSUES, "")
+    bom = b"\xfe\xff" if encoding == "utf-16-be" else b""
+    path.write_bytes(bom + (_issue(1, *FULL) + _issue(2, *FULL)).encode(encoding))
+    code, out = _run(capsys, "hygiene", "--repo", str(repo))
+    assert code == 0, out
+    path.write_bytes(bom + (_issue(1, "현상") + _issue(2, *FULL)).encode(encoding))
+    code, out = _run(capsys, "hygiene", "--repo", str(repo))
+    assert code == 1 and "ISSUE-001 검증 줄 0개" in out
+
+
+def test_119_the_staged_version_is_checked_as_well(repo, capsys):
+    good = _issue(1, *FULL)
+    _write(repo, ISSUES, good)
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "issues")
+    _write(repo, ISSUES, good + _issue(2, "현상", "원인", "근거", "해결"))
+    _git(repo, "add", ISSUES)
+    _write(repo, ISSUES, good + _issue(2, *FULL))
+    code, out = _run(capsys, "hygiene", "--repo", str(repo))
+    assert code == 1
+    assert "ISSUES.md 절 구조: ISSUE-002 검증 줄 0개  [스테이지된 내용]" in out
+    _git(repo, "add", ISSUES)
+    code, out = _run(capsys, "hygiene", "--repo", str(repo))
+    assert code == 0, out
+
+
+def test_119_a_fault_already_committed_and_now_fixed_passes_before_it_is_staged(repo, capsys):
+    _write(repo, ISSUES, _issue(1, "현상"))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "broken")
+    _write(repo, ISSUES, _issue(1, *FULL))
+    code, out = _run(capsys, "hygiene", "--repo", str(repo))
+    assert code == 0, out
+
+
+def test_119_a_deleted_issues_file_fails(repo, capsys):
+    path = _write(repo, ISSUES, _issue(1, *FULL))
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "issues")
+    path.unlink()
+    code, out = _run(capsys, "hygiene", "--repo", str(repo))
+    assert code == 1 and "ISSUES.md 절 구조: 파일이 지워짐" in out
+
+
+def test_119_the_repository_file_is_in_shape():
+    path = Path(__file__).resolve().parents[2] / ISSUES
+    assert scan.issues_structure_problems(path.read_text(encoding="utf-8")) == []

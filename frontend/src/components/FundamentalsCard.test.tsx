@@ -283,4 +283,21 @@ describe('FundamentalsCard', () => {
     expect(text).not.toMatch(/[▲▼]/)
     expect(container.querySelector(NO_GAIN_LOSS)).toBeNull()
   })
+
+  it('draws the new notes once each and stays whole with a code it does not know (ISSUE-120, ISSUE-122)', () => {
+    state.query = { data: AAA }
+    const before = renderCard().container.textContent
+    cleanup()
+    const notes = (codes: string[]) => codes as Fundamentals['notes']
+    state.query = { data: { ...AAA, notes: notes(['some_future_code']) } }
+    expect(renderCard().container.textContent).toBe(before)
+    cleanup()
+    state.query = { data: { ...AAA, notes: notes(['revenue_not_confirmed', 'eps_from_provider']) } }
+    renderCard()
+    expect(screen.getAllByText('이 회사는 매출을 지금 확인하지 못해 비워 뒀어요.')).toHaveLength(1)
+    // Small print by the source, not a notice on a figure's row: it is on nearly every stock.
+    const eps = screen.getAllByText('EPS·PER은 시세 공급처 값이라 조금 다를 수 있어요.')
+    expect(eps).toHaveLength(1)
+    expect(eps[0].closest('dl')).toBeNull()
+  })
 })

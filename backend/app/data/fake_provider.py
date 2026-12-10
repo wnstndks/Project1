@@ -178,6 +178,7 @@ class FakeProvider:
             debt_to_equity_pct=round(rng.uniform(0.0, 250.0), 2),
             annual=tuple(annual[:4]),
             quarterly=tuple(rows[:5]),
+            eps_source="statement",  # the four quarters' net income per share
         )
 
     def _series(self, symbol: str, end: date) -> list[Bar]:

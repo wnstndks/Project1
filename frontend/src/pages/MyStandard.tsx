@@ -28,12 +28,12 @@ import {
   SAFETY_TEXT,
   STANDARD_FIGURE_LABELS,
   STANDARD_TEXT as T,
-  standardFigure,
+  standardFigures,
+  STOP_HIGHER_OF_TWO_KO,
   type StandardFigureKey,
 } from '../lib/standard'
 
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
-const FIGURES = Object.keys(STANDARD_FIGURE_LABELS) as StandardFigureKey[]
 
 /**
  * "내 기준" (`/my-standard`, plan N principle 4: the one place the limits are changed). On top, one
@@ -69,8 +69,9 @@ export function MyStandard() {
   // Before anything was saved the default is in use but was never chosen: it can still be saved.
   // A stored standard the server could not read (ISSUE-092) has no current one: any choice saves.
   const isSavedCurrent = (name: CoachPresetName) => saved && !storedInvalid && name === current
-  // The two checks read the stored policy (and its cash): while it cannot be read they would only
-  // answer the same refusal, so they wait until a standard is chosen or the form is saved.
+  // The two checks and the past fall read the stored policy and its cash: while either cannot be
+  // read the server only answers the same refusal, so they wait until a standard is chosen or the
+  // form is saved (the header says which).
   const readable = !storedInvalid && policy.data !== undefined && !policy.data.stored_invalid
 
   const submit = () => {
@@ -116,7 +117,7 @@ export function MyStandard() {
                 {presets.data.stored_cash_invalid_ko}
               </p>
             )}
-            <NowFigures policy={policy.data} />
+            <NowFigures policy={policy.data} cashOnly={presets.data.stored_cash_invalid} />
           </>
         )}
         <SafetyStrip rules={rules.data} />
@@ -191,11 +192,13 @@ export function MyStandard() {
  * "지금 쓰는 숫자" (ISSUE-101): the four numbers the other screens check against now, right under
  * "지금: …", each under the name its field has in "세부 조정". From the stored policy and rule
  * settings (their defaults while nothing was saved). Nothing while either is loading or failed;
- * not while the stored standard cannot be read (the header says so instead).
+ * not while the stored standard cannot be read (the header says so instead). `policy.stored_invalid`
+ * covers the cash too: when only the cash is unreadable (`cashOnly`, the presets' own flag) the
+ * standard in `policy` is the stored one, so its numbers stay (ISSUE-118).
  */
-function NowFigures({ policy }: { policy: CoachPolicy | undefined }) {
+function NowFigures({ policy, cashOnly }: { policy: CoachPolicy | undefined; cashOnly: boolean }) {
   const settings = useRuleSettings().data
-  if (!policy || !settings || policy.stored_invalid) return null
+  if (!policy || !settings || (policy.stored_invalid && !cashOnly)) return null
   const figures = nowFigures(policy.policy, settings)
   return (
     <section aria-label={NOW_FIGURES_TEXT.title} className="mt-3 rounded-xl bg-surface px-4 py-3" data-testid="now-figures">
@@ -204,7 +207,15 @@ function NowFigures({ policy }: { policy: CoachPolicy | undefined }) {
         {figures.map((f) => (
           <div key={f.key} className="flex flex-wrap items-baseline justify-between gap-x-3 py-1.5 text-[15px]" data-figure={f.name}>
             <dt className="text-ink-2">{f.name}</dt>
-            <dd className="num font-semibold text-ink">{f.value}</dd>
+            {/* One short line per basis, so neither breaks in two at phone width. */}
+            <dd className="num text-right font-semibold text-ink">
+              {f.lines.map((line) => (
+                <span key={line} className="block">
+                  {line}
+                </span>
+              ))}
+            </dd>
+            {f.note && <dd className="basis-full text-[13px] leading-5 text-ink-2">{f.note}</dd>}
           </div>
         ))}
       </dl>
@@ -381,15 +392,16 @@ function PresetCard({
       <p className="num mt-2 text-[15px] leading-6 text-ink">{p.summary_ko}</p>
       <p className="num text-[14px] leading-6 text-ink-2">{p.crypto_summary_ko}</p>
       <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1 text-[14px] sm:grid-cols-2">
-        {FIGURES.map((key) => (
+        {standardFigures(p).map(({ key, value }) => (
           <div key={key} className="flex justify-between gap-3 border-t border-line pt-1">
             <dt className="text-ink-2">
               <FigureName k={key} />
             </dt>
-            <dd className="num font-semibold text-ink">{standardFigure(key, p[key])}</dd>
+            <dd className="num font-semibold text-ink">{value}</dd>
           </div>
         ))}
       </dl>
+      <p className="mt-2 text-[13px] leading-5 text-ink-2">{STOP_HIGHER_OF_TWO_KO}</p>
       {p.notes_ko.length > 0 && (
         <ul className="mt-2 space-y-0.5 text-[13px] leading-5 text-ink-2">
           {p.notes_ko.map((n) => (

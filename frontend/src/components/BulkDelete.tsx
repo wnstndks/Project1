@@ -19,7 +19,7 @@ export function BulkDelete({ transactions }: { transactions: Transaction[] }) {
   const imported = transactions.filter((t) => t.note !== null && IMPORT_NOTES.includes(t.note)).length
   const count = pending === 'imports' ? imported : transactions.length
 
-  const button = 'rounded-lg border border-line px-3 py-1.5 text-xs font-medium hover:bg-hover disabled:opacity-50'
+  const button = 'rounded-lg border border-line px-3 py-1.5 text-[13px] font-medium hover:bg-hover disabled:opacity-50'
   return (
     <div className="mb-4 space-y-2">
       {pending ? (

@@ -27,9 +27,11 @@ from app.learn import glossary
 from app.services.benchmarks import BenchmarkService
 from app.services.coach import CoachService
 from app.services.errors import DomainError, NotFoundError
+from app.services.limits import effective_limits, recorded_cash_krw
 from app.services.portfolio import Holding, PortfolioService
 from app.services.stress import CASH_EXCLUDED_KO, StressService
 from app.strategy import coach as engine
+from app.strategy.caps import holding_shares
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +49,10 @@ SP500_LINE_KO = (
 SP500_MINE_KO = "내 투자는 지금 {mine}이에요."
 SP500_NOTE_KO = "수수료·세금은 빼고 계산했어요."
 TOP_WEIGHT_KO = "가장 큰 종목 {symbol}이 내 투자의 {pct}%예요."
-CAP_KO = "내 기준의 한 종목 최대 비중은 {cap}%예요."
+# With written-down cash: over the same whole as the cap in the next line (ISSUE-123).
+TOP_WEIGHT_CASH_KO = "가장 큰 종목 {symbol}이 현금까지 넣은 전체의 {pct}%예요."
+# Fits a saved standard and the default one alike: no "내 기준" (ISSUE-117).
+CAP_KO = "지금 점검 기준의 한 종목 최대 비중은 {cap}%예요."
 DRAWDOWN_LINE_KO = "{symbol}을 지금 가진 만큼({amount}) 들고 있었다면, {sentence}."
 DRAWDOWN_NONE_KO = "{symbol}의 지난 가격을 불러오지 못했어요: {reason}"
 FX_LINE_KO = "달러로 산 종목에서 환율이 움직여 생긴 손익이 지금 {sign}{amount}이에요."
@@ -149,9 +154,17 @@ class GlossaryService:
 
     def _concentration(self, term_id: str, holdings: list[Holding]) -> Mine:
         top = max(holdings, key=lambda h: h.weight)
-        lines = [TOP_WEIGHT_KO.format(symbol=_display(top.symbol), pct=f"{float(top.weight):.0f}")]
+        cash_krw = recorded_cash_krw(self.coach.db, self.coach.market)
+        if cash_krw:
+            values = {h.symbol: float(h.market_value_krw) for h in holdings}
+            words, pct = TOP_WEIGHT_CASH_KO, holding_shares(values, cash_krw)[top.symbol]
+        else:
+            words, pct = TOP_WEIGHT_KO, float(top.weight)
+        lines = [words.format(symbol=_display(top.symbol), pct=f"{pct:.0f}")]
         try:
-            cap = self.coach.get_policy().get("max_position_weight_pct")
+            self.coach.get_policy()  # unreadable: no cap line, as the coach refuses it too
+            limits = effective_limits(self.coach.db, self.coach.settings)
+            cap: float | None = limits.max_position_weight * 100
         except DomainError as exc:
             # A stored policy that cannot be read: the example goes without the cap line.
             log.warning("glossary concentration example without the cap: %s", exc)

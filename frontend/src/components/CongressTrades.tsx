@@ -84,7 +84,7 @@ export function CongressTrades({ symbols, days = CONGRESS_DAYS }: { symbols: str
             onClick={() => sync.mutate()}
             disabled={syncing || demo}
             title={demo ? AUTH_TEXT.demoReadOnly : undefined}
-            className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium hover:bg-hover disabled:opacity-50"
+            className="rounded-lg border border-line px-3 py-1.5 text-[13px] font-medium hover:bg-hover disabled:opacity-50"
           >
             지금 받기
           </button>
@@ -111,14 +111,14 @@ function StatusLines({ status }: { status: CongressStatus }) {
   if (status.docs_pending > 0) facts.push(`${status.docs_pending}건 더 받는 중`)
   return (
     <div className="mb-4 space-y-1">
-      <p className="text-xs leading-relaxed text-ink-2">{status.coverage_note}</p>
-      {facts.length > 0 && <p className="num text-xs text-muted">{facts.join(' · ')}</p>}
+      <p className="text-[13px] leading-relaxed text-ink-2">{status.coverage_note}</p>
+      {facts.length > 0 && <p className="num text-[13px] text-muted">{facts.join(' · ')}</p>}
       {status.stale && (
-        <p className="text-xs text-muted">마지막으로 받은 지 오래되어 최근 공시가 빠져 있을 수 있습니다.</p>
+        <p className="text-[13px] text-muted">마지막으로 받은 지 오래되어 최근 공시가 빠져 있을 수 있습니다.</p>
       )}
       {/* The server's reason names the provider or an HTTP code: plain words only (ISSUE-079). */}
       {status.error && (
-        <p className="text-xs text-warn">{status.synced_at ? ERROR_TEXT.refreshFailed : ERROR_TEXT.fetchFailed}</p>
+        <p className="text-[13px] text-warn">{status.synced_at ? ERROR_TEXT.refreshFailed : ERROR_TEXT.fetchFailed}</p>
       )}
     </div>
   )
@@ -134,10 +134,10 @@ function SymbolSection({ group }: { group: SymbolGroup }) {
         <Link to={`/assets/${encodeURIComponent(group.symbol)}`} className="text-[15px] font-bold text-ink hover:underline">
           {displaySymbol(group.symbol)}
         </Link>
-        <span className="truncate text-xs text-muted" data-company-name="">
+        <span className="truncate text-[13px] text-muted" data-company-name="">
           {group.name}
         </span>
-        <span className="num text-xs text-muted">
+        <span className="num text-[13px] text-muted">
           · 의원 {distinctMembers(group.trades)}명 · {group.trades.length}건
         </span>
       </header>
@@ -164,22 +164,22 @@ function TradeRow({ trade }: { trade: CongressTrade }) {
   return (
     <li className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 py-1.5 text-[14px]">
       {/* Neutral badge on purpose: a filing is not a gain or a loss, so no gain/loss colour or ▲▼. */}
-      <span className="rounded-md bg-fill px-1.5 py-0.5 text-[11px] font-semibold text-ink">{sideLabel(trade.side)}</span>
+      <span className="rounded-md bg-fill px-1.5 py-0.5 text-[13px] font-semibold text-ink">{sideLabel(trade.side)}</span>
       {/* A member's name is the filing's data (ISSUE-091: the screen check skips it). */}
       <span className="font-medium text-ink" data-external-text="">
         {memberLine(trade)}
       </span>
       <span className="num text-ink-2">{amountRange(trade.amount_low, trade.amount_high)}</span>
-      <span className="num text-xs text-muted">
+      <span className="num text-[13px] text-muted">
         거래 {formatDate(trade.transaction_date)} · 공시 {formatDate(trade.filing_date)}
       </span>
       <a
         href={trade.doc_url}
         target="_blank"
         rel="noopener noreferrer"
-        className="text-xs text-accent hover:underline"
+        className="text-[13px] text-accent hover:underline"
         aria-label={`${trade.member} 공시 원문 (새 탭)`}
-        data-external-text=""
+        data-external-attr="aria-label"
       >
         원문
       </a>

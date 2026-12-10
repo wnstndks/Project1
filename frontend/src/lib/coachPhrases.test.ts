@@ -130,7 +130,7 @@ describe('rebalancing and month review wording', () => {
 
   it('says 줄이기/늘리기 with the amount and rough quantity, and why a buy is blocked', () => {
     expect(rebalanceActionPhrase(order)).toBe('줄이기 1,500만원 · 약 37.5주')
-    const buy: CoachOrder = { ...order, symbol: 'BBB-USD', side: 'buy', status: 'clipped', allowed_krw: 2_500_000, reasons: ['max_order_fraction'], labels: ['1회 주문 상한'], approx_qty: 0.0123 }
+    const buy: CoachOrder = { ...order, symbol: 'BBB-USD', side: 'buy', status: 'clipped', allowed_krw: 2_500_000, reasons: ['max_order_fraction'], labels: ['한 번에 살 수 있는 최대 금액'], approx_qty: 0.0123 }
     expect(rebalanceActionPhrase(buy)).toBe('늘리기 250만원 · 약 0.0123개 (요청 1,500만원 중)')
     const blocked: CoachOrder = { ...buy, status: 'rejected', allowed_krw: 0, reasons: ['cash'], labels: ['현금 부족'], approx_qty: 0 }
     expect(rebalanceActionPhrase(blocked)).toBe('늘리기 막힘 (현금 부족)')

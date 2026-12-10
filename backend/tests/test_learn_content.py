@@ -53,6 +53,7 @@ from app.learn.model import (
     sentences,
     to_dict,
 )
+from tests.old_words import EXEMPT, OLD_WORDS, old_words_in
 
 ID_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 ALL_LESSONS = list(LESSONS.values())
@@ -797,41 +798,22 @@ def test_owned_standard_pattern_catches_each_phrase():
 # "내 기준" (세부 조정·비중 맞추기), the asset page's "기준으로 보면" card and its "손절 시 손실"
 # row. "총 자산" (with a space) is home's name for today's value of what I hold and "투자원금" the
 # money put in; "총자산" (the coach's old name, cash included) and "투자금" (used for both) are
-# gone (the front end refuses them too, `frontend/src/lib/sourceWords.test.ts`).
-OLD_SCREEN_NAMES = (
-    "내 자산 자세히",
-    "이번 주 목록",
-    "이번 주 볼 것",
-    "공부 페이지",
-    "공부 화면",
-    "배우기 화면",
-    "코치 화면",
-    "코치 페이지",
-    "규칙 화면",
-    "규칙 페이지",
-    "내 규칙 점검",
-    "손절 시 손실액",
-    "총자산",
-    "투자금",
-    # Home's "지금까지" is the term card "지금까지 손익" (`total-pnl`); "총손익" names no screen.
-    "총손익",
-    "총 손익",
-)
-
-
-def old_screen_names_in(text: str) -> list[str]:
-    return [old for old in OLD_SCREEN_NAMES if old in text]
+# gone. Home's "지금까지" is the term card "지금까지 손익" (`total-pnl`); "총손익" names no screen.
+# The list is shared with every other server string and the front end (`tests/old_words.py`,
+# ISSUE-115); here it reads the finished lesson, whatever way its sentences were put together.
 
 
 @each_lesson
 def test_lessons_do_not_name_old_screens(lesson: Lesson):
+    rel = f"learn/content/{lesson.id.replace('-', '_')}.py"
     for text in iter_strings(lesson):
-        assert old_screen_names_in(text) == [], text
+        assert [old for old in old_words_in(text) if (rel, old) not in EXEMPT] == [], text
 
 
 def test_old_screen_names_are_caught_and_current_names_are_not():
-    for old in OLD_SCREEN_NAMES:
-        assert old_screen_names_in(f"이 앱의 {old}에서 봅니다.") == [old], old
+    assert len(OLD_WORDS) >= 17  # the shared file was read
+    for old in OLD_WORDS:
+        assert old_words_in(f"이 앱의 {old}에서 봅니다.") == [old], old
     for current in (
         "'내 돈 자세히' 구성 탭의 '김치 프리미엄' 카드",
         "홈의 '지금 확인할 것'",
@@ -841,4 +823,4 @@ def test_old_screen_names_are_caught_and_current_names_are_not():
         "투자원금",
         "이번 주 실적 발표가 있어요",
     ):
-        assert old_screen_names_in(current) == [], current
+        assert old_words_in(current) == [], current

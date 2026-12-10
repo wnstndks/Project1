@@ -175,7 +175,11 @@ class RuleCheckOut(BaseModel):
     price: float
     avg_cost: float
     quantity: float
+    # Share of the whole the one-holding cap is judged on: the holdings plus the cash the user
+    # wrote down (`weight_includes_cash`), the coach's and the before-buy check's figure
+    # (ISSUE-123). Not the holdings-only weight of the portfolio response.
     weight_pct: float
+    weight_includes_cash: bool = False
     # Buys added since the current position started (the first buy is not a step).
     add_steps_done: int
     # Move from the current price to the level, in percent (negative = below the price).
@@ -191,9 +195,13 @@ class RuleCheckOut(BaseModel):
     weight_room_pt: float | None
     # How far the weight is above its cap, in percentage points (0 when at or under it).
     over_cap_pt: float = 0.0
+    # The verdict of every screen (`strategy/caps.limit_status`): "over", "warn" ("가까움",
+    # above 90% of the cap) or "ok".
+    cap_status: Literal["ok", "warn", "over"] = "ok"
     # Both in words, the weight beside the cap (`strategy/rules.weight_room_ko`, ISSUE-100):
     # "지금 비중 12.5%예요. 최대 비중은 20%예요", "지금 비중 23.0%예요. 최대 비중 20%보다
-    # 많아요" or "최대 비중에 딱 닿아 있어요"; None when unknown.
+    # 많아요" or "최대 비중에 딱 닿아 있어요"; with cash in the whole "현금까지 넣은 전체의
+    # 16.7%예요. 최대 비중은 20%예요"; None when unknown.
     weight_room_ko: str | None = None
     # True when the price is at or under the one stop line (`levels.cut_price`, whichever basis
     # set it) and below the average cost. The amber "손절선 아래" chip and every count of it
@@ -252,6 +260,9 @@ class RuleCheckAllOut(BaseModel):
     # Loss if every stop-loss were hit at once, as a share of total equity in percent
     # (the sum of each check's `risk_pct_equity`); None when no check had an equity.
     total_risk_pct_equity: float | None
+    # How many holdings that sum leaves out: already under their stop lines, they count as 0
+    # in it. Say so wherever the sum is shown (ISSUE-114).
+    total_risk_left_out: int = 0
     kill_switch: KillSwitchOut
     live_trading: bool
     labels: RuleLabelsOut

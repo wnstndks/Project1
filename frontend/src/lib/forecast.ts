@@ -60,11 +60,6 @@ export function coverageNote(): string {
   return '약 80%(10번 중 8번꼴, 급락장에서는 더 자주 벗어남)'
 }
 
-/** Label for the 5% tail (expected shortfall) without the statistics vocabulary. */
-export function badCasePhrase(): string {
-  return '운 나쁜 경우 (20번 중 1번꼴)'
-}
-
 /** Explains the expected-shortfall number: the average of the worst 5% of outcomes. */
 export function esPhrase(): string {
   return '가장 나쁜 5% 상황의 평균 손실 (20번 중 1번은 이 정도 또는 그 이상)'
@@ -83,26 +78,6 @@ export function pctRange(p10: number, p90: number, base: number): string {
 
 /** The chance of a higher close, shown only where the direction verdict is an edge. */
 export const UP_PROB_KO = '상승 확률'
-
-type WeekRatios = {
-  horizons: { horizon: string; low_ratio: number; high_ratio: number; p_up: number; direction_reason: string }[]
-}
-
-/**
- * The home list's one-line hint: "1주 변동 범위 대체로 −3.6%~+4.5% 사이 (10번 중 8번) · 참고용", the
- * one-week 10~90% band from `/api/forecasts/held` as moves from today's price. The probability of a
- * rise is added only where the live direction verdict is an edge; otherwise it is no better than
- * the base rate and does not belong on the home page.
- */
-export function weekRangeHint(forecast: WeekRatios | undefined): string | undefined {
-  const week = forecast?.horizons.find((x) => x.horizon === '1w')
-  if (!week) return undefined
-  const pct = (ratio: number) => formatPct((ratio - 1) * 100, true, 1)
-  const parts = [`1주 변동 범위 ${rangePhrase(pct(week.low_ratio), pct(week.high_ratio))}`]
-  if (week.direction_reason === 'edge') parts.push(`${UP_PROB_KO} ${Math.round(week.p_up * 100)}%`)
-  parts.push('참고용')
-  return parts.join(' · ')
-}
 
 export type EdgeTone = 'good' | 'pending' | 'none'
 

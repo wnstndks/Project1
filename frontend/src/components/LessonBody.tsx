@@ -33,7 +33,7 @@ export function LessonBody({ sections }: { sections: LessonSection[] }) {
         <section key={s.heading_ko} className="rounded-2xl bg-surface p-6">
           <header className="mb-3 flex flex-wrap items-center gap-2">
             <h2 className="text-[17px] font-bold text-ink">{s.heading_ko}</h2>
-            <span className="rounded-md bg-fill px-2 py-0.5 text-xs font-semibold text-ink-2">
+            <span className="rounded-md bg-fill px-2 py-0.5 text-[13px] font-semibold text-ink-2">
               {SECTION_KIND_LABELS_KO[s.kind] ?? s.kind}
             </span>
           </header>

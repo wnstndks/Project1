@@ -1124,7 +1124,9 @@ _TERM_SPECS: tuple[dict[str, Any], ...] = (
             "늘릴 수도 줄일 수도 있습니다[2]. 수수료는 들어가 있지만 양도세는 빠져 있습니다."
         ),
         example_kind=None,
-        lesson_ids=("ex-dividend-date", "fx-and-dollar-assets"),
+        # The lesson that explains what the figure leaves in and out (fees in, tax out, dividends
+        # after withholding, the FX part); no lesson teaches realized vs unrealized on its own.
+        lesson_ids=("costs-fees-fx-tax", "fx-and-dollar-assets"),
         aliases=("지금까지", "총 수익"),
         references=("kcie_dividend_total", "sec_international"),
     ),
@@ -1189,7 +1191,8 @@ _TERM_SPECS: tuple[dict[str, Any], ...] = (
             "600만원이면 비중은 60%이고, 그 종목의 하루 움직임이 내 돈 전체를 크게 흔듭니다. "
             "많이 오른 종목은 더 사지 않아도 비중이 저절로 커지고, 처음 정한 나눔으로 "
             "되돌리는 일을 리밸런싱이라고 합니다[1]. 현금을 전체에 넣느냐 빼느냐에 따라서도 "
-            "비중 숫자가 달라집니다."
+            "비중 숫자가 달라집니다. 이 앱은 현금 목표가 0이면 현금 목표를 정하지 않은 것으로 "
+            "보고, 주식·코인 비중을 가진 종목의 지금 가치 안에서 견줍니다."
         ),
         example_kind="concentration",
         lesson_ids=("diversification-basics", "position-sizing"),

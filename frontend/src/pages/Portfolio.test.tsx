@@ -374,7 +374,7 @@ describe('Portfolio › 구성', () => {
     // The coins' weight is the bar's figure, not repeated in the sentence.
     expect(within(mix).getByText(/코인 2종은/).textContent).not.toMatch(/\d+(\.\d+)?%/)
     expect(within(mix).getByText('달러 비중', { selector: 'dt' }).parentElement).toHaveTextContent('72.5%')
-    expect(mix).toHaveTextContent('투자한 돈 가운데 미국 주식·달러 코인처럼 달러로 산 자산의 몫이에요')
+    expect(mix).toHaveTextContent('가진 종목의 지금 가치 가운데 미국 주식·달러 코인처럼 달러로 산 자산의 몫이에요')
     cleanup()
     state.diagnosis = { data: diagnosis({ cash_pct: 10 }) }
     renderPage('/portfolio?tab=composition')

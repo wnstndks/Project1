@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import type { Guru, GuruCompare } from '../api/client'
-import { holdersOf, holdersSentence, isLoaded, needsSecUserAgent, overlapCounts, overlapSentence, shortName } from './gurus'
+import { holdersOf, holdersSentence, isLoaded, needsSecUserAgent, shortName } from './gurus'
 
 function guru(over: Partial<Guru>): Guru {
   return {
@@ -41,18 +41,7 @@ const gurus: GuruCompare[] = [
   },
 ]
 
-describe('overlap summary', () => {
-  it('counts only investors with overlaps, most first, and words them in one line', () => {
-    const counts = overlapCounts(gurus)
-    expect(counts).toEqual([
-      { id: 'cathie-wood', name: '캐시 우드(ARK)', count: 2 },
-      { id: 'warren-buffett', name: '버핏', count: 1 },
-    ])
-    expect(overlapSentence(counts)).toBe('캐시 우드(ARK)와 겹치는 종목 2개 · 버핏 1개')
-    expect(overlapSentence([])).toBe('')
-    expect(overlapCounts(gurus, 1)).toHaveLength(1)
-  })
-
+describe('investor short names', () => {
   it('falls back to the Korean name for an unknown investor', () => {
     expect(shortName({ id: 'someone', name_ko: '아무개' })).toBe('아무개')
   })

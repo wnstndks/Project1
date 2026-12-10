@@ -11,7 +11,7 @@ This is not a signal and places no orders; `AM_LIVE_TRADING` is read for display
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, fields
+from dataclasses import asdict, dataclass, fields
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -36,10 +36,11 @@ from app.services.corporate_actions import confirmed_events
 from app.services.errors import DomainError
 from app.services.forecasts import ForecastService
 from app.services.ledger import ZERO, split_quantity, timeline
+from app.services.limits import cash_has_target, effective_limits, recorded_cash_krw
 from app.services.market_data import MarketDataService, SymbolNotFoundError
 from app.services.portfolio import Holding, PortfolioService, quote_symbol
+from app.strategy.caps import holding_shares
 from app.strategy.execution import KillState, KillSwitch
-from app.strategy.risk import RiskLimits
 from app.strategy.rules import (
     BLOCK_LABELS,
     PROB_CAVEAT_KO,
@@ -129,6 +130,16 @@ def add_steps_done(items: Iterable[Transaction | CorporateAction]) -> int:
     return max(buys - 1, 0)
 
 
+@dataclass(frozen=True)
+class WeightView:
+    """One holding's `PositionView` weight fields (`weight_pct`, `includes_cash`,
+    `target_share_pct`)."""
+
+    pct: float
+    includes_cash: bool
+    target_share_pct: float | None
+
+
 class RuleService:
     def __init__(
         self,
@@ -147,7 +158,6 @@ class RuleService:
         self.forecasts = forecasts
         self.today = today
         self.now = now
-        self.limits = RiskLimits.from_settings(self.settings)
 
     # --- settings --------------------------------------------------------------------------
 
@@ -280,14 +290,30 @@ class RuleService:
     def check_all(self) -> dict:
         rules = self.get_settings()
         kill = KillSwitch(self.db).state()
+        cash_krw = recorded_cash_krw(self.db, self.market)
         limits = LimitState(
-            limits=self.limits,
+            # The saved standard's own cap, read now: a preset chosen a moment ago counts
+            # (ISSUE-111), and it is the number the coach and the before-buy check use.
+            limits=effective_limits(self.db, self.settings),
             kill_switch_tripped=kill.tripped,
             kill_switch_reason=kill.reason_code,
+            cash_recorded=cash_krw is not None,
         )
         holdings = [h for h in self.portfolio.holdings() if h.quantity > ZERO]
-        # Total equity in each pricing currency, for the loss-at-stop share. Real holdings
-        # have no cash record, so equity is the holdings' value (same base as `weight`).
+        # What the one-holding cap is a share of: the holdings plus the written-down cash, the
+        # coach's own arithmetic in won (ISSUE-123).
+        values = {h.symbol: float(h.market_value_krw) for h in holdings}
+        shares_of_whole = holding_shares(values, cash_krw)
+        with_cash = cash_krw is not None and cash_krw > 0
+        # The symbol's own target is a share of the holdings alone unless cash has a target
+        # too (`coach.construct_targets` reads it over the same base).
+        target_shares = (
+            holding_shares(values)
+            if with_cash and not cash_has_target(self.db, self.settings)
+            else {}
+        )
+        # Total equity in each pricing currency, for the loss-at-stop share: the holdings'
+        # value, without cash (the coach's stop-line total has the same base).
         equity_usd = float(sum((h.market_value for h in holdings), ZERO))
         equity_krw = float(sum((h.market_value_krw for h in holdings), ZERO))
         txs = list(self.db.scalars(select(Transaction)))
@@ -304,9 +330,12 @@ class RuleService:
                 )
             )
             krw = h.currency == Currency.KRW
+            weight = WeightView(shares_of_whole[h.symbol], with_cash, target_shares.get(h.symbol))
             try:
                 checks.append(
-                    self._check(h, steps, rules, limits, today, equity_krw if krw else equity_usd)
+                    self._check(
+                        h, steps, rules, limits, today, equity_krw if krw else equity_usd, weight
+                    )
                 )
             except ValueError as exc:
                 # The engine fails closed on input it cannot judge (e.g. a zero average cost
@@ -321,6 +350,9 @@ class RuleService:
             "checks": checks,
             "skipped": skipped,
             "total_risk_pct_equity": sum(shares) if shares else None,
+            # Holdings already under their stop lines count as 0 in that sum (the loss is past
+            # the line), so whoever prints it says how many are left out (ISSUE-114).
+            "total_risk_left_out": sum(1 for c in checks if c["below_stop"]),
             "kill_switch": kill_switch_payload(kill),
             "live_trading": self.settings.live_trading,
             "labels": {
@@ -340,6 +372,7 @@ class RuleService:
         limits: LimitState,
         today: date,
         equity: float,
+        weight: WeightView,
     ) -> dict:
         # Everything in the position's pricing currency: Upbit won for KRW coins (their
         # average cost is exact in won), dollars otherwise.
@@ -354,7 +387,9 @@ class RuleService:
             quantity=float(h.quantity),
             avg_cost=avg_cost,
             price=price,
-            weight_pct=float(h.weight),
+            weight_pct=weight.pct,
+            includes_cash=weight.includes_cash,
+            target_share_pct=weight.target_share_pct,
             add_steps_done=steps,
             # So the trigger details name prices as the stop line is shown ("$359.98", "N원").
             currency="KRW" if krw else "USD",
@@ -382,7 +417,8 @@ class RuleService:
             "price": price,
             "avg_cost": avg_cost,
             "quantity": float(h.quantity),
-            "weight_pct": float(h.weight),
+            "weight_pct": weight.pct,
+            "weight_includes_cash": weight.includes_cash,
             "add_steps_done": steps,
             "cut_distance_pct": check.cut_distance_pct,
             "add_distance_pct": check.add_distance_pct,
@@ -393,8 +429,12 @@ class RuleService:
             "weight_room_pt": check.weight_room_pt,
             # Over the cap is said as such (the weight beside the cap), never "0.0 left".
             "over_cap_pt": check.over_cap_pt,
+            "cap_status": check.cap_status,
             "weight_room_ko": weight_room_ko(
-                check.weight_room_pt, check.over_cap_pt, float(h.weight)
+                check.weight_room_pt,
+                check.over_cap_pt,
+                weight.pct,
+                includes_cash=weight.includes_cash,
             ),
             # The one stop line (`levels.cut_price`) is reached and the position is in a loss:
             # the amber "손절선 아래" chip and every count of it read only this.

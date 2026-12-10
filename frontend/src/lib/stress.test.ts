@@ -9,7 +9,6 @@ import {
   shortSeriesName,
   STRESS_TEXT,
   subjectParticle,
-  toleranceLine,
   toleranceRest,
 } from './stress'
 
@@ -17,8 +16,8 @@ describe('stress wording', () => {
   it('keeps every fixed text free of advice, grade and gain/loss words', () => {
     const texts = [
       ...Object.values(STRESS_TEXT),
-      toleranceLine({ tolerance_pct: 20, saved: false }),
-      toleranceLine({ tolerance_pct: 15, saved: true }),
+      toleranceRest({ tolerance_pct: 20, saved: false }),
+      toleranceRest({ tolerance_pct: 15, saved: true }),
     ]
     for (const t of texts) {
       expect(t).not.toMatch(BANNED_WORDS_RE)

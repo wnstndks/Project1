@@ -46,24 +46,6 @@ export const SEC_SETUP_KO =
 export const isLoaded = (g: Pick<Guru, 'synced_at' | 'error' | 'holdings_count'>) =>
   g.synced_at !== null && g.error === null && g.holdings_count > 0
 
-export type OverlapCount = { id: string; name: string; count: number }
-
-/** Investors who hold at least one of my tickers, most overlaps first, at most `limit`. */
-export function overlapCounts(gurus: GuruCompare[], limit = 3): OverlapCount[] {
-  return gurus
-    .filter((g) => g.overlaps.length > 0)
-    .map((g) => ({ id: g.guru.id, name: shortName(g.guru), count: g.overlaps.length }))
-    .sort((a, b) => b.count - a.count)
-    .slice(0, limit)
-}
-
-/** "캐시 우드(ARK)와 겹치는 종목 2개 · 버핏 1개" */
-export function overlapSentence(counts: OverlapCount[]): string {
-  if (counts.length === 0) return ''
-  const [first, ...rest] = counts
-  return [`${first.name}와 겹치는 종목 ${first.count}개`, ...rest.map((c) => `${c.name} ${c.count}개`)].join(' · ')
-}
-
 export type Holder = { id: string; name: string; weightPct: number; source: Guru['source'] }
 
 /** Investors holding `symbol`, their weight in it, largest first. Compare rows are my holdings only. */

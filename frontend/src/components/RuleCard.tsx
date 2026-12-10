@@ -149,7 +149,7 @@ function RuleCardBody({ data, symbol, fx, std, forecastTrusted }: {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
-        <RuleStatusChip check={check} className="text-[12px]" std={std} />
+        <RuleStatusChip check={check} std={std} />
         {labelRest && <span className="text-[15px] font-semibold">{labelRest}</span>}
       </div>
 
@@ -251,7 +251,7 @@ function RuleCardBody({ data, symbol, fx, std, forecastTrusted }: {
           <p className="mt-1 text-sm text-muted">없음</p>
         )}
         {(blocked || info.length > 0 || check.notes.length > 0 || check.history_error || data.kill_switch.tripped) && (
-          <ul className="mt-2 space-y-1 text-xs text-muted">
+          <ul className="mt-2 space-y-1 text-[13px] text-muted">
             {blocked && <li className="text-ink-2">{blocked}</li>}
             {data.kill_switch.tripped && <li className="text-warn">킬스위치 발동 중: 추가 매수 검토를 하지 않아요 ({data.kill_switch.detail})</li>}
             {info.map((t) => (
@@ -266,7 +266,7 @@ function RuleCardBody({ data, symbol, fx, std, forecastTrusted }: {
         )}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[13px] text-muted">
         <span className="num">
           {check.as_of} 마감 기준 · 가격 기록 {check.bars}일
         </span>
@@ -295,7 +295,7 @@ function PretradeLink({ symbol, label }: { symbol: string; label: string }) {
 }
 
 function Sub({ children }: { children: ReactNode }) {
-  return <span className="num block text-xs text-muted">{children}</span>
+  return <span className="num block text-[13px] text-muted">{children}</span>
 }
 
 /** A level in the position currency, its won view in small print, and the distance under it. */
@@ -303,8 +303,8 @@ function Level({ main, krw, note }: { main: string; krw?: number; note?: string 
   return (
     <>
       {main}
-      {krw !== undefined && <span className="ml-1.5 text-xs font-normal text-muted">{formatKrw(krw)}</span>}
-      {note && <div className="text-xs font-normal text-ink-2">{note}</div>}
+      {krw !== undefined && <span className="ml-1.5 text-[13px] font-normal text-muted">{formatKrw(krw)}</span>}
+      {note && <div className="text-[13px] font-normal text-ink-2">{note}</div>}
     </>
   )
 }
@@ -312,7 +312,7 @@ function Level({ main, krw, note }: { main: string; krw?: number; note?: string 
 /** `usdAtTodayRate`: the won figures beside a dollar position's levels and loss use today's rate. */
 function Footnote({ usdAtTodayRate = false, std }: { usdAtTodayRate?: boolean; std: StandardState }) {
   return (
-    <p className="text-xs text-muted">
+    <p className="text-[13px] text-muted">
       {rulesFootnote(std)}
       {usdAtTodayRate && ' 달러 종목의 원화 금액은 오늘 환율로 환산했습니다.'}
     </p>

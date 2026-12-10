@@ -16,7 +16,8 @@
 //      ("-4,749,897원"; a hyphen after a letter or digit, as in "KRW-BTC" or a date, does not count,
 //      ISSUE-085), or a provider, model or library name ("Anthropic", "Ollama", "LightGBM"; the
 //      credit "Yahoo Finance" is allowed; text written by others and shown as it is, a fund's
-//      company names `data-company-name` and news headlines `data-external-text`, is not counted)
+//      company names `data-company-name` and news headlines `data-external-text`, is not counted,
+//      nor is the one attribute named in `data-external-attr="title"` / `"aria-label"`)
 //      or a file path or setting file ("backend/.env",
 //      ".env.example", ISSUE-087). Read from the rendered page, not the source, so a sentence split
 //      over JSX lines or a server message shown as sent is caught too.
@@ -460,7 +461,9 @@ const PROBE = `(() => {
   // or a path of its own (ISSUE-091): a company a fund holds ("ANTHROPIC PBC",
   // data-company-name), a company's own description, a news headline and its outlet, a House
   // member's name (data-external-text). Those elements, attributes included, are left out of these
-  // two counts only.
+  // two counts only. An element of ours with their name in one attribute only (a company in a
+  // tooltip or a checkbox's spoken name) lists that attribute in data-external-attr="title": its
+  // own words and its other attributes are still read (ISSUE-116).
   const DATA_TEXT = '[data-company-name], [data-external-text]'
   const withoutData = document.body.cloneNode(true)
   for (const el of withoutData.querySelectorAll(DATA_TEXT)) el.remove()
@@ -470,7 +473,9 @@ const PROBE = `(() => {
   const attrWords = []
   for (const el of document.body.querySelectorAll('*')) {
     if (el.closest(DATA_TEXT)) continue
+    const theirs = (el.getAttribute('data-external-attr') || '').split(' ')
     for (const a of ${JSON.stringify(READ_ATTRIBUTES)}) {
+      if (theirs.includes(a)) continue
       const v = a === 'value' && 'value' in el && typeof el.value === 'string' ? el.value : el.getAttribute(a)
       if (v) attrWords.push(v)
     }

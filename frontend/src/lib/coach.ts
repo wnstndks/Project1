@@ -86,6 +86,13 @@ export const POLICY_LABELS_KO: Record<PolicyFormKey, string> = {
   target_cash_pct: '현금 목표 비중 (%)',
 }
 
+/**
+ * Under the cash target field (ISSUE-109): 0 is "no cash target", not "hold no cash". The written-
+ * down cash stays as it is and stocks and coins are matched inside the invested money.
+ */
+export const CASH_TARGET_HINT_KO =
+  '0이면 현금 목표를 정하지 않은 거예요. 적어 둔 현금은 그대로 두고, 주식·코인은 가진 종목 안에서 맞춰요.'
+
 export const CASH_LABELS_KO: Record<keyof CashForm, string> = {
   krw: '원화 현금 (원)',
   usd: '달러 현금 ($)',

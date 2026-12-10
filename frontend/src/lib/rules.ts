@@ -128,15 +128,17 @@ export const TRAILING_STOP_LINE_KO = '고점 기준 손절선'
 export const maPriceKo = (days: number) => `${days}일 평균 가격`
 /** "추매" spelled out for the beginner's asset page. */
 export const NEXT_ADD_PRICE_KO = '다음 추가 매수 가격'
-/** `추가 매수 1/2번째 · 평균단가보다 5% 낮을 때 · 20일 평균 가격 위일 때만`, or the count when all are used. */
+/**
+ * `추가 매수 1/2번째 · 평균단가보다 5% 낮을 때 · 20일 평균 가격 위일 때만`. With no step left, how many
+ * times the user really bought more (`지금까지 2번 더 샀어요`): the count of buys, which can pass the
+ * number the standard allows, so it never reads like `addPricePhrase`'s number (ISSUE-118).
+ */
 export function addStepPhrase(
   check: Pick<RuleCheck, 'levels' | 'rule' | 'add_steps_done'>,
 ): string {
   const { levels, rule } = check
-  const head =
-    levels.next_add_step !== null
-      ? `추가 매수 ${levels.next_add_step}/${rule.add_max_steps}번째 · 평균단가보다 ${Number((rule.add_step_pct * levels.next_add_step).toFixed(2))}% 낮을 때`
-      : `추가 매수 ${check.add_steps_done}번 했어요`
+  if (levels.next_add_step === null) return `지금까지 ${check.add_steps_done}번 더 샀어요`
+  const head = `추가 매수 ${levels.next_add_step}/${rule.add_max_steps}번째 · 평균단가보다 ${Number((rule.add_step_pct * levels.next_add_step).toFixed(2))}% 낮을 때`
   return rule.add_requires_above_ma_short ? `${head} · ${maPriceKo(rule.ma_short)} 위일 때만` : head
 }
 
@@ -155,11 +157,11 @@ export function distancePhrase(target: string, pct: number | null | undefined): 
   return `${target}까지 ${formatPct(pct, true, 1)}`
 }
 
-/** Why a step-add price is missing: no steps configured, or all of them used. */
+/** Why a step-add price is missing: no steps configured, or the standard's number of them used up. */
 export function addPricePhrase(check: Pick<RuleCheck, 'levels' | 'rule' | 'add_steps_done'>): string | undefined {
   if (check.levels.add_price !== null) return undefined
   if (check.rule.add_max_steps === 0) return '추가 매수 규칙 없음'
-  return `추가 매수 ${check.rule.add_max_steps}번 모두 했어요`
+  return `기준에 정한 ${check.rule.add_max_steps}번을 다 채웠어요`
 }
 
 const FORECAST_UNAVAILABLE: Record<string, string> = {
@@ -242,7 +244,7 @@ export function offHighInProfit(check: Pick<RuleCheck, 'below_stop' | 'cut_dista
 export const PROB_FOLD_KO = '예측으로 본 손절선 가능성 (참고만)'
 export const PROB_NO_EDGE_KO = '이 종목의 예측은 아직 못 미더워요(우위 없음). 참고로만 보세요.'
 
-/** `추가 매수 보류: 종목 비중 상한, 킬스위치 발동 중` or nothing. */
+/** `추가 매수 보류: 한 종목 최대 비중, 킬스위치 발동 중` or nothing. */
 export function blockedPhrase(labels: string[]): string | undefined {
   return labels.length ? `추가 매수 보류: ${labels.join(', ')}` : undefined
 }

@@ -295,9 +295,9 @@ function Field({ label, hint, className = '', children }: {
 }) {
   return (
     <label className={`block ${className}`}>
-      <span className="mb-1 flex items-center justify-between text-xs text-muted">
+      <span className="mb-1 flex items-center justify-between text-[13px] text-muted">
         {label}
-        {hint && <span className="text-xs">{hint}</span>}
+        {hint && <span>{hint}</span>}
       </span>
       {children}
     </label>

@@ -26,6 +26,7 @@ from app.services.learn import (
     build_watch,
     lessons_for_kinds,
 )
+from app.strategy.caps import limit_status
 from app.strategy.rules import CUT_LOSS_LABEL_KO, STATUS_LABELS, TRAILING_LABEL_KO
 from app.strategy.skills import LEARN_DISCLAIMER_KO, NO_TARGET_CHOSEN_KO
 
@@ -437,6 +438,10 @@ def check(symbol: str, status: str = "hold", **over) -> dict:
         "weight_pct": 10.0,
     }
     row.update(over)
+    if "cap_status" not in row:
+        # As the rule check gives it: the weight against `weight + room − over`.
+        cap = row["weight_pct"] + row["weight_room_pt"] - row.get("over_cap_pt", 0.0)
+        row["cap_status"] = limit_status(row["weight_pct"], cap)
     return row
 
 
@@ -450,7 +455,8 @@ def test_build_watch_orders_by_severity_date_symbol_and_applies_the_boundaries()
             UpcomingEvent("BBB", "ex_dividend", d + timedelta(days=8)),  # past the window
         ],
         checks=[
-            check("AAA", cut_distance_pct=-5.0, weight_room_pt=1.5),  # on the boundary: in
+            # The stop on the boundary: in. 10.0 of an 11% cap is above its 90% (9.9): near.
+            check("AAA", cut_distance_pct=-5.0, weight_room_pt=1.0),
             check("BBB", cut_distance_pct=-5.1, add_distance_pct=-2.0),  # just out; add near
         ],
         closures=[
@@ -484,8 +490,8 @@ def test_build_watch_orders_by_severity_date_symbol_and_applies_the_boundaries()
     earnings = items[4]
     assert earnings.date == d + timedelta(days=2) and earnings.estimated is True
     assert earnings.lesson_id == "earnings-week" and earnings.symbol == "AAA"
-    # The weight beside the cap (default weight 10.0 + room 1.5), never "%포인트" (ISSUE-100).
-    assert items[5].title_ko == "AAA 비중 10.0% · 한 종목 최대 비중 11.5%"
+    # The weight beside the cap (default weight 10.0 + room 1.0), never "%포인트" (ISSUE-100).
+    assert items[5].title_ko == "AAA 비중 10.0% · 한 종목 최대 비중 11%"
     assert items[5].severity == "setup"
     assert items[6].date == d + timedelta(days=5) and items[6].route is None
     assert items[1].title_ko == "확인이 필요한 배당·액면분할 2건"
@@ -584,7 +590,7 @@ def test_build_watch_never_calls_a_weight_over_its_cap_near():
             check("BBB", weight_room_pt=0.0, over_cap_pt=0.0),
             check("CCC", weight_room_pt=0.0),  # an older row without `over_cap_pt`
             check("DDD", weight_room_pt=1.2, over_cap_pt=0.0, weight_pct=18.8),
-            check("EEE", weight_room_pt=1.2, over_cap_pt=0.0, weight_pct=None),  # no weight
+            check("EEE", weight_room_pt=1.2, weight_pct=None, cap_status="warn"),  # no weight
         ],
         closures=[],
         pending_actions=0,
@@ -613,7 +619,27 @@ def test_build_watch_never_calls_a_weight_over_its_cap_near():
     assert by_symbol["EEE"].title_ko == "EEE 한 종목 최대 비중에 가까워요"
     assert len(items) == 5
     with pytest.raises(ValueError):
-        empty_watch(checks=[check("AAA", over_cap_pt="3")])
+        empty_watch(checks=[check("AAA", over_cap_pt="3", cap_status="over")])
+
+
+def test_build_watch_reads_the_rule_checks_cap_verdict():
+    """ISSUE-123: near and over are `cap_status`, never a gap of its own: 1.5 points under a
+    10% cap is "ok" (8.5 of 10), 1.5 under a 20% cap is near. Any excess is over. With cash
+    in the whole the title says so."""
+    rows = [
+        check("AAA", weight_pct=8.5, weight_room_pt=1.5),
+        check("BBB", weight_pct=18.5, weight_room_pt=1.5),
+        check("CCC", weight_pct=20.02, weight_room_pt=0.0, over_cap_pt=0.02),
+        check("DDD", weight_pct=18.5, weight_room_pt=1.5, weight_includes_cash=True),
+        check("EEE", weight_pct=25.0, weight_room_pt=0, over_cap_pt=5.0, weight_includes_cash=True),
+    ]
+    by = {i.symbol: i for i in empty_watch(checks=rows)}
+    assert set(by) == {"BBB", "CCC", "DDD", "EEE"}
+    assert by["BBB"].title_ko == "BBB 비중 18.5% · 한 종목 최대 비중 20%"
+    assert by["CCC"].kind == "rule_triggered"
+    assert by["CCC"].detail_ko.startswith("지금 비중 20.02%예요. 최대 비중 20%보다 많아요. ")
+    assert by["DDD"].title_ko == "DDD 현금까지 넣은 전체의 18.5% · 한 종목 최대 비중 20%"
+    assert by["EEE"].detail_ko.startswith("현금까지 넣은 전체의 25.0%예요. 최대 비중 20%보다 ")
 
 
 def empty_watch(**over) -> list[WatchItem]:

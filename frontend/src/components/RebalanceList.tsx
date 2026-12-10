@@ -29,10 +29,22 @@ const whole = (v: number | null | undefined) => (v === null || v === undefined ?
 
 function RebalanceBody({ r }: { r: CoachRebalance }) {
   const orders = new Map(r.orders.map((o) => [o.symbol, o]))
-  const notes = [...r.notes, withoutAdviceLine(r.disclaimer_ko)].filter(Boolean)
+  // With `cash_kept` (no cash target, cash written down) the server's notes say how the amounts
+  // were worked out: they go first, before the rows they explain, and the rows' weight is named a
+  // share of everything, cash included (the targets are of the invested money).
+  const lead = r.cash_kept ? r.notes : []
+  const notes = [...r.notes.filter((n) => !lead.includes(n)), withoutAdviceLine(r.disclaimer_ko)].filter(Boolean)
+  const nowName = r.cash_kept ? T.nowOfAll : T.now
   return (
     <div className="space-y-3">
       <p className="text-[14px] leading-6 text-ink-2">{r.headline_ko}</p>
+      {lead.length > 0 && (
+        <ul className="space-y-1 rounded-xl bg-fill px-3 py-2 text-[14px] leading-6 text-ink" data-testid="rebalance-cash-kept">
+          {lead.map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+        </ul>
+      )}
       <p className="num text-[13px] leading-5 text-ink-2">
         {T.band(r.band_pt)} {T.classTargets} 주식 {whole(r.class_targets.stock)} · 코인 {whole(r.class_targets.crypto)} · 현금{' '}
         {whole(r.class_targets.cash)}
@@ -51,7 +63,7 @@ function RebalanceBody({ r }: { r: CoachRebalance }) {
               </div>
               {/* Today's weight feeds the amounts: repeated on purpose, by its one name (ISSUE-104). */}
               <p className="num mt-1 text-[13px] text-ink-2" data-figure={T.now} data-figure-echo="">
-                {T.now} {pct(t.current_pct)} · {T.target} {pct(t.target_pct)}
+                {nowName} {pct(t.current_pct)} · {T.target} {pct(t.target_pct)}
                 {t.capped && ` · ${T.capped}`}
               </p>
               {o && o.labels.length > 0 && (

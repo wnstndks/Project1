@@ -13,6 +13,7 @@ import {
   CASH_LABELS_KO,
   CASH_NOTE_KO,
   CASH_STALE_NOTE_KO,
+  CASH_TARGET_HINT_KO,
   DEFAULTS_NOTE_KO,
   defaultsToForm as policyDefaultsToForm,
   formToPolicyPayload,
@@ -437,7 +438,14 @@ function PolicyForm({ data, onSave, pending, saved, error }: {
         <legend className="text-[16px] font-bold text-ink">{T.targetGroup}</legend>
         <div className="grid gap-4 sm:grid-cols-3">
           {TARGET_FIELDS.map((key) => (
-            <Field key={key} label={POLICY_LABELS_KO[key]} value={form.policy[key]} onChange={(v) => setPolicy(key, v)} />
+            <Field
+              key={key}
+              label={POLICY_LABELS_KO[key]}
+              value={form.policy[key]}
+              onChange={(v) => setPolicy(key, v)}
+              // 0 is "no cash target", not "hold no cash" (ISSUE-109).
+              hint={key === 'target_cash_pct' ? CASH_TARGET_HINT_KO : undefined}
+            />
           ))}
         </div>
         <p className={`num text-[14px] ${sumOk ? 'text-ink-2' : 'text-warn'}`} aria-live="polite">

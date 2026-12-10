@@ -96,7 +96,7 @@ export function PortfolioForecastCard({ usdKrw }: { usdKrw: number }) {
       </p>
 
       <div>
-        <ul className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-2" aria-label="범례">
+        <ul className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-ink-2" aria-label="범례">
           <li className="flex items-center gap-1.5">
             <Swatch color={COLOR} dashed />
             {midLegend()}
@@ -172,7 +172,7 @@ export function PortfolioForecastCard({ usdKrw }: { usdKrw: number }) {
 
       {/* Always visible, not only inside the fold: the model's standing. "Not advice" is the
           frame footer's, once per screen (ISSUE-077). */}
-      {status.data && <p className="text-xs text-muted">{modelStatusSentence(status.data.live ?? null)}</p>}
+      {status.data && <p className="text-[13px] text-muted">{modelStatusSentence(status.data.live ?? null)}</p>}
 
       <Disclosure summary="기간별 예상 자세히">
         <div className="space-y-3">
@@ -198,7 +198,7 @@ export function PortfolioForecastCard({ usdKrw }: { usdKrw: number }) {
                   label={
                     <>
                       운 나쁜 경우
-                      <span className="mt-0.5 block text-xs text-muted">{esPhrase()}</span>
+                      <span className="mt-0.5 block text-[13px] text-muted">{esPhrase()}</span>
                     </>
                   }
                   value={<PnL value={-display(h.es95)} pct={(-h.es95 / h.value_krw) * 100} digits={1} />}
@@ -206,7 +206,7 @@ export function PortfolioForecastCard({ usdKrw }: { usdKrw: number }) {
               </dl>
             </div>
           ))}
-          <p className="text-xs text-muted">
+          <p className="text-[13px] text-muted">
             종목별 예측 범위를 종목 간·환율 상관관계(최근 2년)로 묶어 1만 번 시뮬레이션한 결과입니다. 범위가 맞는
             비율은 {coverageNote()}입니다. 열 번 중 두 번(위로 한 번, 아래로 한 번꼴)은 범위를 벗어나고, 급락장에서는
             종목들이 함께 떨어져 범위를 더 자주 벗어납니다.
@@ -227,7 +227,7 @@ function ForecastTooltip({ active, payload, money }: TooltipContentProps & { mon
   if (!active || !payload?.length) return null
   const row = payload[0].payload as Row
   return (
-    <div className="rounded-xl border border-line bg-surface px-3 py-2 text-xs shadow-lg">
+    <div className="rounded-xl border border-line bg-surface px-3 py-2 text-[13px] shadow-lg">
       <div className="mb-1 text-muted">{row.label}</div>
       {row.today ? (
         <div className="num font-semibold text-ink">{money(row.p50)}</div>

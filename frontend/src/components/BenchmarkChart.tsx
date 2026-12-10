@@ -163,7 +163,7 @@ function BenchmarkTooltip({
   if (!active || !payload?.length) return null
   const row = payload[0].payload as BenchmarkRow
   return (
-    <div className="rounded-xl border border-line bg-surface px-3 py-2 text-xs shadow-lg">
+    <div className="rounded-xl border border-line bg-surface px-3 py-2 text-[13px] shadow-lg">
       <div className="mb-1 text-muted">{String(label)}</div>
       {series.map((s) => {
         const v = row[s.key]

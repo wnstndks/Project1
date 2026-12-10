@@ -27,6 +27,7 @@ from app.strategy.coach import (
     imported_note_ko,
 )
 from app.strategy.skills import (
+    CASH_NO_TARGET_KO,
     CASH_NOT_COMPARED_KO,
     CHASE_LINE_KO,
     COST_BASIS_PROXY_KO,
@@ -1124,35 +1125,56 @@ def test_loss_holding_median_line_needs_three_on_each_side():
 
 # --- 9. asset-class drift -------------------------------------------------------------------
 #
-# Policy 80/20/0 with band 5: the worst |actual − target| over stock, crypto (and cash when
-# known) must be strictly greater than the band for some, than twice the band for strong.
+# Band 5: the worst |share − target| over the compared classes must be strictly greater than the
+# band for some, than twice the band for strong. Compared (ISSUE-109/110, the coach's own
+# rule): the classes held, scaled back to 100, and cash only when it is recorded and has a
+# target above 0. Without a cash target (DRIFT_POLICY, 80/20/0) the shares are of the invested
+# money: stock/(stock + crypto).
 
 DRIFT_POLICY = Policy(target_stock_pct=80, target_crypto_pct=20, rebalance_band_pt=5)
+DRIFT_CASH_POLICY = Policy(
+    target_stock_pct=70, target_crypto_pct=20, target_cash_pct=10, rebalance_band_pt=5
+)
 
 
 @pytest.mark.parametrize(
-    ("stock", "crypto", "cash", "level", "worst"),
+    ("policy", "stock", "crypto", "cash", "level", "n", "worst"),
     [
-        (90, 10, 0.0, "some", 10.0),  # drifts 10, 10, 0 → 10 > 5, not > 10
-        (95, 5, 0.0, "strong", 15.0),  # 15 > 10
-        (85, 15, 0.0, "none", 5.0),  # 5 is not > 5: the band itself is inside
-        (90, 0, 10.0, "strong", 20.0),  # crypto 0 vs 20 → 20
-        (80, 20, 0.0, "none", 0.0),
+        (DRIFT_POLICY, 90, 10, 0.0, "some", 2, 10.0),  # drifts 10, 10 → 10 > 5, not > 10
+        (DRIFT_POLICY, 95, 5, 0.0, "strong", 2, 15.0),  # 15 > 10
+        (DRIFT_POLICY, 85, 15, 0.0, "none", 2, 5.0),  # 5 is not > 5: the band is inside
+        (DRIFT_POLICY, 80, 20, 0.0, "none", 2, 0.0),
+        # no coin held, cash without a target: stock alone, 90/90 = 100 against 100
+        (DRIFT_POLICY, 90, 0, 10.0, "none", 1, 0.0),
+        # half in cash, no cash target: 45/50 = 90 and 5/50 = 10 of the invested → as 90/10
+        (DRIFT_POLICY, 45, 5, 50.0, "some", 2, 10.0),
+        # with a cash target all three are compared, as shares of everything
+        (DRIFT_CASH_POLICY, 80, 10, 10.0, "some", 3, 10.0),  # 10, 10, 0
+        (DRIFT_CASH_POLICY, 60, 15, 25.0, "strong", 3, 15.0),  # 10, 5, 15
+        # no coin: stock 70/80 = 87.5 and cash 10/80 = 12.5; 80/20 is 7.5 away from both
+        (DRIFT_CASH_POLICY, 80, 0, 20.0, "some", 2, 7.5),
     ],
 )
-def test_class_drift_boundaries(stock, crypto, cash, level, worst):
-    e = class_drift_evidence(exposure_of(stock, crypto, cash), DRIFT_POLICY, True, TODAY)
-    assert (e.level, e.sample_n) == (level, 3)
+def test_class_drift_boundaries(policy, stock, crypto, cash, level, n, worst):
+    e = class_drift_evidence(exposure_of(stock, crypto, cash), policy, True, TODAY)
+    assert (e.level, e.sample_n) == (level, n)
     assert e.lines[0].value == pytest.approx(worst)
     assert e.severity == pytest.approx(worst / 5)
     assert (e.window_start, e.window_end) == (None, TODAY)
 
 
 def test_class_drift_line_text_with_cash():
+    # no cash target: cash is left out and the line says why
     e = class_drift_evidence(exposure_of(90, 10, 0.0), DRIFT_POLICY, True, TODAY)
     assert (
         e.lines[0].text_ko
-        == "주식 90.0% (목표 80.0%) · 코인 10.0% (목표 20.0%) · 현금 0.0% (목표 0.0%)"
+        == "주식 90.0% (목표 80.0%) · 코인 10.0% (목표 20.0%) · " + CASH_NO_TARGET_KO
+    )
+    # a cash target: cash is one of the parts
+    e = class_drift_evidence(exposure_of(80, 10, 10.0), DRIFT_CASH_POLICY, True, TODAY)
+    assert (
+        e.lines[0].text_ko
+        == "주식 80.0% (목표 70.0%) · 코인 10.0% (목표 20.0%) · 현금 10.0% (목표 10.0%)"
     )
 
 
@@ -1188,7 +1210,7 @@ def test_class_drift_without_policy_is_insufficient():
 
 
 def test_class_drift_holdings_count_is_the_sample_not_the_class_count():
-    # 90/10/0 vs 80/20/0 → worst 10 → some either way; with holdings_count=3 the sample and
+    # 90/10 vs 80/20 (2 classes) → worst 10 → some; with holdings_count=3 the sample and
     # the line's n are the 3 holdings
     e = class_drift_evidence(exposure_of(90, 10, 0.0), DRIFT_POLICY, True, TODAY, holdings_count=3)
     assert (e.level, e.sample_n, e.lines[0].n) == ("some", 3, 3)
@@ -1203,10 +1225,16 @@ def test_class_drift_holdings_count_is_the_sample_not_the_class_count():
     # the same call without the count: sample_n = 2 classes, n None on the line
     e3 = class_drift_evidence(exposure_of(81, 19, None), policy, True, TODAY)
     assert (e3.sample_n, e3.lines[0].n) == (2, None)
-    # nothing held → insufficient even though 0/0/100 vs 80/20/0 drifts by 100
+    # nothing held and no cash target: no class to compare → insufficient, no line
     e0 = class_drift_evidence(exposure_of(0, 0, 100.0), DRIFT_POLICY, True, TODAY, holdings_count=0)
+    assert (e0.level, e0.sample_n, e0.lines) == ("insufficient", 0, ())
+    # with a cash target, cash alone is compared (scaled to 100, 100 held): still
+    # insufficient, for want of a holding
+    e0 = class_drift_evidence(
+        exposure_of(0, 0, 100.0), DRIFT_CASH_POLICY, True, TODAY, holdings_count=0
+    )
     assert (e0.level, e0.sample_n, e0.lines[0].n) == ("insufficient", 0, 0)
-    assert e0.lines[0].value == pytest.approx(100.0)
+    assert e0.lines[0].value == pytest.approx(0.0)
     with pytest.raises(ValueError):
         class_drift_evidence(exposure_of(90, 10, 0.0), DRIFT_POLICY, True, TODAY, holdings_count=-1)
 

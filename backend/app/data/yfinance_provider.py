@@ -71,10 +71,35 @@ _EX_DIVIDEND_KEY = "Ex-Dividend Date"
 # newest quarters' "Diluted EPS" (or the fiscal year's when it ends with the newest quarter),
 # PER = price / that EPS, PSR = marketCap / the four newest quarters' revenue, each with
 # Yahoo's own figure as the fallback when the statement cannot give it.
+#
+# Line names, checked again on 2026-12-10 (ISSUE-120) against the raw timeseries endpoint for
+# AAPL, MSFT, NVDA, TSLA, JPM, BRK-B and O: Yahoo stopped filling "TotalRevenue",
+# "DilutedEPS", "BasicEPS", both average share counts and "EBITDA" (the types are requested
+# and come back with no values, for annual, quarterly and trailing alike). "Operating
+# Revenue", "Operating Income" and "Net Income" are still there. "Operating Revenue" is not
+# total revenue for every company: for the four non-financial names it was exactly (0.000%)
+# "Gross Profit" + "Cost Of Revenue" and "Operating Income" + "Total Expenses" in every period,
+# and the four quarters' sum was exactly `info["totalRevenue"]`; for the REIT it was the
+# rental line only (1-6% below those identities per year, up to 22% in a quarter); for the
+# bank and the insurer neither identity can be made (no gross profit, no operating income)
+# and the four quarters were 4% and 11% above `info["totalRevenue"]` (for the bank that gap
+# is older than the change, see above). So "Total Revenue" is read when Yahoo gives it, and
+# "Operating Revenue" only for a statement where it passes every check the response allows
+# (`_revenue_line`).
+# Without "Diluted EPS" the trailing EPS and PER fall back to Yahoo's pair as below.
 _ROW_REVENUE = "Total Revenue"
+_ROW_OPERATING_REVENUE = "Operating Revenue"
+_ROW_GROSS_PROFIT = "Gross Profit"
+_ROW_COST_OF_REVENUE = "Cost Of Revenue"
+_ROW_TOTAL_EXPENSES = "Total Expenses"
 _ROW_OPERATING = "Operating Income"
 _ROW_NET = "Net Income"
 _ROW_EPS = "Diluted EPS"
+# "Operating Revenue" vs a total revenue rebuilt from the same response. The identities are
+# exact when the line is total revenue (0.000% in all 36 periods of the four companies, and
+# against `info["totalRevenue"]`); 0.1% leaves room for rounding upstream and still rejects
+# a part of revenue (the REIT's rental line was 0.03-22% off).
+_REVENUE_TOL = 0.001
 _ANNUAL_ROWS = 4
 _QUARTERLY_ROWS = 5
 _MULTIPLE_TOL = 0.05  # a multiple vs its own numerator / denominator
@@ -280,13 +305,14 @@ def parse_fundamentals(
     checked is converted with the scale documented at the top of this module. Nothing is
     filled in by guessing.
     """
-    annual_rows = statement_rows(annual, _ANNUAL_ROWS)
-    quarterly_rows = statement_rows(quarterly, _QUARTERLY_ROWS)
+    annual_rows = statement_rows(annual, _ANNUAL_ROWS, symbol=symbol)
+    quarterly_rows = statement_rows(quarterly, _QUARTERLY_ROWS, symbol=symbol, info=info)
     revenue_info = _num(info.get("totalRevenue"))
     if not annual_rows and not quarterly_rows and revenue_info is not None:
         # yfinance turns a failed statement request into an empty frame. A company that
         # reports revenue has an income statement, so this is a failed fetch, not a fact.
         raise MarketDataError(f"yfinance returned no income statement for {symbol}")
+    _warn_if_lines_missing(symbol, annual, annual_rows, quarterly, quarterly_rows)
 
     price = _first_positive(info, "currentPrice", "regularMarketPrice")
     statement_ccy = _text(info.get("financialCurrency"))
@@ -348,6 +374,14 @@ def parse_fundamentals(
             if loss
             else _multiple(symbol, "trailingPE", _num(info.get("trailingPE")), price, eps_trailing)
         )
+    if not same_ccy:
+        eps_trailing = None
+    if eps_trailing is None and per_trailing is None:
+        eps_source = None
+    elif eps_statement is None or (price is None and per_trailing is not None):
+        eps_source = "provider"
+    else:
+        eps_source = "statement"
 
     # PSR on the revenue of the rows that are returned (a bank's `totalRevenue` in `info`
     # was 4% off the sum of its four quarters); Yahoo's own multiple otherwise.
@@ -389,7 +423,7 @@ def parse_fundamentals(
         per_forward=multiple("forwardPE", price, eps_forward),
         pbr=multiple("priceToBook", price, book) if same_ccy else None,
         psr=psr,
-        eps_trailing=eps_trailing if same_ccy else None,
+        eps_trailing=eps_trailing,
         eps_forward=eps_forward if same_ccy else None,
         book_value_per_share=book if same_ccy else None,
         dividend_yield_pct=_dividend_yield_pct(
@@ -434,12 +468,19 @@ def parse_fundamentals(
         ),
         annual=annual_rows,
         quarterly=quarterly_rows,
+        eps_source=eps_source,
     )
 
 
-def statement_rows(frame: Any, limit: int) -> tuple[StatementRow, ...]:
+def statement_rows(
+    frame: Any, limit: int, *, symbol: str = "", info: dict[str, Any] | None = None
+) -> tuple[StatementRow, ...]:
     """Revenue, operating income and net income per period of a yfinance income statement
     (rows = line items, columns = period ends), newest first, at most `limit`.
+
+    Revenue is the line `_revenue_line` settles on ("Total Revenue", or a checked "Operating
+    Revenue"). `info` is given with the quarterly statement only: its 12-month
+    `totalRevenue` is one of the checks of four quarters.
 
     A line the statement does not have (banks have no "Operating Income") or a NaN cell is
     None for that value only. Yahoo pads the table with periods that are empty for these
@@ -453,16 +494,117 @@ def statement_rows(frame: Any, limit: int) -> tuple[StatementRow, ...]:
         period_end = _period(column)
         if period_end is not None:
             periods.setdefault(period_end, column)
+    revenue = _revenue_line(symbol, frame, info)
     rows = [
         StatementRow(
             period_end,
-            _cell(frame, _ROW_REVENUE, periods[period_end]),
+            revenue.get(period_end),
             _cell(frame, _ROW_OPERATING, periods[period_end]),
             _cell(frame, _ROW_NET, periods[period_end]),
         )
         for period_end in sorted(periods, reverse=True)
     ]
     return tuple(_strip_empty(_strip_empty(rows)[:limit]))
+
+
+def _revenue_line(
+    symbol: str, frame: pd.DataFrame, info: dict[str, Any] | None
+) -> dict[date, float | None]:
+    """The revenue of each period, or {} when the statement has none that can be trusted.
+
+    "Total Revenue" when Yahoo fills it in any period. Otherwise "Operating Revenue", which
+    is total revenue for most companies and one part of it for some (a REIT's rental line),
+    and only when the same response confirms it: in every period where the lines are there,
+    it equals "Gross Profit" + "Cost Of Revenue" and "Operating Income" + "Total Expenses"
+    (Yahoo derives both from its total revenue), and, for a quarterly statement whose newest
+    quarter is the one `info` describes, the four newest consecutive quarters sum to
+    `info["totalRevenue"]`; each within `_REVENUE_TOL`. One check that fails, or none that can
+    be made (a bank, an insurer), leaves the revenue out for the whole statement rather than
+    passing on a figure of another definition, or mixing periods that passed with ones that
+    did not."""
+    total = _line(frame, _ROW_REVENUE)
+    if any(value is not None for value in total.values()):
+        return total
+    operating = _line(frame, _ROW_OPERATING_REVENUE)
+    if not any(value is not None for value in operating.values()):
+        return {}
+    gross, cost = _line(frame, _ROW_GROSS_PROFIT), _line(frame, _ROW_COST_OF_REVENUE)
+    income, expenses = _line(frame, _ROW_OPERATING), _line(frame, _ROW_TOTAL_EXPENSES)
+    checks: list[tuple[str, float, float]] = []  # (what, operating revenue, rebuilt total)
+    for period_end, value in operating.items():
+        if value is None:
+            continue
+        for label, first, second in (
+            ("gross profit + cost of revenue", gross, cost),
+            ("operating income + total expenses", income, expenses),
+        ):
+            a, b = first.get(period_end), second.get(period_end)
+            if a is not None and b is not None:
+                checks.append((f"{period_end} {label}", value, a + b))
+    if info is not None:
+        twelve_months = _four_quarter_revenue(operating, info)
+        if twelve_months is not None:
+            checks.append(("four quarters vs totalRevenue", *twelve_months))
+    failed = [check for check in checks if not _revenue_close(check[1], check[2])]
+    if checks and not failed:
+        return operating
+    log.warning(
+        "%s: no Total Revenue line, and Operating Revenue is left out: %s",
+        symbol or "?",
+        "; ".join(f"{what} {value:.6g} vs {total:.6g}" for what, value, total in failed[:3])
+        if failed
+        else "nothing in the response to check it against",
+    )
+    return {}
+
+
+def _four_quarter_revenue(
+    revenue: dict[date, float | None], info: dict[str, Any]
+) -> tuple[float, float] | None:
+    """(sum of the four newest quarters, `info["totalRevenue"]`) when they describe the same
+    twelve months: four consecutive quarters, the newest being `info["mostRecentQuarter"]`
+    (which has to be known: right after a release `info` can be a quarter ahead)."""
+    reference = _num(info.get("totalRevenue"))
+    if reference is None or _num(info.get("mostRecentQuarter")) is None:
+        return None
+    reported = sorted(((d, v) for d, v in revenue.items() if v is not None), reverse=True)[:4]
+    if len(reported) < 4 or not _same_quarter(info.get("mostRecentQuarter"), reported[0][0]):
+        return None
+    for (newer, _), (older, _) in zip(reported, reported[1:], strict=False):
+        if not _QUARTER_GAP[0] <= (newer - older).days <= _QUARTER_GAP[1]:
+            return None
+    return sum(value for _, value in reported), reference
+
+
+def _revenue_close(value: float, total: float) -> bool:
+    return abs(value - total) <= _REVENUE_TOL * max(abs(value), abs(total))
+
+
+def _warn_if_lines_missing(
+    symbol: str,
+    annual: Any,
+    annual_rows: tuple[StatementRow, ...],
+    quarterly: Any,
+    quarterly_rows: tuple[StatementRow, ...],
+) -> None:
+    """Log the lines that are gone from a statement that has other lines (ISSUE-120: Yahoo
+    dropped "Total Revenue" and "Diluted EPS" for every company without notice), so the
+    next such change shows up in the log instead of as dashes on the screen only."""
+    for label, rows in (("annual", annual_rows), ("quarterly", quarterly_rows)):
+        if rows and all(row.revenue is None for row in rows):
+            log.warning(
+                "%s: no revenue in any %s period; revenue, margins, growth and PSR are not "
+                "computed from the statement",
+                symbol,
+                label,
+            )
+    frames = [f for f in (annual, quarterly) if isinstance(f, pd.DataFrame) and not f.empty]
+    if (annual_rows or quarterly_rows) and not any(_ROW_EPS in f.index for f in frames):
+        log.warning(
+            "%s: no %s line in the income statement; Yahoo's trailingEps stands in",
+            symbol,
+            _ROW_EPS,
+        )
 
 
 def _strip_empty(rows: list[StatementRow]) -> list[StatementRow]:

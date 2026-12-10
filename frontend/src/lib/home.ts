@@ -10,6 +10,7 @@
 
 import { ANALYSIS_TEXT, analysisPath } from './analysis'
 import { displaySymbol, formatDate, formatKrw, formatUsd } from './format'
+import { stopTotalSubject } from './pretrade'
 import { PICK_STANDARD, standardOwner, standardSubject, stopOwner, type StandardState, UNKNOWN_STANDARD } from './standard'
 import type { TermSegment } from './terms'
 
@@ -147,6 +148,8 @@ export type AttentionEntry = {
   key: string
   name: string
   detail?: string
+  /** More figures under `detail`, one line each (a trend condition's own). */
+  lines?: readonly string[]
   to: string
   linkLabel: string
 }
@@ -183,9 +186,9 @@ const moreStandard = (std: StandardState) => (std.saved === false ? undefined : 
 
 /**
  * A holding as a row names it: the shown symbol, its asset page, its weight (to pick the biggest)
- * and, for the line inside the row, its own figures with their names (`detail`).
+ * and, for the line inside the row, its own figures with their names (`detail`, then `lines`).
  */
-export type AttentionHolding = { symbol: string; weight: number; detail?: string }
+export type AttentionHolding = { symbol: string; weight: number; detail?: string; lines?: readonly string[] }
 
 /** An amount in the holding's own currency: dollars for stocks, won for coins held on Upbit. */
 const inCurrency = (v: number, currency: string) => (currency === 'KRW' ? formatKrw(v) : formatUsd(v))
@@ -194,9 +197,9 @@ const inCurrency = (v: number, currency: string) => (currency === 'KRW' ? format
 export type AttentionCheck = {
   currency?: string
   price?: number
-  levels?: { cut_price?: number; trailing_stop_price?: number; ma_long?: number | null }
+  levels?: { cut_price?: number; trailing_high?: number; ma_long?: number | null }
   rule?: { ma_long?: number }
-  triggers?: readonly { code: string }[]
+  triggers?: readonly { code: string; detail?: string }[]
 }
 
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v)
@@ -210,28 +213,43 @@ export function stopEntryDetail(c: AttentionCheck): string | undefined {
   return `현재가 ${inCurrency(c.price, c.currency)} · 손절선 ${inCurrency(c.levels.cut_price, c.currency)}`
 }
 
-/**
- * A trend-only line: the price now and the level the condition looks at, each named
- * (`현재가 $90.00 · 60일 평균 가격 $95.00`, or the stop from the recent high). Just the price when
- * the server sent no level for it.
- */
+/** A trend-only holding's first figure: `현재가 $90.00`. What each condition looks at is below it. */
 export function trendEntryDetail(c: AttentionCheck): string | undefined {
   if (!isNum(c.price) || !c.currency) return undefined
-  const now = `현재가 ${inCurrency(c.price, c.currency)}`
-  const codes = (c.triggers ?? []).map((t) => t.code)
-  const ma = c.levels?.ma_long
-  if (codes.includes('below_ma') && isNum(ma) && c.rule?.ma_long) {
-    return `${now} · ${c.rule.ma_long}일 평균 가격 ${inCurrency(ma, c.currency)}`
-  }
-  const trailing = c.levels?.trailing_stop_price
-  if (codes.some((code) => code.startsWith('trailing')) && isNum(trailing)) {
-    return `${now} · 고점 기준 손절선 ${inCurrency(trailing, c.currency)}`
-  }
-  return now
+  return `현재가 ${inCurrency(c.price, c.currency)}`
 }
 
-/** `지금 27% · 최대 20%`: a weight beside its cap, both the server's. */
-export const capDetail = (weight: number, cap: number) => `지금 ${pct0(weight)} · 최대 ${pct0(cap)}`
+/**
+ * One line for each trend condition that fired, in the server's order, each with its own figures
+ * (ISSUE-118: a holding "고점에서 내려옴" was shown its 60-day average). Off the recent high: the
+ * server's sentence as sent, which has the high and how far below it the price is (`고점 기준:
+ * 최근 60거래일 중 가장 높았던 값 $559.15보다 18.1% 내려왔어요(손절선 −15%)`), or the high alone
+ * without one. Under the average: `60일 평균 가격 $95.00`. Both when both fired.
+ */
+export function trendEntryLines(c: AttentionCheck): string[] {
+  const { currency, levels, rule } = c
+  if (!currency) return []
+  return (c.triggers ?? []).flatMap((t) => {
+    if (t.code.startsWith('trailing')) {
+      if (t.detail) return [t.detail]
+      return isNum(levels?.trailing_high) ? [`최근 고점 ${inCurrency(levels.trailing_high, currency)}`] : []
+    }
+    if (t.code === 'below_ma' && isNum(levels?.ma_long) && rule?.ma_long) {
+      return [`${rule.ma_long}일 평균 가격 ${inCurrency(levels.ma_long, currency)}`]
+    }
+    return []
+  })
+}
+
+/**
+ * `지금 27% · 최대 20%`: a weight beside its cap, both the server's. With cash written down the
+ * weight is a share of everything, that cash included, so the whole is named (`현금까지 넣은
+ * 전체의 16% · 최대 20%`, the server's own words, ISSUE-123): "비중" elsewhere is of the holdings.
+ */
+export const capDetail = (weight: number, cap: number, withCash = false) =>
+  `${withCash ? `${WHOLE_WITH_CASH_KO}의` : '지금'} ${pct0(weight)} · 최대 ${pct0(cap)}`
+
+const WHOLE_WITH_CASH_KO = '현금까지 넣은 전체'
 
 /** The holdings of a row as lines, biggest first, each opening its asset page. */
 function holdingEntries(items: readonly AttentionHolding[], prefix?: (h: AttentionHolding) => string): AttentionEntry[] {
@@ -241,6 +259,7 @@ function holdingEntries(items: readonly AttentionHolding[], prefix?: (h: Attenti
       key: h.symbol,
       name: displaySymbol(h.symbol),
       detail: prefix ? [prefix(h), h.detail].filter(Boolean).join(' · ') : h.detail,
+      ...(h.lines && h.lines.length > 0 ? { lines: h.lines } : {}),
       to: assetPath(h.symbol),
       linkLabel: ENTRY_LINK_KO,
     }))
@@ -340,13 +359,20 @@ const CLASS_NAMES_KO: Record<string, string> = { stock: '주식', crypto: '코�
 const pct0 = (v: number) => `${Math.round(v * 10) / 10}%`
 
 /**
+ * What the figures of the diagnosis count. `leftOut` (`total_risk_left_out`): holdings under their
+ * stop lines left out of the stop-line total. `withCash`: cash is written down, so a weight and the
+ * coin total are shares of the holdings plus that cash.
+ */
+export type CoachContext = { leftOut?: number; withCash?: boolean }
+
+/**
  * One line inside the row for each line past the policy (ISSUE-098): a symbol over its cap opens
  * its asset page with `지금 27% · 최대 20%`; the other lines name themselves with the server's
  * figures and open where that figure is shown (the mix or the swing of "내 돈 자세히").
  */
-function violationEntry(v: AttentionViolation, i: number): AttentionEntry {
+function violationEntry(v: AttentionViolation, i: number, { leftOut = 0, withCash = false }: CoachContext): AttentionEntry {
   const known = v.value !== null && v.limit !== null
-  const figures = known ? capDetail(v.value!, v.limit!) : undefined
+  const figures = known ? capDetail(v.value!, v.limit!, withCash) : undefined
   if (v.code === 'position_over_cap' && v.subject) {
     return { key: `cap-${v.subject}`, name: displaySymbol(v.subject), detail: figures, to: assetPath(v.subject), linkLabel: ENTRY_LINK_KO }
   }
@@ -357,7 +383,9 @@ function violationEntry(v: AttentionViolation, i: number): AttentionEntry {
     return { key: `class-${v.subject}`, name: `${CLASS_NAMES_KO[v.subject]} 비중`, detail, ...mix }
   }
   if (v.code === 'total_risk_over_cap') {
-    const detail = known ? `잃는 몫 ${pct0(v.value!)} · 최대 ${pct0(v.limit!)}` : undefined
+    const figures = known ? `잃는 몫 ${pct0(v.value!)} · 최대 ${pct0(v.limit!)}` : undefined
+    // Holdings already under their stop lines are not in the total (ISSUE-114).
+    const detail = leftOut > 0 ? [`손절선 아래 ${leftOut}종목은 빼고`, figures].filter(Boolean).join(' · ') : figures
     return { key: 'total-risk', name: '모두 손절선까지 내려가면', detail, to: CHANGE_STANDARD.to, linkLabel: CHANGE_STANDARD.label }
   }
   if (v.code.startsWith('drawdown')) {
@@ -374,7 +402,9 @@ function violationEntry(v: AttentionViolation, i: number): AttentionEntry {
 export function coachAttentionItem(
   violations: readonly AttentionViolation[],
   std: StandardState = UNKNOWN_STANDARD,
+  ctx: CoachContext = {},
 ): AttentionItem | undefined {
+  const whole = ctx.withCash ? WHOLE_WITH_CASH_KO : '전체'
   const warns = violations.filter((v) => v.severity === 'warn')
   if (warns.length === 0) return undefined
   const over = (v: AttentionViolation) => v.value! - v.limit!
@@ -383,7 +413,7 @@ export function coachAttentionItem(
     .sort((a, b) => over(b) - over(a))
   const v = caps[0] ?? warns[0]
   // The symbols over their cap first (furthest over first), then the rest in the server's order.
-  const all = [...caps, ...warns.filter((w) => !caps.includes(w))].map(violationEntry)
+  const all = [...caps, ...warns.filter((w) => !caps.includes(w))].map((w, i) => violationEntry(w, i, ctx))
   // One line only: its figures are the sentence's own, so the line keeps just its name and link.
   const entries = all.length === 1 ? [{ ...all[0], detail: undefined }] : all
   // A line that already opens "내 기준" leaves the row no second link to the same page.
@@ -396,11 +426,11 @@ export function coachAttentionItem(
     const name = displaySymbol(v.subject)
     return {
       ...base,
-      sentence: [`${name} 비중이 전체의 ${pct0(v.value!)}예요. ${subject}`, { term: 'max-single-weight' }, ` ${pct0(v.limit!)}예요.${tail}`],
+      sentence: [`${name} 비중이 ${whole}의 ${pct0(v.value!)}예요. ${subject}`, { term: 'max-single-weight' }, ` ${pct0(v.limit!)}예요.${tail}`],
     }
   }
   if (v.code === 'crypto_over_cap' && known) {
-    return { ...base, sentence: [`코인 전체가 전체의 ${pct0(v.value!)}예요. ${subject}코인 전체 최대 ${pct0(v.limit!)}예요.${tail}`] }
+    return { ...base, sentence: [`코인 전체가 ${whole}의 ${pct0(v.value!)}예요. ${subject}코인 전체 최대 ${pct0(v.limit!)}예요.${tail}`] }
   }
   if (v.code === 'class_drift' && known && v.subject && CLASS_NAMES_KO[v.subject]) {
     const label = CLASS_NAMES_KO[v.subject]
@@ -413,7 +443,7 @@ export function coachAttentionItem(
     return {
       ...base,
       sentence: [
-        '가진 종목이 모두 ',
+        `${stopTotalSubject(ctx.leftOut)} `,
         { term: 'stop-loss-line' },
         `까지 내려가면 전체의 ${pct0(v.value!)}를 잃어요. ${subject}최대 ${pct0(v.limit!)}예요.${tail}`,
       ],

@@ -73,7 +73,7 @@ export function Learn() {
         {lessons.data && <LessonListBody data={lessons.data} />}
       </SectionState>
 
-      <p className="text-xs text-muted">{LEARN_FOOTER_KO}</p>
+      <p className="text-[13px] text-muted">{LEARN_FOOTER_KO}</p>
     </div>
   )
 }
@@ -259,7 +259,7 @@ function LessonListBody({ data }: { data: LessonList }) {
 function Caveats({ items }: { items: string[] }) {
   if (items.length === 0) return null
   return (
-    <ul className="mt-4 space-y-1 text-xs text-muted">
+    <ul className="mt-4 space-y-1 text-[13px] text-muted">
       {items.map((c) => <li key={c}>{c}</li>)}
     </ul>
   )

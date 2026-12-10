@@ -48,6 +48,8 @@ const stock: RuleCheck = {
   avg_cost: 100,
   quantity: 10,
   weight_pct: 12.5,
+  weight_includes_cash: false,
+  cap_status: 'ok',
   add_steps_done: 0,
   cut_distance_pct: -15,
   add_distance_pct: -5,
@@ -88,7 +90,7 @@ const coin: RuleCheck = {
   avg_cost: 80_000_000,
   cut_distance_pct: 1.35,
   add_distance_pct: null,
-  blocked_labels: ['종목 비중 상한'],
+  blocked_labels: ['한 종목 최대 비중'],
   blocked_by: ['max_position_weight'],
   risk_pct_equity: 0,
   cut_prob_1m_label: null,
@@ -135,6 +137,7 @@ const overCap: RuleCheck = {
   symbol: 'FFF',
   weight_pct: 23,
   weight_room_pt: 0,
+  cap_status: 'over',
   over_cap_pt: 3,
   weight_room_ko: '지금 비중 23.0%예요. 최대 비중 20%보다 많아요',
 }
@@ -156,6 +159,7 @@ const data: RuleCheckAll = {
   checks: [stock, coin, trend, profit, overCap, lossUnderHigh, profitUnderHigh],
   skipped: [{ symbol: 'CCC', reason: 'avg_cost and price must be positive numbers' }],
   total_risk_pct_equity: 1.9,
+  total_risk_left_out: 2,
   kill_switch: { tripped: false, reason_code: null, detail: '', since: null },
   live_trading: false,
   labels: {
@@ -256,8 +260,9 @@ describe('RuleCard', () => {
     // Already under the stop the backend counts no further loss: the row says where the price is, not "약 0원".
     expect(screen.getByText('이미 손절선 아래예요')).toBeInTheDocument()
     expect(document.body.textContent).not.toMatch(/약 0원|약 0\b/)
-    expect(screen.getByText('추가 매수 2번 모두 했어요')).toBeInTheDocument()
-    expect(screen.getByText('추가 매수 보류: 종목 비중 상한')).toBeInTheDocument()
+    expect(screen.getByText('기준에 정한 2번을 다 채웠어요')).toBeInTheDocument()
+    expect(screen.getByText('지금까지 2번 더 샀어요')).toBeInTheDocument()
+    expect(screen.getByText('추가 매수 보류: 한 종목 최대 비중')).toBeInTheDocument()
     expect(screen.getByText(/예측 모델이 아직 학습되지 않아/)).toBeInTheDocument()
     // A won position has no conversion, so no rate note.
     expect(screen.queryByText(/오늘 환율로 환산/)).toBeNull()

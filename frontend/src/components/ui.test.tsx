@@ -2,11 +2,10 @@
 import { cleanup, render, screen } from '@testing-library/react'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
-import { MemoryRouter } from 'react-router-dom'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { CurrencyProvider } from '../lib/currency'
-import { AttentionRow, Card, CARD_BLEED, CARD_PAD, CARD_PL, CARD_PR, CARD_PX, Disclosure, PnL } from './ui'
+import { Card, CARD_BLEED, CARD_PAD, CARD_PL, CARD_PR, CARD_PX, Disclosure, PnL } from './ui'
 
 function renderIn(currency: 'KRW' | 'USD', ui: React.ReactElement) {
   localStorage.setItem('asset-manager.currency', currency)
@@ -53,79 +52,6 @@ describe('PnL', () => {
   it('uses a given formatter over the selected currency (chart tooltips)', () => {
     renderIn('KRW', <PnL value={2.5} pct={1.25} format={(v) => `$${v.toFixed(2)}`} />)
     expect(screen.getByText(/\+\$2\.50/)).toHaveTextContent('▲+$2.50(+1.25%)')
-  })
-})
-
-describe('AttentionRow', () => {
-  afterEach(cleanup)
-
-  const renderRow = (props: Partial<React.ComponentProps<typeof AttentionRow>> = {}) =>
-    render(
-      <MemoryRouter>
-        <AttentionRow
-          to="/rules"
-          icon={<svg data-testid="icon" />}
-          name="매도 검토"
-          caption="내가 정한 규칙의 점검 결과예요"
-          count={2}
-          unit="종목"
-          {...props}
-        />
-      </MemoryRouter>,
-    )
-
-  it('is one link holding the name, the count with its unit and the caption', () => {
-    renderRow()
-    const link = screen.getByRole('link')
-    expect(link).toHaveAttribute('href', '/rules')
-    expect(link).toHaveTextContent('매도 검토')
-    expect(link).toHaveTextContent('2종목')
-    expect(link).toHaveTextContent('내가 정한 규칙의 점검 결과예요')
-    // One link only, and nothing interactive nested in it.
-    expect(link.querySelector('a, button')).toBeNull()
-  })
-
-  it('tints the badge and the count amber for a warning, and says what it is in words', () => {
-    renderRow({ tone: 'warn' })
-    expect(screen.getByTestId('icon').parentElement).toHaveClass('bg-warn-soft', 'text-warn')
-    expect(screen.getByText('2')).toHaveClass('text-warn')
-    // The name carries the meaning; the colour only echoes it.
-    expect(screen.getByText('매도 검토')).toHaveClass('text-ink')
-    // The caption is on the white card in an ink tone, never on the amber tint.
-    expect(screen.getByText('내가 정한 규칙의 점검 결과예요').parentElement).toHaveClass('text-ink-2')
-  })
-
-  it('stays neutral by default, with no gain/loss colour in either tone', () => {
-    const neutral = renderRow()
-    expect(screen.getByTestId('icon').parentElement).toHaveClass('bg-fill', 'text-ink-2')
-    expect(screen.getByText('2')).toHaveClass('text-ink')
-    expect(neutral.container.querySelector('[class*="warn"]')).toBeNull()
-    expect(neutral.container.querySelector('[class*="text-gain"], [class*="text-loss"], [class*="danger"]')).toBeNull()
-    cleanup()
-    const warn = renderRow({ tone: 'warn' })
-    expect(warn.container.querySelector('[class*="text-gain"], [class*="text-loss"], [class*="danger"]')).toBeNull()
-  })
-
-  it('hides the icon from assistive tech and shows a second caption line for a figure', () => {
-    renderRow({ note: '손절선까지 다 내리면 총자산의 4.2%를 더 잃어요' })
-    expect(screen.getByTestId('icon').parentElement).toHaveAttribute('aria-hidden', 'true')
-    expect(screen.getByText('손절선까지 다 내리면 총자산의 4.2%를 더 잃어요')).toBeInTheDocument()
-  })
-
-  it('takes a word in place of a count, without a unit', () => {
-    renderRow({ count: '미설정', unit: undefined, name: '내 정책' })
-    expect(screen.getByRole('link')).toHaveTextContent('내 정책미설정')
-  })
-
-  it('keeps every line of text at 13px or more', () => {
-    const { container } = renderRow({ tone: 'warn', note: '둘째 줄' })
-    // Every explicit font size in the row (SVG elements have no string className, hence getAttribute).
-    const sizes = Array.from(container.querySelectorAll('*')).flatMap((el) =>
-      Array.from((el.getAttribute('class') ?? '').matchAll(/text-\[(\d+)px\]/g), (m) => Number(m[1])),
-    )
-    expect(sizes.length).toBeGreaterThanOrEqual(4)
-    expect(Math.min(...sizes)).toBeGreaterThanOrEqual(13)
-    expect(container.querySelector('.text-xs')).toBeNull()
   })
 })
 

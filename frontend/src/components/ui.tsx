@@ -104,58 +104,6 @@ function Chevron({ className = '' }: { className?: string }) {
   )
 }
 
-export type AttentionTone = 'warn' | 'neutral'
-
-/**
- * One compact row of the home card "지금 확인할 것": a tinted icon badge, the name with its caption
- * under it, then a bold count with its unit and a chevron. The whole row is one link.
- * `warn` (amber badge and count) marks a row that needs the user; the name says what it is in
- * words, so the colour is never the only cue. `note` is a second caption line for a figure.
- * Captions sit on the white card, never on the amber tint, so ink tones keep their contrast.
- * Height budget on a 390px phone: 20px name + two 17px caption lines + 12px padding = 66px a row,
- * so three rows stay near 200px. The caption spans under the count too, to wrap as late as it can.
- */
-export function AttentionRow({ to, icon, name, caption, note, count, unit, tone = 'neutral' }: {
-  to: string
-  icon: ReactNode
-  name: string
-  caption: string
-  note?: string
-  count: string | number
-  unit?: string
-  tone?: AttentionTone
-}) {
-  const warn = tone === 'warn'
-  return (
-    <Link
-      to={to}
-      className="-mx-3 grid grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-xl px-3 py-1.5 hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent"
-    >
-      <span
-        aria-hidden="true"
-        className={`row-span-2 flex size-9 items-center justify-center self-start rounded-full ${
-          warn ? 'bg-warn-soft text-warn' : 'bg-fill text-ink-2'
-        }`}
-      >
-        {icon}
-      </span>
-      <span className="truncate text-[15px] leading-5 font-semibold text-ink">{name}</span>
-      <span className="flex items-center gap-1 whitespace-nowrap">
-        <span className={`num text-[17px] leading-5 font-bold ${warn ? 'text-warn' : 'text-ink'}`}>
-          {count}
-          {unit && <span className="ml-0.5 text-[13px] font-semibold">{unit}</span>}
-        </span>
-        <Chevron />
-      </span>
-      {/* Under the name and the count, so a caption gets the row's full width before it wraps. */}
-      <span className="col-span-2 col-start-2 text-[13px] leading-[17px] text-ink-2">
-        <span className="block">{caption}</span>
-        {note && <span className="num block">{note}</span>}
-      </span>
-    </Link>
-  )
-}
-
 /** Label on the left, value on the right: the key-value line inside cards. Wrap rows in a <dl>. */
 export function InfoRow({ label, value }: { label: ReactNode; value: ReactNode }) {
   return (

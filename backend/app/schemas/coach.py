@@ -276,6 +276,8 @@ class DiagnosisOut(BaseModel):
     betas: list[BetaOut]
     # Loss if every stop-loss were hit, as a share of equity (from the rule checks).
     total_risk_pct_equity: float | None
+    # Holdings that total leaves out, already under their stop lines (ISSUE-114).
+    total_risk_left_out: int = 0
     violations: list[ViolationOut]
     # Arithmetic, not a forecast: the constant return that reaches the goal in time.
     required_annual_return_pct: float | None
@@ -333,8 +335,14 @@ class RebalanceOut(BaseModel):
     cash_known: bool
     band_pt: float
     # Over the classes held (D-042 4): a stock or crypto class nobody holds is null and its
-    # target is shared out over the held ones (cash too when recorded).
+    # target is shared out over the held ones. Cash is null when it is not recorded or the
+    # policy's cash target is 0 ("no cash target set", ISSUE-109); the others are then
+    # percent of the invested money, else of invested + cash.
     class_targets: dict[str, float | None]
+    # Recorded cash is left where it is (no cash target set): buys are paid from sells alone
+    # (reason code "cash_kept") and `notes` says so. `targets[].current_pct`/`target_pct` are
+    # still percent of everything, cash included (the base of the caps).
+    cash_kept: bool = False
     # What a held class cannot place (all its holdings carry an explicit target of 0); stays
     # cash. No longer the target of a class nobody holds (that one is shared out instead).
     unallocated_pct: float
@@ -498,7 +506,9 @@ class PretradeItemOut(BaseModel):
 
 class ClassAfterOut(BaseModel):
     """One asset class before and after the buy against its target. The cash row is all
-    None while no cash is recorded."""
+    None while cash is not compared: not recorded, or the policy's cash target is 0 ("no cash
+    target set", ISSUE-109). The stock and crypto rows are then percent of the invested
+    money, else of invested + cash."""
 
     asset_class: str
     label_ko: str
@@ -529,9 +539,13 @@ class PresetOut(BaseModel):
     summary_ko: str
     crypto_summary_ko: str
     max_position_weight_pct: float
+    # The stop line is the higher of two: this far under the average cost, or this far under
+    # the recent high (ISSUE-121). The coin pair falls back to the stock's.
     cut_loss_pct: float
+    trailing_drop_pct: float
     max_crypto_weight_pct: float
     crypto_cut_loss_pct: float
+    crypto_trailing_drop_pct: float
     drawdown_tolerance_pct: float
     notes_ko: list[str]
 
@@ -612,11 +626,12 @@ class PretradeOut(BaseModel):
     weight_before_pct: float
     weight_after_pct: float
     cap_pct: float
-    # Largest buy that still ends at or below the cap, from today's state, and what is left
-    # of it after this buy. A negative `room_after_krw` is how much this buy exceeds that
-    # largest buy; it is NOT the won above the cap after the buy (new money grows the
-    # equity too). The `position_cap` line's `detail_ko` says it in words. None: the cap is
-    # 100% and never binds, or the room is withheld (`room_withheld`).
+    # Largest buy, from today's state, that takes no weight check over (ISSUE-112): the symbol
+    # cap, the crypto cap (a coin) and every class's allowed range, whichever comes first
+    # (`room_limit`); and what is left of it after this buy. A negative `room_after_krw` is
+    # how much this buy exceeds that largest buy; it is NOT the won above the cap after the
+    # buy (new money grows the equity too). The `position_cap` line's `detail_ko` says it in
+    # words. None: the cap is 100% and never binds, or the room is withheld (`room_withheld`).
     room_krw: float | None
     room_after_krw: float | None
     # Why the room is not given although the cap would bind (ISSUE-097): "below_stop" (the
@@ -626,6 +641,13 @@ class PretradeOut(BaseModel):
     # shows `room_withheld_ko` (one sentence) where it would show the room. None otherwise.
     room_withheld: Literal["below_stop", "rebalance_reduce", "class_over", "crypto_over_cap"] | None
     room_withheld_ko: str | None
+    # Which check the room runs into first, and the sentence to print beside the room
+    # ("코인 전체 최대 비중에 먼저 닿는 금액이에요"). None when no room is given.
+    room_limit: Literal["position_cap", "crypto_cap", "class_range"] | None = None
+    room_limit_ko: str | None = None
+    # Held symbols the stop-line total after the buy leaves out, already under their stop
+    # lines (ISSUE-114): say so beside that total.
+    total_risk_left_out: int = 0
     crypto_before_pct: float
     crypto_after_pct: float
     crypto_cap_pct: float

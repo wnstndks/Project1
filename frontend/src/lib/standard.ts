@@ -70,10 +70,11 @@ export const FINE_TUNE_TEXT = {
   policyTitle: '비중·목표·현금',
   limitGroup: '한도',
   limitNote:
-    '손절선 손실 한도는 지금 가격에서 모든 종목이 손절선까지 내려갔을 때 더 잃는 돈의 한도예요(이미 손절선 아래인 종목은 0으로 세요).',
+    '손절선 손실 한도는 지금 가격에서 모든 종목이 손절선까지 내려갔을 때 더 잃는 돈의 한도예요(이미 손절선 아래인 종목은 빼고 계산해요).',
   targetGroup: '주식·코인·현금 목표 비중',
   sum: '합',
   sumMust: '(100이어야 해요)',
+  // What a cash target of 0 means is said under that field (`CASH_TARGET_HINT_KO`), once.
   targetNote: '종목마다의 목표 비중은 위의 "종목마다 따로"에서 정해요.',
   goalGroup: '목표',
   goalNote: '목표는 닿는 데 필요한 연 수익률을 산수로 계산하는 데만 써요. 그 숫자는 예측이 아니에요.',
@@ -98,7 +99,10 @@ export const REBALANCE_TEXT = {
   unknown: '확인 못 함',
   /** A class nothing is held of: no target for it in this plan (the server's `class_targets` null). */
   noTarget: '목표 없음',
-  unallocated: (pct: string) => `가진 종목이 없어 나누지 못한 목표 ${pct}%`,
+  /** The server's `unallocated_pct`: every held symbol of the classes has a 0% symbol target. */
+  unallocated: (pct: string) => `종목 목표를 모두 0%로 적어 나누지 못한 몫 ${pct}%`,
+  /** With `cash_kept`: today's weight is a share of everything, the written-down cash included. */
+  nowOfAll: '지금 비중(현금 포함)',
   keep: '그대로',
   /** Today's weight, by the one name it has where it feeds a calculation (ISSUE-104). */
   now: '지금 비중',
@@ -166,23 +170,37 @@ export const NOW_FIGURES_TEXT = {
   drawdown: '견딜 수 있는 하락',
 } as const
 
-export type NowFigure = { key: 'maxPosition' | 'stop' | 'maxCrypto' | 'drawdown'; name: string; value: string }
+/** `lines`: the figure, one short line each (the stop line has two). `note`: small print under it. */
+export type NowFigure = { key: 'maxPosition' | 'stop' | 'maxCrypto' | 'drawdown'; name: string; lines: string[]; note?: string }
 
 const pctText = (v: number) => `${Number(v.toFixed(1))}%`
 
+/** Why the stop line has two figures (the server's `StopBasis`): the higher of the two prices. */
+export const STOP_HIGHER_OF_TWO_KO = '손절선은 두 가격 중 높은 쪽이에요.'
+
 export function nowFigures(
   policy: { max_position_weight_pct: number; max_crypto_weight_pct: number; drawdown_tolerance_pct: number },
-  rules: { global: { cut_loss_pct: number }; crypto?: { cut_loss_pct?: number | null } },
+  rules: {
+    global: { cut_loss_pct: number; trailing_drop_pct: number; trailing_lookback_days: number }
+    crypto?: { cut_loss_pct?: number | null; trailing_drop_pct?: number | null }
+  },
 ): NowFigure[] {
-  const stock = rules.global.cut_loss_pct
-  const coin = rules.crypto?.cut_loss_pct
   // Coins have their own stop line when set; said beside the other one, never as a second row.
-  const coinPart = typeof coin === 'number' && coin !== stock ? ` (코인은 ${pctText(coin)} 아래)` : ''
+  const below = (from: string, stock: number, coin: number | null | undefined) =>
+    `${from}보다 ${pctText(stock)} 아래${typeof coin === 'number' && coin !== stock ? ` (코인 ${pctText(coin)})` : ''}`
+  const { global: g, crypto: c } = rules
   return [
-    { key: 'maxPosition', name: NOW_FIGURES_TEXT.maxPosition, value: pctText(policy.max_position_weight_pct) },
-    { key: 'stop', name: NOW_FIGURES_TEXT.stop, value: `평균단가보다 ${pctText(stock)} 아래${coinPart}` },
-    { key: 'maxCrypto', name: NOW_FIGURES_TEXT.maxCrypto, value: pctText(policy.max_crypto_weight_pct) },
-    { key: 'drawdown', name: NOW_FIGURES_TEXT.drawdown, value: pctText(policy.drawdown_tolerance_pct) },
+    { key: 'maxPosition', name: NOW_FIGURES_TEXT.maxPosition, lines: [pctText(policy.max_position_weight_pct)] },
+    {
+      // Both bases (ISSUE-121): a price well above "평균단가보다 35% 아래" can be under the stop
+      // line from the recent high. The second one cannot be turned off (the rule needs 0 < % < 100).
+      key: 'stop',
+      name: NOW_FIGURES_TEXT.stop,
+      lines: [below('평균단가', g.cut_loss_pct, c?.cut_loss_pct), below('최근 고점', g.trailing_drop_pct, c?.trailing_drop_pct)],
+      note: `${STOP_HIGHER_OF_TWO_KO} 최근 고점은 지난 ${g.trailing_lookback_days}거래일(코인은 ${g.trailing_lookback_days}일) 중 가장 높았던 가격이에요.`,
+    },
+    { key: 'maxCrypto', name: NOW_FIGURES_TEXT.maxCrypto, lines: [pctText(policy.max_crypto_weight_pct)] },
+    { key: 'drawdown', name: NOW_FIGURES_TEXT.drawdown, lines: [pctText(policy.drawdown_tolerance_pct)] },
   ]
 }
 
@@ -238,19 +256,28 @@ export const PICK_STANDARD = { to: STANDARD_PATH, label: '내 기준 고르기' 
 export const STANDARD_FIGURE_LABELS = {
   max_position_weight_pct: '한 종목 최대 비중',
   cut_loss_pct: '손절선 (평균단가 대비)',
+  trailing_drop_pct: '손절선 (최근 고점 대비)',
   max_crypto_weight_pct: '코인 전체 최대 비중',
   crypto_cut_loss_pct: '코인 손절선 (평균단가 대비)',
+  crypto_trailing_drop_pct: '코인 손절선 (최근 고점 대비)',
   drawdown_tolerance_pct: '견딜 수 있는 하락',
 } as const
 
 export type StandardFigureKey = keyof typeof STANDARD_FIGURE_LABELS
 
+const STOP_KEYS: readonly StandardFigureKey[] = ['cut_loss_pct', 'trailing_drop_pct', 'crypto_cut_loss_pct', 'crypto_trailing_drop_pct']
+
+/** The figures of one card, in order, from the server's numbers. */
+export function standardFigures(p: Record<StandardFigureKey, number>): { key: StandardFigureKey; value: string }[] {
+  return (Object.keys(STANDARD_FIGURE_LABELS) as StandardFigureKey[]).map((key) => ({ key, value: standardFigure(key, p[key]) }))
+}
+
 /**
- * `20%`, or `−15%` for a stop line (a distance below the average price). "견딜 수 있는 하락" is a
+ * `20%`, or `−15%` for a stop line (a distance below the average cost or the recent high). "견딜 수 있는 하락" is a
  * size of fall whose name already says "하락", so it is `20%` with no minus, as on the stress card
  * and in the server's sentences ("견딜 수 있는 하락 30%보다 커요"): one way to write it.
  */
 export function standardFigure(key: StandardFigureKey, value: number): string {
   const n = `${Number(value.toFixed(1))}%`
-  return key === 'cut_loss_pct' || key === 'crypto_cut_loss_pct' ? `−${n}` : n
+  return STOP_KEYS.includes(key) ? `−${n}` : n
 }

@@ -133,6 +133,11 @@ def _notes(data: Fundamentals | None) -> list[NoteCode]:
         getattr(data, name) is None for name in _MIXED_CURRENCY_FIELDS
     ):
         notes.append("currency_mismatch")
+    statements = (*data.quarterly, *data.annual)
+    if statements and all(row.revenue is None for row in statements):
+        notes.append("revenue_not_confirmed")
+    if data.eps_source == "provider":
+        notes.append("eps_from_provider")
     return notes
 
 

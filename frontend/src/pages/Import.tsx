@@ -608,6 +608,7 @@ function ReviewRow({ row: r, onChange }: { row: EditableRow; onChange: (patch: P
         <input
           type="checkbox"
           aria-label={`${r.name} 가져오기`}
+          data-external-attr="aria-label"
           checked={r.include}
           onChange={(e) => onChange({ include: e.target.checked })}
           className="mt-1 size-4 shrink-0"
@@ -682,6 +683,7 @@ function ReviewField({ name, label, value, onChange, placeholder, children }: {
       </span>
       <input
         aria-label={label}
+        data-external-attr="aria-label"
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
@@ -752,10 +754,11 @@ function DateQuestion({ group, mixed, today, pick, onPick }: {
 function Thumbnail({ name, url, onRemove }: { name: string; url: string; onRemove: () => void }) {
   return (
     <div className="relative">
-      <img src={url} alt={name} className="h-28 w-20 rounded-lg border border-line object-cover" />
+      <img src={url} alt={name} data-external-attr="alt" className="h-28 w-20 rounded-lg border border-line object-cover" />
       <button
         type="button"
         aria-label={`${name} 제거`}
+        data-external-attr="aria-label"
         onClick={onRemove}
         className="absolute -top-2 -right-2 size-6 rounded-full border border-line bg-surface text-xs"
       >

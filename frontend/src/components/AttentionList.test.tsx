@@ -172,6 +172,17 @@ describe('AttentionList', () => {
     expect(hrefs(lines[2])).toEqual(['/portfolio?tab=composition'])
   })
 
+  it('names the whole with cash in it once cash is written down (ISSUE-123)', () => {
+    full()
+    state.diagnosis = {
+      data: { empty: false, policy_set: true, weights: [], cash_krw: 1_000_000, violations: [overCap, { ...overCap, subject: 'BBB', value: 22, limit: 20 }] },
+    }
+    renderList()
+    const row = rows()[1]
+    expect(row).toHaveTextContent('AAA 비중이 현금까지 넣은 전체의 27%예요.')
+    expect(within(row).getAllByTestId('attention-entry', { exact: true })[1]).toHaveTextContent('BBB현금까지 넣은 전체의 22% · 최대 20%')
+  })
+
   it('counts a holding under only the recent-high stop as under the stop line (the server says below_stop)', () => {
     state.rules = { data: { checks: [stop('AAA', 3), trailingStop('BBB', 12), trend('CCC', 5)] } }
     renderList()
@@ -248,7 +259,27 @@ describe('AttentionList', () => {
     expect(calendar.querySelector('[data-tone="neutral"]')).not.toBeNull()
     expect(calendar.querySelector('[class*="warn"]')).toBeNull()
     fireEvent.click(within(trendRow).getByRole('button', { name: '하나씩 보기 (2개)' }))
-    expect(within(trendRow).getAllByTestId('attention-entry')[0]).toHaveTextContent('BBB60일 평균 아래 · 현재가 $90.00 · 60일 평균 가격 $95.00')
+    expect(within(trendRow).getAllByTestId('attention-entry')[0]).toHaveTextContent('BBB60일 평균 아래 · 현재가 $90.0060일 평균 가격 $95.00')
+  })
+
+  it('shows a holding off its recent high its high figures, and the average too only when both fired (ISSUE-118)', () => {
+    const HIGH = '고점 기준: 최근 60거래일 중 가장 높았던 값 $112.50보다 20.0% 내려왔어요(손절선 −15%)'
+    const offHigh = (symbol: string, codes: string[]) => ({
+      ...trend(symbol, 5),
+      label_ko: '고점에서 내려옴',
+      triggers: codes.map((code) => ({ code, detail: code === 'trailing_stop' ? HIGH : '60일 평균 가격 아래로 16거래일째예요 (5거래일 이어지면 알려요)' })),
+    })
+    state.rules = { data: { checks: [offHigh('AAA', ['trailing_stop'])] } }
+    renderList()
+    const only = within(rows()[0]).getByTestId('attention-entry')
+    expect(only).toHaveTextContent(`AAA고점에서 내려옴 · 현재가 $90.00${HIGH}`)
+    expect(only).not.toHaveTextContent('60일 평균')
+    cleanup()
+    state.rules = { data: { checks: [offHigh('AAA', ['trailing_stop', 'below_ma'])] } }
+    renderList()
+    const both = within(rows()[0]).getByTestId('attention-entry')
+    expect(both).toHaveTextContent(HIGH)
+    expect(both).toHaveTextContent('60일 평균 가격 $95.00')
   })
 
   it('marks the rows that need the user in amber', () => {

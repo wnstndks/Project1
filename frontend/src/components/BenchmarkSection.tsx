@@ -50,7 +50,7 @@ export function BenchmarkSection() {
         </p>
       ) : (
         <>
-          <div role="group" aria-label="벤치마크" className="mb-3 flex flex-wrap gap-1.5">
+          <div role="group" aria-label="비교 대상" className="mb-3 flex flex-wrap gap-1.5">
             {BENCHMARK_ORDER.map((symbol) => {
               const on = selected.includes(symbol)
               const style = benchmarkStyle(symbol)

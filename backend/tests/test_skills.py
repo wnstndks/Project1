@@ -23,6 +23,7 @@ from app.strategy.coach import (
     quick_rebuy_after_loss,
 )
 from app.strategy.skills import (
+    CASH_NO_TARGET_KO,
     CASH_NOT_COMPARED_KO,
     COST_BASIS_PROXY_KO,
     DEFAULT_THRESHOLDS,
@@ -1035,7 +1036,9 @@ def test_class_drift_levels():
     assert counted.lines[0].n == 3 and counted.sample_n == 3 and counted.level == "insufficient"
     some = class_drift_evidence(_exposure(90, 10, 0.0), policy, True, TODAY)
     assert some.level == "some" and some.lines[0].value == pytest.approx(10.0)
-    assert some.lines[0].n is None and some.sample_n == 3  # classes compared, no count given
+    # Classes compared, no count given: stock and coin. This policy has no cash target, so
+    # cash is not one of them (ISSUE-109).
+    assert some.lines[0].n is None and some.sample_n == 2
     with_count = class_drift_evidence(_exposure(90, 10, 0.0), policy, True, TODAY, holdings_count=4)
     assert with_count.level == "some" and with_count.lines[0].n == 4 and with_count.sample_n == 4
     nothing = class_drift_evidence(_exposure(0, 0, 100.0), policy, True, TODAY, holdings_count=0)
@@ -1043,7 +1046,8 @@ def test_class_drift_levels():
     with pytest.raises(ValueError):
         class_drift_evidence(_exposure(90, 10, 0.0), policy, True, TODAY, holdings_count=-1)
     assert some.lines[0].text_ko.startswith("주식 90.0% (목표 80.0%) · 코인 10.0% (목표 20.0%)")
-    assert "현금 0.0% (목표 0.0%)" in some.lines[0].text_ko
+    assert "현금 0.0%" not in some.lines[0].text_ko
+    assert some.lines[0].text_ko.endswith(CASH_NO_TARGET_KO)
     assert class_drift_evidence(_exposure(95, 5, 0.0), policy, True, TODAY).level == "strong"
     assert class_drift_evidence(_exposure(83, 17, 0.0), policy, True, TODAY).level == "none"
     on_band = class_drift_evidence(_exposure(85, 15, 0.0), policy, True, TODAY)
@@ -1378,6 +1382,7 @@ def test_module_is_pure():
                 "from dataclasses",
                 "from datetime",
                 "from typing",
+                "from app.strategy.caps",
                 "from app.strategy.coach",
             )
         )
@@ -1406,3 +1411,48 @@ def test_no_ascii_dash_before_a_number_and_sentences_end_before_the_next():
     # float noise below zero is "0.0", a real negative the Unicode minus
     assert skills._pct(-1e-12) == "0.0" and skills._pct(-2.5) == "−2.5"
     assert skills._g(-0.0) == "0" and skills._g(-3.0) == "−3" and skills._g(20.0) == "20"
+
+
+def test_class_drift_compares_only_classes_that_are_held_and_have_a_target():
+    """ISSUE-110: on the default 80/20/0 a stock-only book used to read "주식 100.0% (목표
+    80.0%) · 코인 0.0% (목표 20.0%)", "뚜렷함" from the moment the standard was saved. The targets
+    are the coach's (`class_basis`), so one held class has nothing to drift from."""
+    policy = Policy(target_stock_pct=80, target_crypto_pct=20, rebalance_band_pt=5)
+    for stock, cash in ((100.0, None), (100.0, 0.0), (50.0, 50.0), (3.0, 97.0)):
+        e = class_drift_evidence(_exposure(stock, 0.0, cash), policy, True, TODAY, holdings_count=6)
+        assert (e.level, e.lines[0].value, e.severity) == ("none", pytest.approx(0.0), 0.0)
+        assert e.lines[0].text_ko == f"주식 100.0% (목표 100.0%) · {CASH_NO_TARGET_KO}"
+    # Coins only: the same on the other side.
+    e = class_drift_evidence(_exposure(0.0, 40.0, 60.0), policy, True, TODAY)
+    assert e.level == "none" and e.lines[0].text_ko.startswith("코인 100.0% (목표 100.0%)")
+    # Both held: shares of the invested money, the written-down cash out of them.
+    e = class_drift_evidence(_exposure(45.0, 5.0, 50.0), policy, True, TODAY)
+    assert e.level == "some"  # 90 / 10 against 80 / 20
+    assert e.lines[0].text_ko == (
+        f"주식 90.0% (목표 80.0%) · 코인 10.0% (목표 20.0%) · {CASH_NO_TARGET_KO}"
+    )
+    # A cash target brings cash in, as a class of its own.
+    with_cash = Policy(target_stock_pct=70, target_crypto_pct=20, target_cash_pct=10)
+    e = class_drift_evidence(_exposure(60.0, 20.0, 20.0), with_cash, True, TODAY)
+    assert e.lines[0].text_ko == (
+        "주식 60.0% (목표 70.0%) · 코인 20.0% (목표 20.0%) · 현금 20.0% (목표 10.0%)"
+    )
+    # A holding worth nothing is still held: the caller says which classes are.
+    e = class_drift_evidence(
+        _exposure(100.0, 0.0, None), policy, True, TODAY, held_classes={"stock", "crypto"}
+    )
+    assert "코인 0.0% (목표 20.0%)" in e.lines[0].text_ko and e.level == "strong"
+    # Cash alone, with no cash target: nothing to compare, and no made-up line.
+    e = class_drift_evidence(_exposure(0.0, 0.0, 100.0), policy, True, TODAY)
+    assert (e.level, e.lines, e.sample_n) == ("insufficient", (), 0)
+
+
+def test_oversizing_total_risk_line_names_the_holdings_it_leaves_out():
+    """ISSUE-114: holdings under their stop lines are 0 in that total, so the line says so."""
+    r = replay_trades([trade(1, "AAA", "buy", TODAY - timedelta(days=9), 1, 100, 0, None)], TODAY)
+    e = oversizing_evidence(r, Policy(), 12.0, WINDOW, TODAY, total_risk_left_out=3)
+    assert e.lines[-1].text_ko == (
+        "손절선 아래 3종목은 빼고 모든 손절선에 닿으면 잃는 돈 12.0% (손절선 손실 한도 8%)"
+    )
+    plain = oversizing_evidence(r, Policy(), 12.0, WINDOW, TODAY)
+    assert plain.lines[-1].text_ko.startswith("모든 손절선에 닿으면")

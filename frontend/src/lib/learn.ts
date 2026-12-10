@@ -13,7 +13,6 @@
 import type {
   LearnEvidenceLine,
   LearnLevel,
-  LearnSeverity,
   LearnSkill,
   LearnSkills,
   LearnWatchItem,
@@ -60,7 +59,6 @@ export function firstTopicsNote(
   return failed ? FIRST_TOPICS_UNREAD_KO : null
 }
 export const NO_RECORD_EXAMPLE_KO = '내 기록에서 걸린 거래가 없어 일반 예시를 보여 드려요.'
-export const EMPTY_WEEK_KO = '이번 주에 확인할 항목이 없어요.'
 export const EXTERNAL_LINK_NOTE_KO = '외부 링크는 새 탭에서 열리며 내용은 각 기관의 책임입니다.'
 export const EVIDENCE_NOTE_KO = '내 거래 기록에서 집계한 증거이며, 예측이나 신호가 아닙니다.'
 
@@ -102,36 +100,6 @@ export const SECTION_KIND_LABELS_KO: Record<string, string> = {
   fact: '사실',
   principle: '일반 원칙',
   app: '이 앱에서는',
-}
-
-export const WATCH_KIND_LABELS_KO: Record<string, string> = {
-  kill_switch: '킬스위치',
-  // The same words whether or not a standard was saved (ISSUE-105): never "내 규칙".
-  rule_triggered: '기준에 걸림',
-  suspicious_trade: '단가 확인',
-  pending_action: '배당·분할 확인',
-  earnings: '실적 발표',
-  ex_dividend: '배당락',
-  rule_near_cut: '손절선 가까움',
-  rule_near_add: '추가 매수 가격 가까움',
-  near_cap: '최대 비중 가까움',
-  market_closure: '휴장·조기 폐장',
-  events_stale: '일정 갱신 실패',
-  cash_stale: '현금 기준일 지남',
-}
-
-export const SEVERITY_LABELS_KO: Record<LearnSeverity, string> = {
-  now: '지금 확인',
-  soon: '이번 주',
-  setup: '준비',
-}
-
-/** Chip tone per severity; the label always says it. Amber, not red (red is a gain). */
-export const SEVERITY_TONE: Record<LearnSeverity, string> = {
-  now: 'bg-warn-soft text-warn',
-  // Neutral, not the accent blue (the loss colour): darker ink for "이번 주", lighter for "준비".
-  soon: 'bg-fill text-ink',
-  setup: 'bg-fill text-ink-2',
 }
 
 // --- sentences ---------------------------------------------------------------------------------------

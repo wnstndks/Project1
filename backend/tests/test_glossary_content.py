@@ -43,6 +43,7 @@ from app.learn.model import (
     iter_strings,
     sentences,
 )
+from tests.old_words import old_words_in
 
 ID_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 # Front-end copy tests also refuse these (plan L principle 4); the glossary feeds those screens.
@@ -607,16 +608,14 @@ def test_recovery_card_counts_from_the_peak_like_the_stress_card():
 
 
 # --- screens that were renamed or removed (plan N, ISSUE-105/106) ---------------------------------
-# Same list as the lessons (`test_learn_content.OLD_SCREEN_NAMES`): a card must not send the reader
-# to a screen that is gone, and "총자산"/"투자금" (two meanings) are not names or search words.
+# The shared list (`tests/old_words.py`, ISSUE-115): a card must not send the reader to a screen
+# that is gone, and "총자산"/"투자금" (two meanings) are not names or search words.
 
 
 @each_term
 def test_terms_do_not_name_old_screens(term: Term):
-    from tests.test_learn_content import old_screen_names_in
-
     for text in (*iter_strings(term), *term.aliases):
-        assert old_screen_names_in(text) == [], text
+        assert old_words_in(text) == [], text
 
 
 def test_two_meaning_money_words_are_not_search_words():

@@ -31,13 +31,18 @@ import pandas as pd
 
 from app.forecast.aggregate import correlation
 from app.forecast.panel import AssetClass
+from app.strategy.caps import NEAR_LIMIT, PCT_TOL, holding_shares, limit_status
 from app.strategy.risk import (
     EPS,
+    MIN_ORDER_SHARE,
     Book,
     OrderDecision,
     RiskLimits,
+    apply_decision,
     cap_weights,
+    check_order,
     max_drawdown,
+    plan_rebalance,
     rebalance_orders,
 )
 
@@ -57,12 +62,9 @@ PERIODS_PER_YEAR: dict[Grid, int] = {"stock": 252, "all": 365}
 # The project's own strategy limit (D-002); a looser personal tolerance is allowed but noted.
 PROJECT_MAX_DRAWDOWN_PCT = 20.0
 CLASSES: tuple[str, ...] = ("stock", "crypto", "cash")
-# `pretrade_check`: a value above this share of its limit (the last tenth) is "warn", above
-# the limit "over". A display threshold, not a limit: the limits themselves are the policy's.
-PRETRADE_NEAR_LIMIT = 0.9
-# Percentage-point noise allowed before a value counts as past a limit there, so a buy of
-# exactly the room left lands on the cap and not above it.
-PCT_TOL = 1e-9
+# `pretrade_check`: a value above this share of its limit is "warn", above the limit "over"
+# (`caps.limit_status`, the one threshold of every screen; `PCT_TOL` is its tolerance).
+PRETRADE_NEAR_LIMIT = NEAR_LIMIT
 # The loss if every stop-loss fired cannot be more than what is held (a stop price is never
 # below 0), so the rule check's total is at most 100% of the holdings' value. `pretrade_check`
 # refuses anything above: it is not a figure the rule check can produce.
@@ -124,9 +126,32 @@ PATTERN_LABELS_KO: dict[str, str] = {
 CLASS_LABELS_KO: dict[str, str] = {"stock": "주식", "crypto": "코인", "cash": "현금"}
 NO_CASH_NOTE_KO = "현금을 적지 않아 판 돈 안에서만 살 금액을 계산했어요"
 CASH_UNKNOWN_TARGET_NOTE_KO = (
-    "현금을 적지 않아 주식·코인 목표 비중을 투자한 돈 기준으로 다시 맞췄어요"
-    "(현금 목표는 확인 못 함)"
+    "현금을 적지 않아 주식·코인 목표 비중을 가진 종목 안에서 다시 맞췄어요(현금 목표는 확인 못 함)"
 )
+# A cash target of 0 is "no cash target set" (ISSUE-109): cash has no class line and the
+# stock and coin shares are of the invested money, whether or not cash is written down.
+CASH_NO_TARGET_NOTE_KO = (
+    "현금 목표를 정하지 않아 주식·코인 비중은 현금을 빼고 가진 종목 안에서 목표와 견줬어요"
+)
+# The same on the rebalance, where the written-down cash also stays where it is.
+CASH_KEPT_NOTE_KO = (
+    "현금 목표를 정하지 않아, 적어 둔 현금은 그대로 두고 가진 종목 안에서만 맞췄어요. "
+    "종목 옆 비중은 적어 둔 현금까지 넣은 전체에서 차지하는 몫이에요"
+)
+CASH_KEPT_SYMBOL_TARGET_NOTE_KO = (
+    "종목마다 적은 목표 비중도 현금을 빼고 가진 종목 안에서의 몫으로 봤어요"
+)
+# A class above its range while the orders, judged symbol by symbol, look otherwise (ISSUE-112).
+REBALANCE_NOTHING_TO_REDUCE_KO = (
+    "{cls} 전체는 목표보다 많지만 종목마다 차이가 작아 줄일 종목은 없어요"
+)
+REBALANCE_WITHIN_CLASS_KO = (
+    "{symbols} 늘리기는 {cls} 전체를 늘리는 게 아니라, {cls} 안에서 종목끼리 몫을 옮기는 거예요"
+)
+# Before a stop-line total that leaves out holdings already under their stop lines (ISSUE-114).
+STOP_TOTAL_LEFT_OUT_KO = "손절선 아래 {n}종목은 빼고"
+# Before a class line whose shares leave the written-down cash out.
+CLASS_OF_INVESTED_KO = "가진 종목 안에서 "
 NO_PICK_NOTE_KO = "어떤 종목을 살지는 제안하지 않습니다"
 # A class target with no holding behind it (D-042 4): left out, the held classes share it.
 EMPTY_CLASS_NOTE_KO = (
@@ -176,7 +201,7 @@ PRETRADE_STATUS_LABELS_KO: dict[str, str] = {
 PRETRADE_HEADLINE_KO = "점검 기준과 산 뒤 모습의 차이예요. 예측이 아니고, 주문은 내지 않습니다."
 PRETRADE_CASH_UNKNOWN_KO = (
     "현금을 적지 않아 매수 금액을 새로 넣는 돈으로 보고 계산했어요"
-    "(산 뒤 전체 = 지금 투자한 돈 + 매수 금액)"
+    "(산 뒤 전체 = 가진 종목의 지금 가치 + 매수 금액)"
 )
 PRETRADE_CASH_SHORT_KO = (
     "적어 둔 현금보다 큰 매수라 모자란 {short}원은 새로 넣는 돈으로 보고 계산했어요"
@@ -202,12 +227,18 @@ PRETRADE_RISK_HELD_KO = (
 PRETRADE_RISK_NO_BASIS_KO = (
     "이 종목의 손절선 정보를 받지 못해 이 매수로 늘어나는 손실을 계산하지 못했어요"
 )
+# Which of the two stops set the stop line (`rules.RuleCheck.stop_basis`, ISSUE-121).
+STOP_BASIS_NAMES_KO: dict[str, str] = {
+    "avg_cost": "평균단가 기준",
+    "trailing": "최근 고점 기준",
+}
 # A held symbol whose price is already at or under its stop line and stays there after the
 # buy: the rule check counts that position's loss as 0, so "늘어나는 손실 0원" would read as
 # "no risk". The `below_stop` line is "기준 넘음" (ISSUE-097): a fact, then what more money
 # there means if the price goes on down (a condition, not a forecast of the direction).
+# `{basis}` is one of `STOP_BASIS_NAMES_KO`.
 PRETRADE_BELOW_STOP_HEAD_KO = (
-    "이미 손절선 아래예요(현재가 {price} · 손절선 {stop}). "
+    "이미 손절선 아래예요(현재가 {price} · 손절선 {stop}, {basis}). "
     "손절선 아래에서 더 사면, 가격이 더 내려갈 때 잃는 돈도 커져요"
 )
 PRETRADE_RISK_BELOW_STOP_KO = (
@@ -232,6 +263,15 @@ ROOM_WITHHELD_KO: dict[str, str] = {
         "코인 전체 비중이 이미 최대 비중을 넘어 더 넣을 수 있는 돈을 계산하지 않아요"
     ),
 }
+# Which check the room runs into first (ISSUE-112), `PretradeCheck.room_limit`.
+ROOM_LIMIT_NAMES_KO: dict[str, str] = {
+    "position_cap": "한 종목 최대 비중",
+    "crypto_cap": "코인 전체 최대 비중",
+    "class_range": "{cls} 목표 비중의 허용 범위",
+}
+ROOM_LIMIT_KO = "{limit}에 먼저 닿는 금액이에요"
+# The same when there is no room (under the smallest buy): beside "없음" there is no amount.
+ROOM_LIMIT_REACHED_KO = "이미 {limit}에 닿아 있어요"
 # The tail of the `total_risk` line in that case: the "below_stop" line says the rest.
 PRETRADE_RISK_NOT_COUNTED_KO = (
     "이 종목은 이미 손절선 아래라 이 매수로 늘어나는 손실을 따로 세지 않았어요"
@@ -266,6 +306,12 @@ PRETRADE_NEW_SYMBOL_KO = "지금 갖고 있지 않은 종목이에요(사면 {n}
 # A buy that adds a class not held today (D-042 4): the class targets are shared out again over
 # the classes held after it, and the line's words read those. On that class's line only.
 PRETRADE_RETARGET_KO = "{cls}을 처음 사면 목표가 {shares}로 다시 맞춰져요"
+# The tail of a class line that only the re-shared targets put outside its range (ISSUE-113):
+# the buy did not push it out, it moved toward the new target.
+PRETRADE_RETARGET_OUT_BETTER_KO = (
+    "목표가 다시 맞춰져 아직 허용 범위 밖이지만, 이 매수로 그 목표에 가까워져요"
+)
+PRETRADE_RETARGET_OUT_KO = "목표가 다시 맞춰져 아직 허용 범위 밖이에요"
 # Whether the buy itself moves a check (`PretradeItem.effect`). The generic words fit every
 # line (effect "worse" means the figure moves away from its limit or target, whichever the
 # line has); `pretrade_effect_label_ko(code, effect)` names the figure itself and is what
@@ -974,9 +1020,9 @@ def weights(holdings: Sequence[HoldingView], cash_krw: float | None) -> list[Wei
     """Each holding's weight on both bases, in the order given. With no cash record the
     equity base is the invested amount, so both weights agree."""
     _check_holdings(holdings)
-    cash = _cash(cash_krw)
-    invested = sum(h.value_krw for h in holdings)
-    equity = invested + (cash or 0.0)
+    values = {h.symbol: h.value_krw for h in holdings}
+    of_equity = holding_shares(values, _cash(cash_krw))
+    of_invested = holding_shares(values)
     out: list[Weights] = []
     for h in holdings:
         out.append(
@@ -985,8 +1031,8 @@ def weights(holdings: Sequence[HoldingView], cash_krw: float | None) -> list[Wei
                 asset_class=h.asset_class,
                 currency=h.currency,
                 value_krw=h.value_krw,
-                weight_pct=h.value_krw / equity * 100 if equity > 0 else 0.0,
-                invested_weight_pct=h.value_krw / invested * 100 if invested > 0 else 0.0,
+                weight_pct=of_equity[h.symbol],
+                invested_weight_pct=of_invested[h.symbol],
                 target_pct=h.target_pct,
             )
         )
@@ -1786,10 +1832,12 @@ class TargetPlan:
     `source[symbol]`: "symbol" (the user's own target), "remainder" (the class target left
     after explicit ones, split by current value), "scaled" (explicit targets scaled to fit
     the class), "class_zero" (the class target is 0, so the position is to be closed).
-    `class_targets` are percent of equity as used (cash None when no cash record).
-    `class_targets` are over the held classes (`held_class_targets`; None for a class not
-    held). `unallocated_pct` is what a held class cannot place (every holding of it has an
-    explicit target of 0 while the class target is above 0); it stays cash.
+    `class_targets` are percent of the class base (`class_basis`: invested + cash when cash is
+    compared, else the invested amount), over the held classes: None for a class not held,
+    and for cash when it is not recorded or no cash target is set. `unallocated_pct` (same
+    base) is what a held class cannot place (every holding of it has an explicit target of 0
+    while the class target is above 0); it stays cash. `cash_kept`: recorded cash is left
+    where it is (no cash target set), and `rebalance_plan` pays for buys from sells alone.
     """
 
     targets: dict[str, float]
@@ -1798,6 +1846,7 @@ class TargetPlan:
     unallocated_pct: float
     capped: tuple[str, ...]
     notes: tuple[str, ...] = ()
+    cash_kept: bool = False
 
 
 def cap_class_weights(
@@ -1821,10 +1870,10 @@ def cap_class_weights(
     return out
 
 
-def _class_targets(policy: Policy, cash_known: bool) -> dict[str, float | None]:
-    """Class targets in percent of the base: as written when cash is known; otherwise stock
-    and crypto renormalised to the invested amount and cash unknown."""
-    if cash_known:
+def _class_targets(policy: Policy, cash_compared: bool) -> dict[str, float | None]:
+    """Class targets in percent of the base: as written when cash is compared; otherwise
+    stock and crypto renormalised to the invested amount and no cash target."""
+    if cash_compared:
         return {
             "stock": policy.target_stock_pct,
             "crypto": policy.target_crypto_pct,
@@ -1840,20 +1889,30 @@ def _class_targets(policy: Policy, cash_known: bool) -> dict[str, float | None]:
     }
 
 
+def cash_is_compared(policy: Policy, cash_known: bool) -> bool:
+    """Whether cash is one of the compared classes: it is recorded and the policy has a cash
+    target. A cash target of 0 means "no cash target was set", not "I want 0% cash"
+    (ISSUE-109): every preset leaves it at 0, so writing down an emergency fund must not turn
+    into "cash over its target"."""
+    return cash_known and policy.target_cash_pct > EPS
+
+
 def held_class_targets(
     policy: Policy, cash_known: bool, held: Iterable[str]
 ) -> dict[str, float | None]:
-    """The class targets a class line is judged against: `_class_targets` with the stock or
-    crypto target of a class nobody holds left out (None) and the rest scaled back to 100
-    (lead decision 2026-12-04, ISSUE-097). A beginner on the default 80/20 who holds no coin
-    is not "above the stock target" because of an empty coin share they never chose, the same
-    principle as `construct_targets`, which never proposes what to buy for that share. Cash
-    counts as held whenever it is recorded. When the kept targets add up to 0 they are kept
-    as they are (a held class with a target of 0 stays outside)."""
-    base = _class_targets(policy, cash_known)
+    """The target half of `class_basis` (callers use that one, so the shares they compare have
+    the same base): `_class_targets` with the stock or crypto target of a class nobody holds
+    left out (None) and the rest scaled back to 100 (lead decision 2026-12-04, ISSUE-097). A
+    beginner on the default 80/20 who holds no coin is not "above the stock target" because
+    of an empty coin share they never chose, the same principle as `construct_targets`, which
+    never proposes what to buy for that share. Cash is in only when `cash_is_compared`; else
+    it is None and the targets are over the invested money. When the kept targets add up to
+    0 they are kept as they are (a held class with a target of 0 stays outside)."""
+    compared = cash_is_compared(policy, cash_known)
+    base = _class_targets(policy, compared)
     have = set(held)
     keep = [c for c in ("stock", "crypto") if c in have]
-    if cash_known:
+    if compared:
         keep.append("cash")
     out: dict[str, float | None] = {c: None for c in CLASSES}
     total = sum(base[c] or 0.0 for c in keep)
@@ -1861,6 +1920,75 @@ def held_class_targets(
         value = base[c] or 0.0
         out[c] = value / total * 100 if total > EPS else value
     return out
+
+
+@dataclass(frozen=True)
+class ClassBasis:
+    """What a class comparison stands on: the targets and the shares, over one base.
+
+    `targets` (percent, None for a class with no line) and `shares` (percent of `base`; cash
+    None when it is not compared) always have the same denominator. `base` is the invested
+    amount, plus cash only when `cash_compared`, in the unit of the amounts given.
+    `cash_left_out`: cash is recorded but not compared, because no cash target is set."""
+
+    targets: dict[str, float | None]
+    shares: dict[str, float | None]
+    base: float
+    cash_compared: bool
+    cash_left_out: bool
+
+
+def class_basis(
+    policy: Policy,
+    stock: float,
+    crypto: float,
+    cash: float | None,
+    held: Iterable[str] | None = None,
+) -> ClassBasis:
+    """The one place that says what a class weight is a share of and what it is compared with
+    (ISSUE-109/110). The before-buy check (before and after the buy, "class_over"), the
+    diagnosis' `class_drift`, the rebalance and the learn page's `class_drift_evidence` all
+    read it, so the same book is never outside its targets on one screen and inside on
+    another.
+
+    `stock`, `crypto` and `cash` are amounts in any one shared unit (won, or percent of
+    equity); `cash` None: not recorded. `held` are the classes held (a position worth nothing
+    is still held); None: the classes with an amount above 0.
+
+    Cash compared (recorded, and a cash target above 0): shares of invested + cash. Otherwise
+    shares of the invested amount alone, against the stock and crypto targets scaled to 100,
+    and cash has neither a share nor a target."""
+    for name, value in (("stock", stock), ("crypto", crypto), ("cash", cash)):
+        if value is not None and not (_finite(value) and value >= 0):
+            raise ValueError(f"class_basis: {name} is negative or not a finite number")
+    amounts = {"stock": float(stock), "crypto": float(crypto)}
+    recorded = None if cash is None else float(cash)
+    have = {c for c, v in amounts.items() if v > 0} if held is None else set(held)
+    compared = cash_is_compared(policy, recorded is not None)
+    base = sum(amounts.values()) + ((recorded or 0.0) if compared else 0.0)
+
+    def share(amount: float) -> float:
+        return amount / base * 100 if base > 0 else 0.0
+
+    return ClassBasis(
+        targets=held_class_targets(policy, recorded is not None, have),
+        shares={
+            "stock": share(amounts["stock"]),
+            "crypto": share(amounts["crypto"]),
+            "cash": share(recorded or 0.0) if compared else None,
+        },
+        base=base,
+        cash_compared=compared,
+        cash_left_out=recorded is not None and not compared,
+    )
+
+
+def _cash_left_out_note(policy: Policy) -> str:
+    """Why cash has no class line: no cash target was set, or one was but cash is not written
+    down."""
+    if policy.target_cash_pct > EPS:
+        return CASH_UNKNOWN_TARGET_NOTE_KO
+    return CASH_NO_TARGET_NOTE_KO
 
 
 def _remainder_zero_note(label: str, rest: Sequence[HoldingView]) -> str:
@@ -1872,12 +2000,27 @@ def _remainder_zero_note(label: str, rest: Sequence[HoldingView]) -> str:
 
 
 def construct_targets(
-    holdings: Sequence[HoldingView], policy: Policy, limits: RiskLimits, *, cash_known: bool
+    holdings: Sequence[HoldingView],
+    policy: Policy,
+    limits: RiskLimits,
+    *,
+    cash_known: bool,
+    cash_krw: float | None = None,
 ) -> TargetPlan:
     """Target weights from the policy's class targets and the user's per-symbol targets,
     over the holdings passed in and nothing else.
 
-    Per class: explicit symbol targets (percent of equity) are kept; if they exceed the
+    `cash_known`: cash is recorded. `cash_krw` is its amount; it is needed (ValueError
+    without it) when cash is recorded but the policy has no cash target (ISSUE-109), and
+    refused when cash is not recorded. In that case (`cash_kept`) the recorded cash stays
+    where it is: class targets and explicit symbol targets are shares of the invested money
+    (`class_basis`), and `targets` converts them to fractions of equity, cash included, so
+    they add up to at most what is invested today. Explicit symbol targets share that base
+    because they are added up against the class target, and because the rule check compares
+    them with the same weight (`below_target`: share of the holdings, no cash). The symbol
+    cap and the crypto cap stay fractions of equity with cash in it.
+
+    Per class: explicit symbol targets (percent of the class base) are kept; if they exceed the
     class target they are scaled down (note `targets_exceed_class`); what the class has left
     goes to the symbols without a target in proportion to their current value; if every
     symbol has a target and they fall short, they are scaled up (note). When the explicit
@@ -1885,23 +2028,47 @@ def construct_targets(
     rebalance reads as closing them, so a note names them. Then `cap_class_weights` applies
     the crypto cap and `risk.cap_weights` the symbol caps and the no-leverage rule.
 
-    Class targets are over the classes held (`held_class_targets`, D-042 4): the target of a
+    Class targets are over the classes held (`class_basis`, D-042 4): the target of a
     stock or crypto class nobody holds is left out and the held classes (cash too when it is
-    recorded) are scaled back to 100, so a stock-only book on 80/20 is not told to move 20%
+    compared) are scaled back to 100, so a stock-only book on 80/20 is not told to move 20%
     of its stocks into cash for a coin share it never chose; a note says so and still names
-    nothing to buy. `class_targets` are these targets (None for a class not held).
-    `unallocated_pct` is only what a held class cannot place: a class target above 0 whose
-    every holding has an explicit target of 0 (it stays cash).
+    nothing to buy. `class_targets` are these targets (None for a class not held or not
+    compared). `unallocated_pct` is only what a held class cannot place: a class target above
+    0 whose every holding has an explicit target of 0 (it stays cash).
     """
     _check_holdings(holdings)
-    written = _class_targets(policy, cash_known)
-    classes = held_class_targets(policy, cash_known, {h.asset_class for h in holdings})
+    cash = _cash(cash_krw)
+    if not cash_known and cash is not None:
+        raise ValueError("cash_krw given while cash is not recorded")
+    if cash_known and cash is None and not cash_is_compared(policy, True):
+        raise ValueError("cash_krw is needed: recorded cash stays out of the targets")
+    invested = {
+        c: sum(h.value_krw for h in holdings if h.asset_class == c) for c in ("stock", "crypto")
+    }
+    basis = class_basis(
+        policy,
+        invested["stock"],
+        invested["crypto"],
+        (cash or 0.0) if cash_known else None,
+        {h.asset_class for h in holdings},
+    )
+    classes = basis.targets
+    written = _class_targets(policy, basis.cash_compared)
+    # Fractions of the class base → fractions of equity (the orders, the caps): less than 1
+    # only when recorded cash is left out of the base.
+    equity = sum(invested.values()) + (cash or 0.0)
+    to_equity = basis.base / equity if basis.cash_left_out and equity > 0 else 1.0
+    cash_kept = basis.cash_left_out and (cash or 0.0) > 0
     pct: dict[str, float] = {}
     source: dict[str, TargetSource] = {}
     notes: list[str] = []
     unallocated = 0.0
-    if not cash_known:
-        notes.append(CASH_UNKNOWN_TARGET_NOTE_KO)
+    if cash_kept:
+        notes.append(CASH_KEPT_NOTE_KO)
+        if any(h.target_pct is not None for h in holdings):
+            notes.append(CASH_KEPT_SYMBOL_TARGET_NOTE_KO)
+    elif not basis.cash_compared:
+        notes.append(_cash_left_out_note(policy))
 
     for cls in ("stock", "crypto"):
         target = classes[cls] or 0.0
@@ -1959,7 +2126,7 @@ def construct_targets(
             for s, t in explicit.items():
                 pct[s], source[s] = t, "symbol"
 
-    fractions = {s: v / 100 for s, v in pct.items()}
+    fractions = {s: v / 100 * to_equity for s, v in pct.items()}
     asset_class = {h.symbol: h.asset_class for h in holdings}
     after_class = cap_class_weights(
         fractions, asset_class, {"crypto": policy.max_crypto_weight_pct / 100}
@@ -1976,6 +2143,7 @@ def construct_targets(
         unallocated_pct=unallocated,
         capped=capped,
         notes=tuple(notes),
+        cash_kept=cash_kept,
     )
 
 
@@ -1984,13 +2152,81 @@ def rebalance_plan(
 ) -> list[OrderDecision]:
     """Checked orders from `book` to `plan.targets` (sells first, each checked against the
     book as updated by the previous ones), skipping changes smaller than `band_pt` percent
-    of equity. Positions whose target is 0 are sold in full. Fees are 0 here; the UI says so.
-    Nothing is executed."""
+    of the class base (equity; the invested amount when `plan.cash_kept`, the base the class
+    lines use the same band on). With `cash_kept` the book's cash is set aside: buys are paid
+    from the sells alone, so their sum never exceeds the sells'. Positions whose target is 0
+    are sold in full. Fees are 0 here; the UI says so. Nothing is executed."""
     band = _num("band_pt", band_pt, lo=0.0)
-    return rebalance_orders(book, plan.targets, limits, min_notional=band / 100 * book.equity)
+    if not plan.cash_kept:
+        return rebalance_orders(book, plan.targets, limits, min_notional=band / 100 * book.equity)
+    # The same sequence as `rebalance_orders` (plan → check → apply), plus one rule of the
+    # coach's own: a buy may only spend what the sells before it brought in. It lives here and
+    # not in `risk.py`, which paper trading and the backtest share (D-033).
+    invested = sum(book.positions.values())
+    decisions: list[OrderDecision] = []
+    proceeds = 0.0
+    for order in plan_rebalance(book, plan.targets, limits, min_notional=band / 100 * invested):
+        d = check_order(order, book, limits)
+        if order.side == "sell":
+            proceeds += d.notional
+        else:
+            # Float noise is not a clip: a buy equal to the proceeds goes through whole.
+            if d.notional > proceeds + 1e-12 * book.equity:
+                reasons = (*d.reasons, "cash_kept")
+                if proceeds <= MIN_ORDER_SHARE * book.equity:
+                    d = OrderDecision(order, "rejected", 0.0, reasons)
+                else:
+                    d = OrderDecision(order, "clipped", proceeds, reasons)
+            proceeds = max(proceeds - d.notional, 0.0)
+        decisions.append(d)
+        book = apply_decision(book, d)
+    return decisions
+
+
+def rebalance_notes(
+    holdings: Sequence[HoldingView],
+    plan: TargetPlan,
+    decisions: Sequence[OrderDecision],
+    policy: Policy,
+    cash_krw: float | None,
+) -> tuple[str, ...]:
+    """What the orders alone would leave unsaid about a class that stands above its allowed
+    range (ISSUE-112): the class line judges the class as a whole, the orders each symbol, and
+    the two can look as if they disagreed.
+
+    - no symbol of that class is reduced, because each one's own gap is inside the allowed
+      difference: `REBALANCE_NOTHING_TO_REDUCE_KO`;
+    - a symbol of it is increased: it changes places inside the class
+      (`REBALANCE_WITHIN_CLASS_KO`), paid by the symbols of the class being reduced."""
+    asset_class = {h.symbol: h.asset_class for h in holdings}
+    amounts = {
+        c: sum(h.value_krw for h in holdings if h.asset_class == c) for c in ("stock", "crypto")
+    }
+    basis = class_basis(
+        policy, amounts["stock"], amounts["crypto"], _cash(cash_krw), set(asset_class.values())
+    )
+    out: list[str] = []
+    for cls in ("stock", "crypto"):
+        target, share = plan.class_targets[cls], basis.shares[cls]
+        if target is None or share is None or share - target <= policy.rebalance_band_pt + PCT_TOL:
+            continue
+        label = CLASS_LABELS_KO[cls]
+        moves = [d for d in decisions if asset_class[d.order.symbol] == cls and d.notional > 0]
+        up = [display_symbol(d.order.symbol) for d in moves if d.order.side == "buy"]
+        if not any(d.order.side == "sell" for d in moves):
+            out.append(REBALANCE_NOTHING_TO_REDUCE_KO.format(cls=label))
+        elif up:
+            out.append(REBALANCE_WITHIN_CLASS_KO.format(cls=label, symbols="·".join(up)))
+    return tuple(out)
 
 
 # --- policy violations -------------------------------------------------------------------------
+
+
+def stop_total_left_out_ko(count: int) -> str:
+    """The words before a stop-line total that leaves out holdings already under their stop
+    lines ("손절선 아래 2종목은 빼고 "), "" when there are none (ISSUE-114)."""
+    return STOP_TOTAL_LEFT_OUT_KO.format(n=count) + " " if count > 0 else ""
 
 
 @dataclass(frozen=True)
@@ -2027,17 +2263,21 @@ def violations(
     today: date,
     kill_tripped: bool,
     limits: RiskLimits,
+    *,
+    below_stop_count: int = 0,
 ) -> list[Violation]:
     """Everything in the current state that breaks the policy, warnings first.
 
     `limits` should already be `policy.limits(base)`. `total_risk_pct` is the loss if every
     stop-loss fired, as a share of total assets (from the rule checks); None skips the check.
-    `risk3y` is checked only when usable. Cash remarks are informational.
+    `below_stop_count` is how many holdings are under their stop lines: that total leaves
+    them out, and the sentence says so (ISSUE-114). `risk3y` is checked only when usable.
+    Cash remarks are informational.
     """
     out: list[Violation] = []
     for w in weights:
         cap = limits.symbol_cap(w.symbol) * 100
-        if w.weight_pct > cap + EPS:
+        if limit_status(w.weight_pct, cap) == "over":
             out.append(
                 _violation(
                     "position_over_cap",
@@ -2049,7 +2289,7 @@ def violations(
                     w.symbol,
                 )
             )
-    if exposure.crypto_pct > policy.max_crypto_weight_pct + EPS:
+    if limit_status(exposure.crypto_pct, policy.max_crypto_weight_pct) == "over":
         out.append(
             _violation(
                 "crypto_over_cap",
@@ -2061,12 +2301,18 @@ def violations(
                 "crypto",
             )
         )
-    # A class nobody holds has no line, and the others are judged against the targets scaled
-    # back to 100 without it (`held_class_targets`), as the before-buy check does.
-    classes = held_class_targets(policy, cash is not None, (w.asset_class for w in weights))
-    actual = {"stock": exposure.stock_pct, "crypto": exposure.crypto_pct, "cash": exposure.cash_pct}
+    # A class nobody holds has no line, nor has cash without a cash target; the shares and the
+    # targets have one base (`class_basis`), as in the before-buy check.
+    basis = class_basis(
+        policy,
+        exposure.stock_pct,
+        exposure.crypto_pct,
+        None if cash is None else (exposure.cash_pct or 0.0),
+        {w.asset_class for w in weights},
+    )
+    of_base = CLASS_OF_INVESTED_KO if basis.cash_left_out else ""
     for cls in CLASSES:
-        target, now = classes[cls], actual[cls]
+        target, now = basis.targets[cls], basis.shares[cls]
         if target is None or now is None:
             continue
         drift = now - target
@@ -2077,7 +2323,7 @@ def violations(
                 _violation(
                     "class_drift",
                     "warn",
-                    f"{CLASS_LABELS_KO[cls]} 비중이 {gap_ko}. {band_rule_ko(band)}",
+                    f"{of_base}{CLASS_LABELS_KO[cls]} 비중이 {gap_ko}. {band_rule_ko(band)}",
                     now,
                     target,
                     cls,
@@ -2093,7 +2339,7 @@ def violations(
                 "drawdown_over_tolerance",
                 "warn",
                 f"지금 구성으로 지난 {window_label_ko(risk3y.name)}을 지났다면 고점 대비 하락이 "
-                f"가장 클 때 {_fmt_pct(risk3y.max_drawdown_pct)}로, 적어 둔 견딜 수 있는 하락 "
+                f"가장 클 때 {_fmt_pct(risk3y.max_drawdown_pct)}로, 견딜 수 있는 하락 기준 "
                 f"{_fmt_pct(policy.drawdown_tolerance_pct, 0)}보다 커요",
                 risk3y.max_drawdown_pct,
                 policy.drawdown_tolerance_pct,
@@ -2107,7 +2353,8 @@ def violations(
                 _violation(
                     "total_risk_over_cap",
                     "warn",
-                    f"모든 손절선에 닿으면 전체의 {_fmt_pct(risk)}를 잃어 손절선 손실 한도 "
+                    f"{stop_total_left_out_ko(below_stop_count)}모든 손절선에 닿으면 전체의 "
+                    f"{_fmt_pct(risk)}를 잃어 손절선 손실 한도 "
                     f"{_fmt_pct(policy.max_total_risk_pct, 0)}를 넘어요",
                     risk,
                     policy.max_total_risk_pct,
@@ -2118,7 +2365,7 @@ def violations(
             _violation(
                 "cash_missing",
                 "info",
-                "현금을 적지 않아 비중과 주식·코인 목표를 투자한 돈 기준으로 계산했어요",
+                "현금을 적지 않아 비중과 주식·코인 목표를 가진 종목의 지금 가치로 계산했어요",
                 None,
                 None,
             )
@@ -2135,7 +2382,7 @@ def violations(
             )
         )
     for cls in ("stock", "crypto"):
-        target = classes[cls]
+        target = basis.targets[cls]
         explicit = sum(w.target_pct for w in weights if w.asset_class == cls and w.target_pct)
         if target is not None and explicit > target + EPS:
             out.append(
@@ -2248,7 +2495,8 @@ class PretradeItem:
     `effect` is whether the buy moves the check's figure away from its limit or target:
     - `position_cap`, `crypto_cap`, `total_risk`: the figure after against the figure before;
       higher is "worse", lower "better" (a stock buy with new money dilutes the coin share).
-    - `class_drift`: |after − target| against |before − target|; larger is "worse". Passing
+    - `class_drift`: |after − target| against |before − target|, both against the target after
+      the buy (a first buy of a class re-shares it, ISSUE-113); larger is "worse". Passing
       through the target to the far side is judged by that absolute distance alone.
     - `cash`: "worse" when the buy is larger than the recorded cash (a shortfall), "same"
       when the cash covers it (how low the cash class ends is the `class_drift` line's job).
@@ -2273,8 +2521,9 @@ class PretradeItem:
 @dataclass(frozen=True)
 class ClassAfter:
     """One asset class before and after the buy against its policy target (percent of the
-    base; `drift_pt = after − target`). Every figure of the cash row is None when cash is
-    not recorded; stock and crypto targets are then renormalised to the invested amount."""
+    class base, `class_basis`; `drift_pt = after − target`). Every figure of the cash row is
+    None when cash is not compared (not recorded, or no cash target set, ISSUE-109); the
+    stock and crypto rows, shares and targets alike, are then of the invested amount."""
 
     asset_class: str
     label_ko: str
@@ -2294,8 +2543,10 @@ class PretradeCheck:
     """`pretrade_check`'s answer; see its docstring for the equity basis.
 
     `new_money_krw` is the part of the buy not paid from recorded cash (all of it when cash
-    is unknown). `room_krw` is the largest buy of this symbol, from today's state, that
-    still ends at or below `cap_pct` (negative: the position is already that much above the
+    is unknown). `room_krw` is the largest buy of this symbol, from today's state, that takes
+    no weight check over (ISSUE-112): it still ends at or below `cap_pct`, coins as a whole
+    at or below the crypto cap (a coin buy), and every class inside its allowed range
+    (`room_limit` says which comes first) (negative: the position is already that much above the
     cap at today's equity; 0 with no holdings and no cash record, where any buy is 100% of
     the book; None: the cap is 100% and never binds) and `room_after_krw = room_krw −
     buy_krw`. A negative `room_after_krw` is the amount by which this buy exceeds the
@@ -2332,7 +2583,9 @@ class PretradeCheck:
       cause. A class the buy does not touch but that already sits outside its band makes
       this "over" for any amount.
     - `status_from_buy`: the worst status among the checks this buy makes worse (`effect`
-      "worse", or a status that is worse than `status_before`), same precedence; "ok" when
+      "worse", or, with the effect unknown, a status worse than `status_before`), same
+      precedence. A class line that ends outside only because a first buy re-shared the
+      targets, and that the buy brought nearer, is not one of them (ISSUE-113). "ok" when
       the buy worsens nothing that ends "warn" or "over". Checks that are "unknown" are not
       counted: this says what could be compared, the unknown lines stay in `checks`.
     - `already_outside`: how many checks were outside the policy before the buy and still
@@ -2394,6 +2647,14 @@ class PretradeCheck:
     # one sentence. None when the room is given (or the cap is 100%).
     room_withheld: str | None = None
     room_withheld_ko: str | None = None
+    # Which check the room runs into first (ISSUE-112): "position_cap", "crypto_cap" or
+    # "class_range" (the allowed range around a class target); `room_limit_ko` says it. None
+    # when there is no room figure.
+    room_limit: str | None = None
+    room_limit_ko: str | None = None
+    # How many held symbols the stop-line total after the buy leaves out because they are
+    # under their stop lines already (ISSUE-114): whoever prints the total says so there.
+    total_risk_left_out: int = 0
 
 
 def rebalance_reduces(
@@ -2409,7 +2670,7 @@ def rebalance_reduces(
     if not holdings:
         return frozenset()
     cash = _cash(cash_krw)
-    plan = construct_targets(holdings, policy, limits, cash_known=cash is not None)
+    plan = construct_targets(holdings, policy, limits, cash_known=cash is not None, cash_krw=cash)
     book = Book(cash or 0.0, {h.symbol: h.value_krw for h in holdings})
     decisions = rebalance_plan(book, plan, limits, policy.rebalance_band_pt)
     return frozenset(d.order.symbol for d in decisions if d.order.side == "sell")
@@ -2489,14 +2750,6 @@ def _require_finite(name: str, value: object) -> None:
         raise ValueError(f"{name} is not a finite number (the inputs are out of range)")
 
 
-def _limit_status(value: float, limit: float, near: float) -> CheckStatus:
-    if value > limit + PCT_TOL:
-        return "over"
-    if value > limit * near + PCT_TOL:
-        return "warn"
-    return "ok"
-
-
 def _buy_room_krw(value: float, invested: float, cash: float, cap_pct: float) -> float | None:
     """The largest further buy of a bucket worth `value` (a symbol, or all coins) that keeps
     it at or below `cap_pct` of equity, paid from `cash` first (equity unchanged) and beyond
@@ -2510,6 +2763,56 @@ def _buy_room_krw(value: float, invested: float, cash: float, cap_pct: float) ->
     if gap <= cash:
         return gap
     return (cap * invested - value) / (1.0 - cap)
+
+
+def _class_range_rooms(
+    targets: Mapping[str, float | None],
+    band: float,
+    amounts: Mapping[str, float],
+    cash: float | None,
+    asset_class: str,
+) -> list[tuple[str, float]]:
+    """For a buy into `asset_class`: per class with a target, the largest buy that leaves its
+    share inside the allowed range (`target ± band`), as `(class, won)`. The bought class
+    runs into its upper edge, every other one into its lower edge (it is diluted; recorded
+    cash is spent). `targets` are the ones after the buy, `amounts` today's stock and crypto
+    won amounts, `cash` the recorded cash when cash is a compared class, else None (the base
+    is then the invested amount, which grows by the whole buy). A class already under its
+    lower edge gives no amount: the buy does not newly take it out."""
+    invested = amounts["stock"] + amounts["crypto"]
+    spend = cash or 0.0
+    out: list[tuple[str, float]] = []
+    for cls in CLASSES:
+        target = targets[cls]
+        if target is None:
+            continue
+        if cls == asset_class:
+            upper = _buy_room_krw(amounts[cls], invested, spend, target + band)
+            if upper is not None:
+                out.append((cls, upper))
+            continue
+        low = (target - band) / 100
+        if low <= 0:
+            continue
+        if cls == "cash":
+            left = spend - low * (invested + spend)  # paid from cash, the base does not move
+        else:
+            # The share holds while cash pays, then falls as new money grows the base.
+            left = amounts[cls] / low - invested
+            if left < spend - PCT_TOL / 100 * (invested + spend):
+                continue
+        if left >= 0:
+            out.append((cls, left))
+    return out
+
+
+def _room_limit_name_ko(limit: str, cls: str) -> str:
+    return ROOM_LIMIT_NAMES_KO[limit].format(cls=CLASS_LABELS_KO[cls])
+
+
+def room_withheld_ko(reason: str, asset_class: str) -> str:
+    """Why no room is given, in one sentence (`ROOM_WITHHELD_KO`)."""
+    return ROOM_WITHHELD_KO[reason].format(cls=CLASS_LABELS_KO[asset_class])
 
 
 def pretrade_check(
@@ -2545,8 +2848,9 @@ def pretrade_check(
       unchanged (`equity_after = equity_before = holdings + cash`) and cash falls by the buy.
     - Cash not recorded (`cash_krw=None`): the app cannot know where the money comes from,
       so the buy counts as new money: `equity_before = holdings`,
-      `equity_after = holdings + buy_krw`. A caveat says so, and class targets are the
-      stock and crypto targets renormalised to the invested amount, as in `violations`.
+      `equity_after = holdings + buy_krw`. A caveat says so.
+    - The class lines have their own base (`class_basis`, as in `violations`): equity when
+      cash is recorded and the policy has a cash target, else the invested amount.
     - Cash recorded but smaller than the buy: the cash goes to zero and the shortfall counts
       as new money (`equity_after = equity_before + shortfall`), so the weights still add up
       to 100; the `cash` check is "over" and a caveat names the shortfall.
@@ -2588,6 +2892,14 @@ def pretrade_check(
       counted total alone is over the limit, else "unknown" (its `value` None), and its
       text names how many were left out (`PRETRADE_RISK_BELOW_STOP_COUNT_KO`).
 
+    The room (`room_krw`) is the smallest of three: up to the symbol cap, up to the crypto
+    cap (a coin buy), and up to the edge of the allowed range of any class (the bought one
+    from above, the diluted ones from below). Buying exactly that puts no weight line outside
+    (ISSUE-112). Not in it: a class line that a first buy of a class puts outside by
+    re-sharing the targets, the cash line (more than the recorded cash is new money), and
+    the stop-line total. With the shipped numbers a holding bought today already stands at
+    its 15% stop against an 8% limit, so that total would give a room of 0 just under the
+    limit and, being outside already, none of its own just above it.
     The room (`room_krw`, `room_after_krw`) is withheld (None, `room_withheld` names why,
     and the cap line's text says it instead of a won figure, ISSUE-097) when the bought
     symbol is under its stop line, when `reduce_symbols` (the symbols the rebalance of the
@@ -2596,7 +2908,7 @@ def pretrade_check(
     already over the crypto cap. "더 넣을 수 있는 돈" never sits beside a reason the same
     standard gives to hold back. With a cap of 100% there is no room to withhold:
     `room_withheld` is None whatever the reason. Class targets are over the classes held
-    (`held_class_targets`): a class nobody holds has no line and its target is shared out over
+    (`class_basis`): a class nobody holds has no line and its target is shared out over
     the others. A class line's state after the buy reads the classes held after it; its state
     before (and so `already_outside`) and "class_over" read the classes held today, as the
     coach diagnosis does. A first buy of a class re-shares the targets; that class's line says
@@ -2608,8 +2920,8 @@ def pretrade_check(
     Fees and taxes are not included.
 
     Checks, in this order: `position_cap`, `crypto_cap`, `class_drift` for stock, crypto and
-    (cash recorded) cash, `total_risk`, `below_stop` (only when `below_stop_before`),
-    `cash`. A symbol not held today only sets
+    (recorded, with a cash target set) cash, `total_risk`, `below_stop` (only when
+    `below_stop_before`), `cash`. A symbol not held today only sets
     `is_new_symbol` and a caveat: the policy has no rule about it. Each check carries the
     state after the buy (`status`), the state before it (`status_before`) and what the buy
     did (`effect`); `PretradeCheck` sums them up as `status`, `status_from_buy` and
@@ -2741,8 +3053,7 @@ def pretrade_check(
     crypto_before_pct = share(crypto, equity_before)
     crypto_after_pct = share(crypto_after, equity_after)
     crypto_cap = policy.max_crypto_weight_pct
-    room = _buy_room_krw(value, invested, cash_before, cap_pct)
-    room_after = None if room is None else room - buy
+    position_room = _buy_room_krw(value, invested, cash_before, cap_pct)
     crypto_room = _buy_room_krw(crypto, invested, cash_before, crypto_cap)
     crypto_room_after = (
         crypto_room - buy if crypto_room is not None and asset_class == "crypto" else None
@@ -2793,8 +3104,8 @@ def pretrade_check(
         code: str, detail: str, was: float, now: float, limit: float, subject: str
     ) -> None:
         """A check against an upper limit in percent of the base (higher is worse)."""
-        status = _limit_status(now, limit, near_share)
-        status_before = _limit_status(was, limit, near_share)
+        status = limit_status(now, limit, near_share)
+        status_before = limit_status(was, limit, near_share)
         add(
             code,
             status,
@@ -2825,7 +3136,9 @@ def pretrade_check(
         # stop (`at_stop`, the arithmetic below), but it calls that "손절선 아래" only in a
         # loss (`RuleCheck.below_stop`: price <= stop and price < average cost, ISSUE-073).
         # In profit with only the recent-high stop hit it is "고점에서 내려옴", no warning.
-        at_stop = stop_basis.price <= stop_before
+        # The rule check's own comparison, its slack included (`price <= stop * (1 + EPS)`),
+        # so a price on the stop line to the last digit is "under" on both screens.
+        at_stop = stop_basis.price <= stop_before * (1 + EPS)
         below_stop = at_stop and stop_basis.price < stop_basis.avg_cost
         caveats.append(
             PRETRADE_RISK_HELD_KO.format(cut=f"{cut:g}", trail=f"{stop_basis.trailing_drop_pct:g}")
@@ -2853,15 +3166,20 @@ def pretrade_check(
     # the buy against the classes held after it (`targets`; a buy only adds a class). An empty
     # class's target is no reason to call the others "over". "class_over" is a fact about
     # today's book, so it reads `targets_before`, the same as the class line's state before.
+    # `class_basis` gives the shares with the targets, so both have one base (ISSUE-109):
+    # without a cash target the written-down cash is out of both and has no line.
     held_before = {h.asset_class for h in holdings}
-    targets_before = held_class_targets(policy, cash is not None, held_before)
-    targets = held_class_targets(policy, cash is not None, held_before | {asset_class})
+    basis_before = class_basis(policy, stock, crypto, cash, held_before)
+    basis_after = class_basis(
+        policy,
+        stock_after,
+        crypto_after,
+        None if cash is None else cash_after,
+        held_before | {asset_class},
+    )
+    targets_before, class_before = basis_before.targets, basis_before.shares
+    targets, class_after = basis_after.targets, basis_after.shares
     band = policy.rebalance_band_pt
-    class_before: dict[str, float | None] = {
-        "stock": before.stock_pct,
-        "crypto": crypto_before_pct,
-        "cash": before.cash_pct,
-    }
     own_target, own_before = targets_before[asset_class], class_before[asset_class]
     room_withheld: str | None = None
     if below_stop or symbol in below_others:
@@ -2877,36 +3195,70 @@ def pretrade_check(
         room_withheld = "class_over"
     elif asset_class == "crypto" and crypto_before_pct > crypto_cap + PCT_TOL:
         room_withheld = "crypto_over_cap"
-    if room is None:
-        # A cap of 100% gives no room at all (nothing to withhold): no reason either, for any
-        # cause. Being under the stop line still has its own `below_stop` line.
+    # The room is the smallest of what each weight check still allows (ISSUE-112): buying
+    # exactly that takes no cap and no class range over. The stop-line total is not one of
+    # them (see the docstring). A cap of 100% gives no room at all, so there is nothing to
+    # withhold either, for any cause (being under the stop line has its own line).
+    room: float | None = None
+    room_limit: str | None = None
+    room_limit_class = asset_class
+    if position_room is None:
         room_withheld = None
-    raw_room = room
+    else:
+        room, room_limit = position_room, "position_cap"
+        if asset_class == "crypto" and crypto_room is not None and crypto_room < room:
+            room, room_limit = crypto_room, "crypto_cap"
+        for cls, amount in _class_range_rooms(
+            targets,
+            band,
+            {"stock": stock, "crypto": crypto},
+            cash_before if basis_after.cash_compared else None,
+            asset_class,
+        ):
+            if amount < room:
+                room, room_limit, room_limit_class = amount, "class_range", cls
+    if room_withheld is not None:
+        room = room_limit = None
+    room_after = None if room is None else room - buy
+    room_limit_name = (
+        "" if room_limit is None else _room_limit_name_ko(room_limit, room_limit_class)
+    )
+    room_limit_ko: str | None = None
+    if room is not None:
+        reached = room < PRETRADE_MIN_BUY_KRW
+        words = ROOM_LIMIT_REACHED_KO if reached else ROOM_LIMIT_KO
+        room_limit_ko = words.format(limit=room_limit_name)
 
     # --- symbol cap ----------------------------------------------------------------------
     detail = (
         f"{display_symbol(symbol)} 사면 비중 {_fmt_pct(weight_after)} · 최대 {cap_pct:g}% "
         f"(지금 {_fmt_pct(weight_before)})"
     )
-    if room_withheld is not None:
-        # No won figure of room; a symbol already above its cap keeps that fact (it is not
-        # a room), then the reason.
-        if raw_room is not None and _limit_status(weight_before, cap_pct, near_share) == "over":
-            detail += f" · 지금도 최대보다 {_won_excess(max(-raw_room, 0.0))} 많음"
-        detail += " · " + ROOM_WITHHELD_KO[room_withheld].format(cls=CLASS_LABELS_KO[asset_class])
-        room = room_after = None
+    # A symbol already above its cap keeps that fact: won above the cap at today's equity (not
+    # a room), then the reason when the room is withheld.
+    if position_room is not None and limit_status(weight_before, cap_pct, near_share) == "over":
+        detail += f" · 지금도 최대보다 {_won_excess(max(-position_room, 0.0))} 많음"
+        if room_withheld is not None:
+            detail += " · " + room_withheld_ko(room_withheld, asset_class)
+    elif room_withheld is not None:
+        detail += " · " + room_withheld_ko(room_withheld, asset_class)
     elif room is not None and room_after is not None:
-        # Keyed on the statuses, so the words never contradict them over float noise.
-        if _limit_status(weight_after, cap_pct, near_share) != "over":
+        # For the symbol cap keyed on the status, so the words never contradict it over float
+        # noise; for the others on the room itself, within the same tolerance.
+        fits_in = (
+            limit_status(weight_after, cap_pct, near_share) != "over"
+            if room_limit == "position_cap"
+            else room_after > -PCT_TOL / 100 * equity_after
+        )
+        if fits_in:
             # "산 뒤": the room after this buy (the screen's head line is the room before it).
-            detail += f" · 산 뒤 최대까지 {_won(room_after if room_after > 0 else 0.0)} 남음"
-        elif _limit_status(weight_before, cap_pct, near_share) == "over":
-            # Above the cap before the buy: this one is won above the cap at today's equity.
-            detail += f" · 지금도 최대보다 {_won_excess(max(-room, 0.0))} 많음"
+            up_to = "최대" if room_limit == "position_cap" else room_limit_name
+            detail += f" · 산 뒤 {up_to}까지 {_won(room_after if room_after > 0 else 0.0)} 남음"
         else:
             fits = _won(max(room, 0.0))
             excess = _won_excess(max(-room_after, 0.0))
-            detail += f" · 최대 비중 안에서 살 수 있는 금액 {fits}보다 {excess} 많음"
+            within = "최대 비중" if room_limit == "position_cap" else room_limit_name
+            detail += f" · {within} 안에서 살 수 있는 금액 {fits}보다 {excess} 많음"
     cap_line("position_cap", detail, weight_before, weight_after, cap_pct, symbol)
 
     # --- crypto cap ----------------------------------------------------------------------
@@ -2920,12 +3272,8 @@ def pretrade_check(
         "crypto",
     )
 
-    # --- class targets (`targets`, `band`, `class_before` from above) -----------------------
-    class_after: dict[str, float | None] = {
-        "stock": share(stock_after, equity_after),
-        "crypto": crypto_after_pct,
-        "cash": None if cash is None else share(cash_after, equity_after),
-    }
+    # --- class targets (`targets`, `class_before`, `class_after`, `band` from above) ---------
+    of_base = CLASS_OF_INVESTED_KO if basis_after.cash_left_out else ""
     # A first buy of a class not held today re-shares the targets (D-042 4): said once, on the
     # line of the class the buy adds, naming the targets the words after the buy read.
     retargeted = targets != targets_before
@@ -2945,17 +3293,26 @@ def pretrade_check(
             continue
         drift = now - target
         # Today's state against today's targets; a class the buy adds had no line today and
-        # counts as on its (absent) target, so the buy alone decides where it ends.
+        # counts as inside.
         drift_before = was - target_was if target_was is not None else 0.0
         inside = abs(drift) <= band + PCT_TOL
         inside_before = abs(drift_before) <= band + PCT_TOL
+        # What the buy did is measured against one target, the one after it (ISSUE-113): on a
+        # first buy of a class the two differ, and distances to two different targets do not
+        # compare (100 → 99 against 80 is nearer, not "further out than 0 from 100").
+        moved = _effect(abs(was - target), abs(drift))
+        pushed = PRETRADE_PUSHED_OUT_KO
+        if moved != "worse":
+            pushed = (
+                PRETRADE_RETARGET_OUT_BETTER_KO if moved == "better" else PRETRADE_RETARGET_OUT_KO
+            )
         classes.append(ClassAfter(cls, label, was, now, target, drift, inside, target_was))
         # Outside the band after the buy is "over", nearer the target or not: "warn" reads
         # "기준 가까움" (inside, near the limit), which an outside line is not. That the buy
         # brings it nearer is `effect` "better" and the text's tail (`_origin_note`).
         status: CheckStatus = "ok" if inside else "over"
         detail = (
-            f"{label}은 지금 {_fmt_pct(was)}, 사면 "
+            f"{of_base}{label}은 지금 {_fmt_pct(was)}, 사면 "
             f"{drift_pt_ko(drift, target, band, inside=inside)}. {band_rule_ko(band)}"
         )
         if retarget_note and cls == asset_class:
@@ -2964,13 +3321,13 @@ def pretrade_check(
             "class_drift",
             status,
             "ok" if inside_before else "over",
-            _effect(abs(drift_before), abs(drift)),
+            moved,
             detail,
             now,
             target,
             cls,
             outside=(not inside_before, not inside),
-            pushed=PRETRADE_PUSHED_OUT_KO,
+            pushed=pushed,
         )
 
     # --- stop-line risk ------------------------------------------------------------------
@@ -2981,16 +3338,24 @@ def pretrade_check(
     below_note = ""
     if below_stop and stop_basis is not None and stop_before is not None:
         fx_b = stop_basis.fx_krw
+        high_b = max(stop_basis.trailing_high, stop_basis.price)
+        trailing_stop = high_b * (1 - stop_basis.trailing_drop_pct / 100)
+        # As `rules.RuleCheck.stop_basis`: the recent high only when its stop is the higher.
+        by_high = trailing_stop > stop_basis.avg_cost * (1 - cut / 100)
+        basis_ko = STOP_BASIS_NAMES_KO["trailing" if by_high else "avg_cost"]
         if stop_moved and stop_after is not None and added_krw is not None:
             below_note = PRETRADE_RISK_STOP_MOVED_KO.format(
                 price=_won(stop_basis.price * fx_b),
                 stop=_won(stop_before * fx_b),
+                basis=basis_ko,
                 stop_after=_won(stop_after * fx_b),
                 added=_won(added_krw),
             )
         else:
             below_note = PRETRADE_RISK_BELOW_STOP_KO.format(
-                price=_won(stop_basis.price * fx_b), stop=_won(stop_before * fx_b)
+                price=_won(stop_basis.price * fx_b),
+                stop=_won(stop_before * fx_b),
+                basis=basis_ko,
             )
     now_tail = (
         f" (지금 {_fmt_pct(risk_before)} · 한도 {risk_cap:g}%)" if risk_before is not None else ""
@@ -3035,8 +3400,8 @@ def pretrade_check(
         # total it cannot be "ok" nor "warn" (ISSUE-097): only an over-the-limit total of
         # the rest is known for sure, anything else is "unknown" with no figure beside it.
         risk_after = (risk_before / 100.0 * invested + added_krw) / invested_after * 100
-        risk_status = _limit_status(risk_after, risk_cap, near_share)
-        risk_status_before = _limit_status(risk_before, risk_cap, near_share)
+        risk_status = limit_status(risk_after, risk_cap, near_share)
+        risk_status_before = limit_status(risk_before, risk_cap, near_share)
         if left_out_after and risk_status != "over":
             risk_status = "unknown"
         if left_out_before and risk_status_before != "over":
@@ -3057,7 +3422,10 @@ def pretrade_check(
             "total_risk",
             risk_status,
             risk_status_before,
-            _effect(risk_before, risk_after),
+            # The bought symbol's own loss left out (price at or under its stop): only the base
+            # grew, so the share falls without the risk falling, and no direction is said
+            # (ISSUE-114).
+            "unknown" if at_stop and not stop_moved else _effect(risk_before, risk_after),
             detail,
             None if risk_status == "unknown" else risk_after,
             risk_cap,
@@ -3085,8 +3453,10 @@ def pretrade_check(
             None,
         )
         caveats.append(PRETRADE_CASH_UNKNOWN_KO)
-        caveats.append(CASH_UNKNOWN_TARGET_NOTE_KO)
+        caveats.append(_cash_left_out_note(policy))
     else:
+        if basis_after.cash_left_out:
+            caveats.append(CASH_NO_TARGET_NOTE_KO)
         shortfall = new_money
         if shortfall > EPS:
             # The sentence already says the buy is larger than the cash: no tail is added.
@@ -3124,7 +3494,11 @@ def pretrade_check(
         c.status
         for c in checks
         if c.status != "unknown"
-        and (c.effect == "worse" or _STATUS_RANK[c.status] > _STATUS_RANK[c.status_before])
+        and (
+            c.effect == "worse"
+            # No direction known (the state before could not be compared): the status decides.
+            or (c.effect == "unknown" and _STATUS_RANK[c.status] > _STATUS_RANK[c.status_before])
+        )
     ]
 
     result = PretradeCheck(
@@ -3175,10 +3549,11 @@ def pretrade_check(
         stop_price_after=stop_after,
         room_withheld=room_withheld,
         room_withheld_ko=(
-            None
-            if room_withheld is None
-            else ROOM_WITHHELD_KO[room_withheld].format(cls=CLASS_LABELS_KO[asset_class])
+            None if room_withheld is None else room_withheld_ko(room_withheld, asset_class)
         ),
+        room_limit=room_limit,
+        room_limit_ko=room_limit_ko,
+        total_risk_left_out=left_out_after,
     )
     # The last line of defence: amounts large enough to overflow must not come back as inf
     # or NaN (strict JSON refuses both), whatever path produced them.
@@ -4075,23 +4450,36 @@ def matching_preset(policy: Policy, rules: "RuleSettings", settings: "Settings")
 
 
 def preset_summary_ko(name: str, settings: "Settings") -> str:
-    """One line in won for the preset's two main numbers: "한 종목은 전체의 최대 20%, 산 값
-    (평균단가)보다 15% 내리면 다시 생각해 보기(100만원어치가 85만원이 될 때)"."""
+    """One line for the preset's symbol cap and both stop distances, the first in won: "한
+    종목은 전체의 최대 20%, 산 값보다 15% 내리거나(100만원어치가 85만원) 최근 고점보다 20%
+    내리면 다시 생각해 보기". The stop line is the higher of the two (ISSUE-121)."""
     p = resolved_preset(name, settings)
     left = won_ko(1_000_000 * (1 - p.cut_loss_pct / 100))
     return (
-        f"한 종목은 전체의 최대 {p.max_position_weight_pct:g}%, 산 값(평균단가)보다 "
-        f"{p.cut_loss_pct:g}% 내리면 다시 생각해 보기(100만원어치가 {left}이 될 때)"
+        f"한 종목은 전체의 최대 {p.max_position_weight_pct:g}%, 산 값보다 {p.cut_loss_pct:g}% "
+        f"내리거나(100만원어치가 {left}) 최근 고점보다 {p.trailing_drop_pct:g}% 내리면 "
+        "다시 생각해 보기"
     )
 
 
 def preset_crypto_summary_ko(name: str, settings: "Settings") -> str:
-    """The coin line of a preset: the coin cap and the coin stop-loss distance."""
+    """The coin line of a preset: the coin cap and the two coin stop distances."""
     p = resolved_preset(name, settings)
-    cut = p.crypto_cut_loss_pct if p.crypto_cut_loss_pct is not None else p.cut_loss_pct
+    cut, trail = preset_crypto_stops(p)
     return (
-        f"코인은 합쳐서 전체의 최대 {p.max_crypto_weight_pct:g}%, 산 값보다 {cut:g}% 내리면 "
-        f"다시 생각해 보기"
+        f"코인은 합쳐서 전체의 최대 {p.max_crypto_weight_pct:g}%, 산 값보다 {cut:g}% 내리거나 "
+        f"최근 고점보다 {trail:g}% 내리면 다시 생각해 보기"
+    )
+
+
+def preset_crypto_stops(p: Preset) -> tuple[float, float]:
+    """The two stop distances a coin gets under `p` (from the average cost, from the recent
+    high): the coin's own, else the stock's."""
+    return (
+        p.crypto_cut_loss_pct if p.crypto_cut_loss_pct is not None else p.cut_loss_pct,
+        p.crypto_trailing_drop_pct
+        if p.crypto_trailing_drop_pct is not None
+        else p.trailing_drop_pct,
     )
 
 
@@ -4115,6 +4503,24 @@ __all__ = [
     "drift_pt_ko",
     "band_rule_ko",
     "held_class_targets",
+    "ClassBasis",
+    "class_basis",
+    "cash_is_compared",
+    "CASH_NO_TARGET_NOTE_KO",
+    "CASH_KEPT_NOTE_KO",
+    "CASH_KEPT_SYMBOL_TARGET_NOTE_KO",
+    "CLASS_OF_INVESTED_KO",
+    "PRETRADE_RETARGET_OUT_BETTER_KO",
+    "PRETRADE_RETARGET_OUT_KO",
+    "REBALANCE_NOTHING_TO_REDUCE_KO",
+    "REBALANCE_WITHIN_CLASS_KO",
+    "ROOM_LIMIT_KO",
+    "ROOM_LIMIT_NAMES_KO",
+    "ROOM_LIMIT_REACHED_KO",
+    "STOP_TOTAL_LEFT_OUT_KO",
+    "rebalance_notes",
+    "room_withheld_ko",
+    "stop_total_left_out_ko",
     "rebalance_reduces",
     "ROOM_WITHHELD_KO",
     "PRETRADE_BELOW_STOP_HEAD_KO",

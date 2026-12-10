@@ -17,7 +17,7 @@ export function GuruOverlap({ name, overlaps, missing }: { name: string; overlap
   return (
     <div className="space-y-4">
       <div>
-        <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-ink-2" aria-label="범례">
+        <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[13px] text-ink-2" aria-label="범례">
           <span className="flex items-center gap-1.5">
             <span aria-hidden="true" className="inline-block h-2.5 w-4 rounded-sm" style={{ background: MINE }} />
             내 비중
@@ -37,7 +37,7 @@ export function GuruOverlap({ name, overlaps, missing }: { name: string; overlap
                   <Link to={`/assets/${encodeURIComponent(o.symbol)}`} className="font-semibold text-ink hover:underline">
                     {displaySymbol(o.symbol)}
                   </Link>
-                  <span className="truncate text-xs text-muted" data-company-name="">
+                  <span className="truncate text-[13px] text-muted" data-company-name="">
                     {o.name}
                   </span>
                 </div>
@@ -50,7 +50,7 @@ export function GuruOverlap({ name, overlaps, missing }: { name: string; overlap
       </div>
       {missing.length > 0 && (
         <div>
-          <div className="mb-1.5 text-xs text-ink-2">
+          <div className="mb-1.5 text-[13px] text-ink-2">
             {name}의 상위 10종목 중 내게 없는 것 <span className="text-muted">(비중 순)</span>
           </div>
           <ul className="flex flex-wrap gap-1.5" aria-label={`${name}의 상위 종목 중 내게 없는 것`}>
@@ -59,15 +59,16 @@ export function GuruOverlap({ name, overlaps, missing }: { name: string; overlap
                 {m.symbol ? (
                   <Link
                     to={`/assets/${encodeURIComponent(m.symbol)}`}
-                    className="inline-flex items-center gap-1 rounded-full bg-fill px-2.5 py-1 text-xs font-medium text-ink hover:bg-hover"
+                    className="inline-flex items-center gap-1 rounded-full bg-fill px-2.5 py-1 text-[13px] font-medium text-ink hover:bg-hover"
                     title={m.name}
+                    data-external-attr="title"
                   >
                     {displaySymbol(m.symbol)}
                     <span className="num font-normal text-muted">{pct(m.weight_pct)}</span>
                   </Link>
                 ) : (
                   <span
-                    className="inline-flex items-center gap-1 rounded-full bg-fill px-2.5 py-1 text-xs text-ink-2"
+                    className="inline-flex items-center gap-1 rounded-full bg-fill px-2.5 py-1 text-[13px] text-ink-2"
                     title="티커가 없는 종목 (사모·현금 등)"
                   >
                     {/* A company a fund holds, skipped by the screen check's provider-name count. */}
@@ -88,7 +89,7 @@ export function GuruOverlap({ name, overlaps, missing }: { name: string; overlap
 function WeightBar({ label, value, max, color }: { label: string; value: number; max: number; color: string }) {
   const width = `${Math.max(1, Math.min(100, (value / max) * 100))}%`
   return (
-    <div className="mt-1 flex items-center gap-2 text-xs">
+    <div className="mt-1 flex items-center gap-2 text-[13px]">
       <div className="h-2 flex-1 overflow-hidden rounded-sm bg-fill" role="img" aria-label={`${label} ${pct(value)}`}>
         <div className="h-full rounded-sm" style={{ width, background: color }} />
       </div>

@@ -1,0 +1,23 @@
+{
+  "about": "Names of screens, lists and figures that were renamed or removed (plan N, ISSUE-100/105/106/115). No sentence that reaches a screen may use one. The one list for both sides: backend/tests/test_old_words.py scans backend/app with it, src/lib/sourceWords.test.ts scans src. Only tests read this file, so it is in neither the bundle nor the server. When a screen or a figure is renamed, add the old name here.",
+  "words": [
+    { "old": "내 자산 자세히", "now": "내 돈 자세히" },
+    { "old": "이번 주 목록", "now": "홈의 '지금 확인할 것'" },
+    { "old": "이번 주 볼 것", "now": "홈의 '지금 확인할 것'" },
+    { "old": "공부 페이지", "now": "배우기" },
+    { "old": "공부 화면", "now": "배우기" },
+    { "old": "배우기 화면", "now": "배우기" },
+    { "old": "코치 화면", "now": "내 기준 / 내 돈 자세히 / 이번 달 돌아보기" },
+    { "old": "코치 페이지", "now": "내 기준 / 내 돈 자세히 / 이번 달 돌아보기" },
+    { "old": "규칙 화면", "now": "내 기준 / 종목 화면의 '기준으로 보면'" },
+    { "old": "규칙 페이지", "now": "내 기준 / 종목 화면의 '기준으로 보면'" },
+    { "old": "내 규칙 점검", "now": "종목 화면의 '기준으로 보면'" },
+    { "old": "손절 시 손실액", "now": "손절 시 손실" },
+    { "old": "총자산", "now": "총 자산" },
+    { "old": "투자금", "now": "투자원금 (넣은 돈) / 총 자산 (지금 가치)" },
+    { "old": "투자한 돈", "now": "가진 종목의 지금 가치 (넣은 돈이면 투자원금)" },
+    { "old": "총손익", "now": "지금까지 손익" },
+    { "old": "총 손익", "now": "지금까지 손익" },
+    { "old": "%포인트", "now": "두 비중을 나란히 (목표 20%, 지금 15%)" }
+  ]
+}

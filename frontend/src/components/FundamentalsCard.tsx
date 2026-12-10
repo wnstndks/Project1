@@ -3,7 +3,8 @@ import { useState } from 'react'
 import type { Fundamentals } from '../api/client'
 import { useFundamentals } from '../api/hooks'
 import {
-  currencyMismatchNote,
+  cardNotes,
+  epsSourceNote,
   FUNDAMENTALS_INTRO_KO,
   FUNDAMENTALS_TITLE_KO,
   metricSections,
@@ -66,20 +67,23 @@ function Body({ d }: { d: Fundamentals }) {
   if (!d.supported) return <p className="text-sm text-ink-2">{UNSUPPORTED_KO}</p>
   if (d.as_of === null) return <p className="text-sm text-ink-2">{NO_FIGURES_KO}</p>
   const profile = profileLine(d)
+  const epsNote = epsSourceNote(d)
   return (
     <div className="space-y-5">
       <div>
         {profile && <p className="text-[15px] font-medium text-ink">{profile}</p>}
-        <p className="mt-1 text-xs text-muted">{FUNDAMENTALS_INTRO_KO}</p>
+        <p className="mt-1 text-[13px] text-muted">{FUNDAMENTALS_INTRO_KO}</p>
       </div>
       {d.stale && (
-        <p role="status" className="rounded-xl bg-fill px-3 py-2 text-xs text-ink-2">
+        <p role="status" className="rounded-xl bg-fill px-3 py-2 text-[13px] text-ink-2">
           {STALE_NOTE_KO}
         </p>
       )}
-      {d.notes.includes('currency_mismatch') && (
-        <p className="rounded-xl bg-fill px-3 py-2 text-xs text-ink-2">{currencyMismatchNote(d.currency)}</p>
-      )}
+      {cardNotes(d).map((n) => (
+        <p key={n} className="rounded-xl bg-fill px-3 py-2 text-[13px] text-ink-2">
+          {n}
+        </p>
+      ))}
       {metricSections(d).map((section) => (
         <section key={section.title} aria-label={section.title}>
           <h3 className="text-[13px] font-semibold text-muted">{section.title}</h3>
@@ -100,9 +104,12 @@ function Body({ d }: { d: Fundamentals }) {
           </p>
         </Disclosure>
       )}
-      <p className="text-xs text-muted">
-        {sourceLine(d)}. {d.disclaimer_ko}
-      </p>
+      <div className="text-[13px] text-muted">
+        {epsNote && <p>{epsNote}</p>}
+        <p>
+          {sourceLine(d)}. {d.disclaimer_ko}
+        </p>
+      </div>
     </div>
   )
 }
@@ -114,8 +121,8 @@ function MetricLine({ row }: { row: MetricRow }) {
       label={
         <>
           {row.label}
-          <span className="mt-0.5 block text-xs text-muted">{row.meaning}</span>
-          {row.note && <span className="mt-0.5 block text-xs text-ink-2">{row.note}</span>}
+          <span className="mt-0.5 block text-[13px] text-muted">{row.meaning}</span>
+          {row.note && <span className="mt-0.5 block text-[13px] text-ink-2">{row.note}</span>}
         </>
       }
       value={<span className="whitespace-nowrap text-ink">{row.value}</span>}
@@ -142,7 +149,7 @@ function Statements({ d }: { d: Fundamentals }) {
           <table className="num mt-2 w-full text-[13px]">
             <caption className="sr-only">{STATEMENT_TITLE_KO}</caption>
             <thead>
-              <tr className="text-xs text-muted">
+              <tr className="text-[13px] text-muted">
                 <th scope="col" className="py-1.5 pr-2 text-left font-medium">
                   {STATEMENT_PERIOD_HEADER_KO[period]}
                 </th>
@@ -168,7 +175,7 @@ function Statements({ d }: { d: Fundamentals }) {
               ))}
             </tbody>
           </table>
-          <p className="mt-2 text-xs text-muted">{statementUnitNote(d.currency)}</p>
+          <p className="mt-2 text-[13px] text-muted">{statementUnitNote(d.currency)}</p>
         </>
       )}
     </section>

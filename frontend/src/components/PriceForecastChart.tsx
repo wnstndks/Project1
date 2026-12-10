@@ -250,7 +250,7 @@ export function PriceForecastChart({ bars, prevClose, ma, horizons = [], avgCost
         </ResponsiveContainer>
       </div>
       <ChartLegend items={legend} />
-      {noDirection && <p className="mt-2 text-xs text-muted">{NO_DIRECTION_NOTE}</p>}
+      {noDirection && <p className="mt-2 text-[13px] text-muted">{NO_DIRECTION_NOTE}</p>}
     </div>
   )
 }
@@ -272,7 +272,7 @@ export function PriceTooltipContent({ row, ma, format }: { row: Row; ma: MaLine[
   const forecast = row.close === undefined
   const pct = (v: number) => formatPct(v, true, 1)
   return (
-    <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
+    <div className="rounded-lg border border-line bg-surface px-3 py-2 text-[13px] shadow-sm">
       <div className="mb-1 text-muted">{forecast ? `${date} 예측` : date}</div>
       {forecast ? (
         <>

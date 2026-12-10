@@ -232,12 +232,16 @@ def forbidden_reason(path: str) -> str | None:
 
 ISSUES_FILE = "docs/dev/ISSUES.md"
 ISSUE_FIELDS = ("현상", "원인", "근거", "해결", "검증")
-_ISSUE_HEAD = re.compile(r"^### \[ISSUE-(\d+)\]")
+_ISSUE_HEAD = re.compile(r"^### \[ISSUE-(\d{3,})\] \S")
+# A heading meant as an issue head in any other shape: no brackets, another level, two spaces,
+# another hyphen (U+2011 …) or none, lower case. It would not count as a section, so its own
+# missing lines would go unseen.
+_ISSUE_HEAD_LIKE = re.compile(r"^\s*#+\W*ISSUE\W{0,3}\d", re.IGNORECASE)
 _SECTION_END = re.compile(r"^#{1,3} ")
 _ISSUE_FIELD = re.compile(r"^- (현상|원인|근거|해결|검증)(?:\([^)]*\))?:")
-# Sections written before the format was fixed (October 2026), with why they may differ.
-# Checked against the whole file on 2026-12-04. A section from 2026-11 on never goes here:
-# fix the section instead.
+# Sections written before the format was fixed (October 2026) that may hold two 원인 lines, with
+# why; every other rule applies to them too. Checked against the whole file on 2026-12-04. A
+# section from 2026-11 on never goes here: fix the section instead.
 ISSUES_FORMAT_EXCEPTIONS: dict[int, str] = {
     39: "2026-10-22: 원인을 '확인된 부분'과 '가설' 두 줄로 나눠 적음",
     40: "2026-10-23: 원인을 '확인'과 '가설' 두 줄로 나눠 적음",
@@ -248,19 +252,28 @@ def issues_structure_problems(text: str) -> list[str]:
     """Each section `### [ISSUE-n] title` holds one `- 현상` → `- 원인` → `- 근거` → `- 해결`
     → `- 검증` line, in that order (a parenthesised tail such as `- 원인(가설):` is allowed,
     other `- …` lines may sit between), and the numbers rise through the file without a
-    repeat. Returns one Korean line per problem, empty when the file is in shape."""
+    repeat. A heading that names an issue in any other shape is a problem of its own, and so is
+    a file without a single section. Returns one Korean line per problem, empty when the file
+    is in shape."""
     problems: list[str] = []
     sections: list[tuple[int, list[str]]] = []
     current: list[str] | None = None
-    for line in text.splitlines():
+    for lineno, line in enumerate(text.removeprefix("﻿").splitlines(), start=1):
         head = _ISSUE_HEAD.match(line)
         if head:
             current = []
             sections.append((int(head.group(1)), current))
+        elif _ISSUE_HEAD_LIKE.match(line):
+            current = None
+            problems.append(
+                f"ISSUES.md 절 구조: {lineno}번째 줄 머리 모양이 다름(### [ISSUE-번호] 제목)"
+            )
         elif _SECTION_END.match(line):
             current = None
         elif current is not None:
             current.append(line)
+    if not sections:
+        problems.append("ISSUES.md 절 구조: 절이 0개")
     previous: int | None = None
     seen: set[int] = set()
     for number, body in sections:
@@ -273,9 +286,9 @@ def issues_structure_problems(text: str) -> list[str]:
             )
         seen.add(number)
         previous = number if previous is None else max(previous, number)
-        if number in ISSUES_FORMAT_EXCEPTIONS:
-            continue
         fields = [m.group(1) for m in map(_ISSUE_FIELD.match, body) if m]
+        if number in ISSUES_FORMAT_EXCEPTIONS and fields[1:3] == ["원인", "원인"]:
+            del fields[2]
         for field_name in ISSUE_FIELDS:
             count = fields.count(field_name)
             if count != 1:
@@ -283,6 +296,31 @@ def issues_structure_problems(text: str) -> list[str]:
         if all(fields.count(f) == 1 for f in ISSUE_FIELDS) and fields != list(ISSUE_FIELDS):
             order = [f for f in fields if f in ISSUE_FIELDS]
             problems.append(f"ISSUES.md 절 구조: {name} 줄 순서 {'→'.join(order)}")
+    return problems
+
+
+def issues_file_problems(repo: Path) -> list[str] | None:
+    """`issues_structure_problems` of ISSUES.md as the working tree holds it and, when this
+    commit changes it, as the index holds it (what `git commit` records). None when the
+    repository has no such file; a file this change deletes is a problem."""
+    in_head = bool(_names(git(repo, "ls-tree", "--name-only", "-z", "HEAD", ISSUES_FILE)))
+    staged = bool(git(repo, "diff", "--cached", "--name-only", "HEAD", "--", ISSUES_FILE))
+    versions = [(_version_bytes(repo, WORKTREE, ISSUES_FILE), "")]
+    if staged:
+        versions.append((_version_bytes(repo, INDEX, ISSUES_FILE), "  [스테이지된 내용]"))
+    if not in_head and all(data is None for data, _ in versions):
+        return None
+    problems: list[str] = []
+    for data, tag in versions:
+        if data is None:
+            found = ["ISSUES.md 절 구조: 파일이 지워짐"]
+        else:
+            # PowerShell 5.1 `>` writes UTF-16; a BOM is dropped by the check itself.
+            utf16 = content_kind(data[:SNIFF_BYTES]) == "utf16"
+            found = issues_structure_problems(
+                data.decode("utf-16" if utf16 else "utf-8", "replace")
+            )
+        problems += [p + tag for p in found if p not in problems]
     return problems
 
 
@@ -315,11 +353,8 @@ def hygiene(repo: Path) -> Report:
     if untracked:
         report.lines.append(f"추적 안 된 새 파일 {len(untracked)}개:")
         report.lines.extend(f"  {p}" for p in sorted(untracked))
-    issues_file = repo / ISSUES_FILE
-    issue_problems: list[str] = []
-    if issues_file.is_file():
-        issue_problems = issues_structure_problems(issues_file.read_text("utf-8", "replace"))
-        report.lines.extend(issue_problems)
+    issue_problems = issues_file_problems(repo)
+    report.lines.extend(issue_problems or [])
     report.ok = not bad and not root_strays and not issue_problems
     report.summary = ", ".join(
         [
@@ -327,7 +362,7 @@ def hygiene(repo: Path) -> Report:
             f"루트의 새 파일 {len(root_strays)}개",
             f"추적 안 된 새 파일 {len(untracked)}개",
             f"ISSUES.md 절 구조 위반 {len(issue_problems)}개"
-            if issues_file.is_file()
+            if issue_problems is not None
             else "ISSUES.md 없음(절 구조 검사 건너뜀)",
         ]
     )

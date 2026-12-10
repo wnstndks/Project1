@@ -114,7 +114,7 @@ function ProjectionView({ a }: { a: Assumptions }) {
             />
             <NumberField label="목표 금액 (억원, 선택)" value={form.target} onChange={set('target')} min={0} step="0.1" />
           </div>
-          <p className="text-xs text-muted">
+          <p className="text-[13px] text-muted">
             기대수익률 기본값은 보수적인 장기 가정입니다(과거 평균은 기간에 따라 크게 달라 그대로 쓰지 않습니다).
             변동성과 주식·코인 상관관계({a.correlation.toFixed(2)})는 보유 종목의 과거 {a.lookback_years}년 월간
             데이터에서 계산했습니다. 환율은 현재 값으로 고정합니다.
@@ -189,7 +189,7 @@ function Results({ data, hasTarget, usdKrw }: { data: ProjectionResult; hasTarge
           />
         }
       >
-        <ul className="mb-3 flex flex-wrap gap-4 text-xs text-ink-2" aria-label="범례">
+        <ul className="mb-3 flex flex-wrap gap-4 text-[13px] text-ink-2" aria-label="범례">
           <LegendItem swatch={<span className="inline-block h-2.5 w-4 rounded-sm bg-[var(--series-1)] opacity-20" />}>
             {bandLabel()}
           </LegendItem>
@@ -242,11 +242,11 @@ function Results({ data, hasTarget, usdKrw }: { data: ProjectionResult; hasTarge
         </div>
 
         <details className="mt-4 text-sm">
-          <summary className="cursor-pointer text-xs text-muted">연도별 표 보기</summary>
+          <summary className="cursor-pointer text-[13px] text-muted">연도별 표 보기</summary>
           <div className={`${CARD_BLEED} mt-2 overflow-x-auto`}>
             <table className="num w-full min-w-[560px]">
               <thead>
-                <tr className="border-b border-line text-right text-xs text-muted">
+                <tr className="border-b border-line text-right text-[13px] text-muted">
                   <th className={`${CARD_PX} py-2 text-left font-medium`}>연도</th>
                   <th className="px-3 py-2 font-medium">총 납입</th>
                   <th className="px-3 py-2 font-medium">운 나쁜 경우</th>
@@ -294,7 +294,7 @@ function BandTooltip({ active, payload, format }: TooltipContentProps & { format
     </div>
   )
   return (
-    <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
+    <div className="rounded-lg border border-line bg-surface px-3 py-2 text-[13px] shadow-sm">
       <div className="mb-1 text-muted">{r.year}년 후</div>
       {line('운 좋은 경우', r.band[1])}
       {line('예상 중간값', r.p50, true)}
@@ -315,7 +315,7 @@ function NumberField({ label, value, onChange, hint, ...rest }: {
 }) {
   return (
     <label className="block">
-      <span className="mb-1 block text-xs text-muted">{label}</span>
+      <span className="mb-1 block text-[13px] text-muted">{label}</span>
       <input
         type="number"
         inputMode="decimal"
@@ -324,7 +324,7 @@ function NumberField({ label, value, onChange, hint, ...rest }: {
         onChange={(e) => onChange(e.target.value)}
         {...rest}
       />
-      {hint && <span className="mt-1 block text-[11px] text-muted">{hint}</span>}
+      {hint && <span className="mt-1 block text-[13px] text-muted">{hint}</span>}
     </label>
   )
 }

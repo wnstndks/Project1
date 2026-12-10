@@ -108,7 +108,7 @@ describe('Term with the server glossary', () => {
     term_id: 'weight',
     example_kind: 'concentration',
     available: true,
-    lines_ko: ['가장 큰 종목 AAA가 내 투자의 30%예요.', '내 기준의 한 종목 최대 비중은 20%예요.'],
+    lines_ko: ['가장 큰 종목 AAA이 내 투자의 30%예요.', '지금 점검 기준의 한 종목 최대 비중은 20%예요.'],
     caveat_ko: null,
     reason_ko: null,
   }

@@ -25,7 +25,10 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Literal
 
+from app.strategy.caps import limit_status
 from app.strategy.coach import (
+    CLASS_LABELS_KO,
+    CLASSES,
     EPS,
     Exposure,
     Flag,
@@ -35,6 +38,7 @@ from app.strategy.coach import (
     Policy,
     TradeView,
     _num,
+    class_basis,
     concentration,
     date_estimated_note_ko,
     day_unit_ko,
@@ -42,6 +46,7 @@ from app.strategy.coach import (
     exposure,
     imported_note_ko,
     is_imported,
+    stop_total_left_out_ko,
     weights,
 )
 
@@ -106,7 +111,9 @@ IMPORTED_ONLY_KO = (
     "않아요. 앞으로 직접 기록한 거래가 쌓이면 볼 수 있어요"
 )
 FX_MISSING_SKIPPED_KO = "환율이 없어 비용 계산에서 뺀 거래 {n}건"
-CASH_NOT_COMPARED_KO = "현금은 적지 않아 비교에서 뺐어요(주식·코인은 투자한 돈 기준)"
+CASH_NOT_COMPARED_KO = "현금은 적지 않아 비교에서 뺐어요(주식·코인은 가진 종목 안에서의 비중)"
+# A cash target of 0 is "no cash target set" (`coach.cash_is_compared`, ISSUE-109).
+CASH_NO_TARGET_KO = "현금은 목표를 정하지 않아 비교에서 뺐어요(주식·코인은 가진 종목 안에서의 비중)"
 
 # Evidence line templates. Numbers only; the UI appends "표본 N건" from `EvidenceLine.n`.
 TOP1_LINE_KO = "가장 큰 종목 {sym} 비중 {pct}% (한 종목 최대 비중 {cap}%)"
@@ -167,8 +174,9 @@ TRIP_MEDIAN_LINE_KO = "닫힌 포지션 {n}개의 중간 보유 기간 {d}일"
 SHORT_TRIPS_LINE_KO = "{k}개는 {days}일 안에 정리"
 OPEN_POSITIONS_LINE_KO = "지금 들고 있는 {detail}"
 OPEN_POSITION_DETAIL_KO = "{sym} {days}일째"
-CLASS_LINE_KO = "주식 {a}% (목표 {b}%) · 코인 {c}% (목표 {d}%)"
-CASH_CLASS_SUFFIX_KO = " · 현금 {e}% (목표 {f}%)"
+# One class against its target; the line joins the classes compared with " · " (a class nobody
+# holds, or cash without a target, is not in it).
+CLASS_PART_KO = "{cls} {a}% (목표 {b}%)"
 CLASS_CURRENT_LINE_KO = "지금 주식 {a}% · 코인 {c}%"
 
 
@@ -686,9 +694,9 @@ def concentration_evidence(
     enough = n >= th.min_holdings_for_effective_n
     strong = top.weight_pct > cap + 10.0 + EPS or (enough and conc.effective_n < th.effective_n[1])
     some = (
-        top.weight_pct > cap + EPS
+        limit_status(top.weight_pct, cap) == "over"
         or (enough and conc.effective_n < th.effective_n[0])
-        or exp.crypto_pct > policy.max_crypto_weight_pct + EPS
+        or limit_status(exp.crypto_pct, policy.max_crypto_weight_pct) == "over"
     )
     severity = max(
         top.weight_pct / cap if cap > 0 else 0.0,
@@ -715,13 +723,18 @@ def class_drift_evidence(
     th: SkillThresholds = DEFAULT_THRESHOLDS,
     *,
     holdings_count: int | None = None,
+    held_classes: Collection[str] | None = None,
 ) -> SkillEvidence:
     """Today's asset-class shares against the policy targets. Without a saved policy the
     item is `insufficient` with `NO_TARGET_CHOSEN_KO` (the defaults are not a target the
     user picked); without exposure (nothing held) it is `insufficient` with no caveat but
-    that one. `policy_set` must mean a saved policy row, not the defaults. When no cash record
-    exists the stock/crypto targets are renormalised to the invested amount, as the coach's
-    own `class_drift` violation does, and cash is left out of the comparison. Drift beyond
+    that one. `policy_set` must mean a saved policy row, not the defaults.
+
+    Shares and targets come from `coach.class_basis`, the same as the coach's own
+    `class_drift` violation, the before-buy check and the rebalance (ISSUE-110): a class
+    nobody holds is not in the line, and without a cash record or a cash target the shares
+    are of the invested amount and cash is left out, which the line says. `held_classes` are
+    the classes held; without it, the ones with a share above 0. Drift beyond
     `rebalance_band_pt × drift_pt_factor` is `some`, beyond twice that `strong`.
 
     The sample of a today's-state item is the number of holdings: pass `holdings_count` and
@@ -731,13 +744,30 @@ def class_drift_evidence(
     day = _check_today(today)
     code = "class_drift"
     count = None if holdings_count is None else _count("holdings_count", holdings_count)
-    if not policy_set or exposure is None:
+    basis = (
+        None
+        if exposure is None
+        else class_basis(
+            policy, exposure.stock_pct, exposure.crypto_pct, exposure.cash_pct, held_classes
+        )
+    )
+    compared = (
+        []
+        if basis is None
+        else [
+            (cls, share, target)
+            for cls in CLASSES
+            if (share := basis.shares[cls]) is not None
+            and (target := basis.targets[cls]) is not None
+        ]
+    )
+    if not policy_set or basis is None or not compared:
         lines: list[EvidenceLine] = []
-        if exposure is not None:
+        if basis is not None and not policy_set:
             lines.append(
                 EvidenceLine(
                     CLASS_CURRENT_LINE_KO.format(
-                        a=_pct(exposure.stock_pct), c=_pct(exposure.crypto_pct)
+                        a=_pct(basis.shares["stock"] or 0.0), c=_pct(basis.shares["crypto"] or 0.0)
                     ),
                     n=count,
                 )
@@ -752,24 +782,14 @@ def class_drift_evidence(
             lines=lines,
             caveat_ko=None if policy_set else NO_TARGET_CHOSEN_KO,
         )
-    cash_known = exposure.cash_pct is not None
-    if cash_known:
-        t_stock, t_crypto = policy.target_stock_pct, policy.target_crypto_pct
-    else:
-        invested = policy.target_stock_pct + policy.target_crypto_pct
-        t_stock = policy.target_stock_pct / invested * 100 if invested > 0 else 0.0
-        t_crypto = policy.target_crypto_pct / invested * 100 if invested > 0 else 0.0
-    drifts = [abs(exposure.stock_pct - t_stock), abs(exposure.crypto_pct - t_crypto)]
-    text = CLASS_LINE_KO.format(
-        a=_pct(exposure.stock_pct), b=_pct(t_stock), c=_pct(exposure.crypto_pct), d=_pct(t_crypto)
-    )
-    if cash_known:
-        drifts.append(abs((exposure.cash_pct or 0.0) - policy.target_cash_pct))
-        text += CASH_CLASS_SUFFIX_KO.format(
-            e=_pct(exposure.cash_pct or 0.0), f=_pct(policy.target_cash_pct)
-        )
-    else:
-        text += " · " + CASH_NOT_COMPARED_KO
+    drifts = [abs(share - target) for _, share, target in compared]
+    parts = [
+        CLASS_PART_KO.format(cls=CLASS_LABELS_KO[cls], a=_pct(share), b=_pct(target))
+        for cls, share, target in compared
+    ]
+    if not basis.cash_compared:
+        parts.append(CASH_NOT_COMPARED_KO if policy.target_cash_pct > EPS else CASH_NO_TARGET_KO)
+    text = " · ".join(parts)
     n = len(drifts) if count is None else count
     worst = max(drifts)
     band = policy.rebalance_band_pt * _num("drift_pt_factor", th.drift_pt_factor, lo=0.0)
@@ -795,11 +815,14 @@ def oversizing_evidence(
     window_start: date,
     today: date,
     th: SkillThresholds = DEFAULT_THRESHOLDS,
+    *,
+    total_risk_left_out: int = 0,
 ) -> SkillEvidence:
     """Buys in the window after which the symbol's cost-basis share exceeded the policy's
     position cap. n = buys with a share (not the first money in) that are not excluded. A
     `total_risk_pct` above the policy cap always adds a line and, once the sample reaches
-    `min_sample`, makes the item at least `some` (a thin record stays `insufficient`).
+    `min_sample`, makes the item at least `some` (a thin record stays `insufficient`); the
+    line names the `total_risk_left_out` holdings that total leaves out (ISSUE-114).
     Imported buys (`BuySizing.imported`) are in neither n nor the largest-buy line — a
     snapshot is not a sizing decision — and the caveat counts them; later buys still see
     the imported cost in the amount invested before them."""
@@ -847,7 +870,8 @@ def oversizing_evidence(
         if risk > policy.max_total_risk_pct + EPS:
             lines.append(
                 EvidenceLine(
-                    TOTAL_RISK_LINE_KO.format(x=_pct(risk), y=_g(policy.max_total_risk_pct)),
+                    stop_total_left_out_ko(total_risk_left_out)
+                    + TOTAL_RISK_LINE_KO.format(x=_pct(risk), y=_g(policy.max_total_risk_pct)),
                     value=risk,
                     n=n,
                 )
@@ -1476,11 +1500,11 @@ def first_topics(
 __all__ = [
     "AVG_DOWN_LINE_KO",
     "BUSY_MONTHS_LINE_KO",
-    "CASH_CLASS_SUFFIX_KO",
     "CASH_NOT_COMPARED_KO",
+    "CASH_NO_TARGET_KO",
     "CHASE_LINE_KO",
     "CLASS_CURRENT_LINE_KO",
-    "CLASS_LINE_KO",
+    "CLASS_PART_KO",
     "COST_BASIS_PROXY_KO",
     "CRYPTO_SHARE_LINE_KO",
     "DEFAULT_THRESHOLDS",

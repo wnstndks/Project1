@@ -34,12 +34,12 @@ export function FundamentalsSummary() {
                 subtitle={row.name ? <span data-company-name="">{row.name}</span> : undefined}
                 footer={
                   row.missing ? (
-                    <p className="text-xs text-muted">{NO_FIGURES_KO}</p>
+                    <p className="text-[13px] text-muted">{NO_FIGURES_KO}</p>
                   ) : (
                     <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-4">
                       {row.cells.map((cell) => (
                         <div key={cell.label}>
-                          <dt className="text-xs text-muted">{cell.label}</dt>
+                          <dt className="text-[13px] text-muted">{cell.label}</dt>
                           <dd className="num text-sm font-semibold text-ink">{cell.value}</dd>
                         </div>
                       ))}
@@ -52,11 +52,11 @@ export function FundamentalsSummary() {
         </ul>
       )}
       {unsupported.length > 0 && (
-        <p className="mt-2 text-xs text-muted">
+        <p className="mt-2 text-[13px] text-muted">
           {HELD_UNSUPPORTED_LABEL_KO}: {unsupported.join(', ')}
         </p>
       )}
-      <p className="mt-3 text-xs text-muted">
+      <p className="mt-3 text-[13px] text-muted">
         {heldSourceLine(held.data)}. {held.data.disclaimer_ko}
       </p>
     </Disclosure>

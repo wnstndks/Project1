@@ -21,7 +21,7 @@ import type {
 } from '../api/client'
 import { windowLabel } from './coach'
 import { displaySymbol, formatDate, formatKrw, formatKrwShort, formatQty, formatUsd } from './format'
-import { defaultStandardName, standardOwner, stopOwner, type StandardState, UNKNOWN_STANDARD } from './standard'
+import { standardOwner, stopOwner, type StandardState, UNKNOWN_STANDARD } from './standard'
 import { pretradeStatusWord } from './status'
 import type { TermSegment } from './terms'
 
@@ -55,31 +55,33 @@ export const PRETRADE_RECORD_LINK_KO = '실제로 샀다면 거래에 기록'
 /** After the reasons, never beside the status: looking at the standard, not loosening it. */
 export const PRETRADE_POLICY_LINK_KO = '내 기준 보기'
 /**
- * The room before this buy, under the symbol's cap: `지금(사기 전) 기준 안에서 더 넣을 수 있는 돈:
+ * The room before this buy, under the symbol's cap: `지금(사기 전) 비중 기준으로 더 넣을 수 있는 돈:
  * 1,200,000원`. Named "사기 전" because the cap line's own sentence ("산 뒤 최대까지 N원 남음") is the
  * room after the buy, smaller by the buy amount; without the name the two read as one number that
- * disagrees.
+ * disagrees. "비중 기준으로": the stop-line total is not in this amount (D-042 7).
  */
-export const PRETRADE_ROOM_LABEL_KO = '지금(사기 전) 기준 안에서 더 넣을 수 있는 돈'
+export const PRETRADE_ROOM_LABEL_KO = '지금(사기 전) 비중 기준으로 더 넣을 수 있는 돈'
 /**
  * The room as a line, from the server's `room_krw` (no sentence is built from it). When the server
  * withholds the room (`room_withheld`: the symbol is under its stop line, the standard would reduce
  * it, its class or the coin total is already over), only its one sentence (`room_withheld_ko`) is
- * shown, never an amount (ISSUE-097: "더 넣을 수 있는 돈 88만원" beside "줄이기 100만원").
+ * shown, never an amount (ISSUE-097: "더 넣을 수 있는 돈 88만원" beside "줄이기 100만원"). After the
+ * amount, which limit it runs into first, in the server's words (`room_limit_ko`: `한 종목 최대
+ * 비중에 먼저 닿는 금액이에요`, or `이미 …에 닿아 있어요` beside "없음"), so the amount is never read as
+ * the room under the symbol's cap when the coin total or a class range is nearer.
  */
 export function pretradeRoomLine(
-  p: Pick<Pretrade, 'room_krw'> & Partial<Pick<Pretrade, 'room_withheld' | 'room_withheld_ko'>>,
+  p: Pick<Pretrade, 'room_krw'> & Partial<Pick<Pretrade, 'room_withheld' | 'room_withheld_ko' | 'room_limit_ko'>>,
 ): string | undefined {
   if (p.room_withheld) return p.room_withheld_ko?.trim() || undefined
   if (p.room_krw === null || p.room_krw === undefined) return undefined
-  return `${PRETRADE_ROOM_LABEL_KO}: ${p.room_krw > 0 ? formatKrw(p.room_krw) : '없음'}`
+  const line = `${PRETRADE_ROOM_LABEL_KO}: ${p.room_krw > 0 ? formatKrw(p.room_krw) : '없음'}`
+  const limit = p.room_limit_ko?.trim()
+  return limit ? `${line} · ${limit}` : line
 }
-/** Which standard the reasons compare with, while none was chosen. */
-export const pretradeDefaultNote = (std: StandardState) =>
-  std.saved === false ? `아직 기준을 고르지 않아 ${defaultStandardName(std)}과 견줬어요.` : undefined
 /**
- * The same note in pieces, so the page draws "기본 기준" as a term (`default-standard`); the
- * pieces join to `pretradeDefaultNote`.
+ * Which standard the reasons compare with, while none was chosen (`아직 기준을 고르지 않아 기본
+ * 기준(보통)과 견줬어요.`), in pieces so the page draws "기본 기준" as a term (`default-standard`).
  */
 export function pretradeDefaultNoteParts(std: StandardState): { before: string; term: string; after: string } | undefined {
   if (std.saved !== false) return undefined
@@ -202,15 +204,21 @@ export const STATUS_LABELS_KO: Record<PretradeStatus, string> = {
  *   outside already. Worst status first: this is what the page leads with.
  * - `outside`: outside the policy before the buy and not made worse by it (`already_outside`).
  * - `unknown`: could not be checked. Never folded into another group, never shown as a pass.
+ * - `retargeted`: a line inside its range today that ends outside it although the buy brings it
+ *   nearer or leaves it (`over`, effect `better`/`same`, not outside already). Only a first buy of
+ *   a class re-sharing the targets does that; the server does not count it as made worse by the
+ *   buy (`status_from_buy`), so it is not "이 매수로 달라지는 것" either. Its sentence is the
+ *   server's ("목표가 다시 맞춰져 아직 허용 범위 밖…", ISSUE-113).
  * - `unchanged`: the buy leaves the figure where it was.
  */
-export type PretradeGroups = Record<'moved' | 'outside' | 'unknown' | 'unchanged', PretradeItem[]>
+export type PretradeGroups = Record<'moved' | 'retargeted' | 'outside' | 'unknown' | 'unchanged', PretradeItem[]>
 
 export function groupChecks(checks: readonly PretradeItem[]): PretradeGroups {
-  const groups: PretradeGroups = { moved: [], outside: [], unknown: [], unchanged: [] }
+  const groups: PretradeGroups = { moved: [], retargeted: [], outside: [], unknown: [], unchanged: [] }
   for (const item of checks) {
     if (item.already_outside) groups.outside.push(item)
     else if (item.status === 'unknown' || item.effect === 'unknown') groups.unknown.push(item)
+    else if (item.status === 'over' && item.status_before === 'ok' && item.effect !== 'worse') groups.retargeted.push(item)
     else if (item.effect === 'worse' || item.effect === 'better') groups.moved.push(item)
     else groups.unchanged.push(item)
   }
@@ -235,6 +243,9 @@ export const pretradeOutsideTitle = (n: number) => `이미 기준 밖이던 것 
  */
 export const PRETRADE_OUTSIDE_NOTE_KO =
   '여기서 확인한 항목 가운데, 이 매수 전부터 기준 밖이었고 이 매수로 더 멀어지지는 않는 것이에요. 다른 종목의 최대 비중은 여기서 보지 않아요.'
+export const pretradeRetargetedTitle = (n: number) => `목표가 다시 맞춰지는 것 ${n}개`
+export const PRETRADE_RETARGETED_NOTE_KO =
+  '주식이나 코인을 처음 사면 목표 비중이 다시 맞춰져요. 이 매수가 기준에서 멀어지게 한 것이 아니라, 바뀐 목표와 견주면 아직 차이가 있는 거예요.'
 export const pretradeUnknownTitle = (n: number) => `확인하지 못한 것 ${n}개`
 export const PRETRADE_UNKNOWN_NOTE_KO = '자료가 없어 비교하지 못했어요. 기준 안이라는 뜻이 아니에요.'
 export const pretradeUnchangedTitle = (n: number) => `이 매수로 달라지지 않는 것 ${n}개`
@@ -266,6 +277,7 @@ export function pretradeMoreSummary(fold: PretradeGroups, shownOnFirstScreen: nu
   const parts = [
     PRETRADE_MORE_TITLE_KO,
     over > 0 ? `기준 넘는 것 ${over}개${shownOnFirstScreen > 0 ? ' 더' : ''}` : '',
+    fold.retargeted.length > 0 ? pretradeRetargetedTitle(fold.retargeted.length) : '',
     fold.unknown.length > 0 ? pretradeUnknownTitle(fold.unknown.length) : '',
   ].filter(Boolean)
   return parts.join(' · ')
@@ -280,8 +292,13 @@ const STATUS_RANK: Record<PretradeStatus, number> = { ok: 0, unknown: 1, warn: 2
  * buy makes nothing worse (then the first screen says where the symbol ends up instead).
  */
 export function pretradeBuyLines(p: Pick<Pretrade, 'checks' | 'status_from_buy'>): PretradeItem[] {
+  // The server's own rule for `status_from_buy`: effect "worse", or with no direction known a
+  // status raised by the buy. A line the buy brings nearer is never one (ISSUE-113: a class line
+  // that ends outside only because the targets were re-shared).
   const fromBuy = p.checks.filter(
-    (c) => c.status !== 'unknown' && (c.effect === 'worse' || STATUS_RANK[c.status] > STATUS_RANK[c.status_before]),
+    (c) =>
+      c.status !== 'unknown' &&
+      (c.effect === 'worse' || (c.effect === 'unknown' && STATUS_RANK[c.status] > STATUS_RANK[c.status_before])),
   )
   const atLevel =
     p.status_from_buy === 'over' || p.status_from_buy === 'warn' ? fromBuy.filter((c) => c.status === p.status_from_buy) : []
@@ -292,7 +309,13 @@ export function pretradeBuyLines(p: Pick<Pretrade, 'checks' | 'status_from_buy'>
 /** The fold's groups: everything but the lines already on the first screen. */
 export function foldGroups(groups: PretradeGroups, shown: readonly PretradeItem[]): PretradeGroups {
   const keep = (items: PretradeItem[]) => items.filter((i) => !shown.includes(i))
-  return { moved: keep(groups.moved), outside: keep(groups.outside), unknown: keep(groups.unknown), unchanged: keep(groups.unchanged) }
+  return {
+    moved: keep(groups.moved),
+    retargeted: keep(groups.retargeted),
+    outside: keep(groups.outside),
+    unknown: keep(groups.unknown),
+    unchanged: keep(groups.unchanged),
+  }
 }
 
 /**
@@ -313,7 +336,7 @@ export function pretradeReasonLine(p: Pick<Pretrade, 'checks' | 'status_from_buy
  * server's sentence as given. No "%포인트" here: the allowed band is in 자세히 보기.
  */
 export function pretradeReason(
-  p: Pick<Pretrade, 'checks' | 'status_from_buy' | 'classes'>,
+  p: Pick<Pretrade, 'checks' | 'status_from_buy' | 'classes'> & Partial<Pick<Pretrade, 'total_risk_left_out'>>,
   std: StandardState = UNKNOWN_STANDARD,
 ): string | undefined {
   const item = pretradeReasonLine(p)
@@ -323,7 +346,7 @@ export function pretradeReason(
 /** One line of the check in one plain sentence, each number with its own name (see `pretradeReason`). */
 export function pretradeItemSentence(
   item: PretradeItem,
-  p: Pick<Pretrade, 'classes'>,
+  p: Pick<Pretrade, 'classes'> & Partial<Pick<Pretrade, 'total_risk_left_out'>>,
   std: StandardState = UNKNOWN_STANDARD,
 ): string {
   const { value, limit } = item
@@ -343,9 +366,21 @@ export function pretradeItemSentence(
     return `사면 ${label}이 전체의 ${pct1(value)}가 돼요. ${owner}${label} 목표 비중은 ${pctG(limit)}예요.`
   }
   if (item.code === 'total_risk') {
-    return `가진 종목이 모두 손절선까지 내려가면 평가액의 ${pct1(value)}를 잃게 돼요. ${owner}한도는 ${pctG(limit)}예요.`
+    // Holdings already under their stop lines are not in the total (ISSUE-114); the server's
+    // own sentence on the row starts the same way.
+    const who = stopTotalSubject(p.total_risk_left_out)
+    return `${who} 손절선까지 내려가면 평가액의 ${pct1(value)}를 잃게 돼요. ${owner}한도는 ${pctG(limit)}예요.`
   }
   return item.detail_ko
+}
+
+/**
+ * Who the stop-line total counts: `가진 종목이 모두`, or with holdings already under their stop
+ * lines left out (`total_risk_left_out`, ISSUE-114) `손절선 아래 2종목은 빼고, 나머지가 모두`. Shared
+ * with the home's line on the same total.
+ */
+export function stopTotalSubject(leftOut: number | undefined): string {
+  return leftOut && leftOut > 0 ? `손절선 아래 ${leftOut}종목은 빼고, 나머지가 모두` : '가진 종목이 모두'
 }
 
 /** What the fold of unchanged lines holds, so a line near its limit is not hidden behind a bare count. */
@@ -365,7 +400,7 @@ const pctG = (v: number) => `${Math.round(v * 100) / 100}%`
 /** The row's key: `class_drift` appears once per asset class, so the code alone is not unique. */
 export const checkKey = (item: Pick<PretradeItem, 'code' | 'subject'>) => `${item.code}:${item.subject ?? ''}`
 
-/** `종목 비중 상한 · AAA`, `자산군 목표 비중 · 주식`: the server's label, with whose line it is. */
+/** `한 종목 최대 비중 · AAA`, `주식·코인·현금 목표 비중 · 주식`: the server's label, with whose line it is. */
 export function checkName(item: PretradeItem, p: Pick<Pretrade, 'classes'>): string {
   if ((item.code === 'position_cap' || item.code === 'below_stop') && item.subject) {
     return `${item.label_ko} · ${displaySymbol(item.subject)}`
@@ -378,7 +413,7 @@ export function checkName(item: PretradeItem, p: Pick<Pretrade, 'classes'>): str
 }
 
 /**
- * The row's figure and what it is measured against, e.g. `{ value: '23.4%', against: '상한 20%' }`.
+ * The row's figure and what it is measured against, e.g. `{ value: '23.4%', against: '최대 20%' }`.
  * Percent for the caps, the class targets and the stop-line total; won for cash (the buy against
  * the cash on record). A missing figure is a dash, never a zero.
  */
@@ -391,7 +426,8 @@ export function checkFigure(item: PretradeItem): { value: string; against: strin
       against: item.limit === null ? '현금 기록 없음' : `현금 ${formatKrwShort(item.limit)}`,
     }
   }
-  const word = item.code === 'class_drift' ? '목표' : '상한'
+  // "최대", the word the server's sentence on the same row uses (ISSUE-118), never "상한".
+  const word = item.code === 'class_drift' ? '목표' : '최대'
   return {
     value: item.value === null ? '—' : pct1(item.value),
     against: item.limit === null ? `${word} 없음` : `${word} ${pctG(item.limit)}`,

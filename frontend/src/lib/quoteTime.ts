@@ -14,14 +14,6 @@ export function isQuoteToday(asOf: string, today = new Date()): boolean {
   return datePart(asOf) === isoDate(today)
 }
 
-/** The most recent quote time among holdings (ISO strings compare lexically). */
-export function latestAsOf(items: { price_as_of: string }[]): string | undefined {
-  return items.reduce<string | undefined>(
-    (latest, h) => (latest === undefined || h.price_as_of > latest ? h.price_as_of : latest),
-    undefined,
-  )
-}
-
 /**
  * Label for the day's change. `date` names the session ("10.22 종가 기준") for the home header;
  * `short` says "전일 대비" where there is no room (list rows, beside the quote time). Without a

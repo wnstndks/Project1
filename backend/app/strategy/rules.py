@@ -44,6 +44,7 @@ import numpy as np
 import pandas as pd
 
 from app.forecast.panel import AssetClass
+from app.strategy.caps import PCT_TOL, LimitStatus, limit_status
 from app.strategy.risk import EPS, INDEX_FUNDS, Book, Order, RiskLimits, check_order
 
 if TYPE_CHECKING:
@@ -92,9 +93,12 @@ BLOCK_LABELS: dict[str, str] = {
     "kill_switch": "킬스위치 발동 중",
     "max_position_weight": "한 종목 최대 비중",
     "max_index_fund_weight": "지수 ETF 최대 비중",
-    "max_order_fraction": "1회 주문 상한",
-    "max_order_krw": "1회 주문 상한(원화)",
+    # The per-order cap applies to buys only (`risk.check_order`).
+    "max_order_fraction": "한 번에 살 수 있는 최대 금액",
+    "max_order_krw": "한 번에 살 수 있는 최대 금액(원화로 정한 값)",
     "cash": "현금 부족",
+    # The coach's rebalance without a cash target (ISSUE-109): the written-down cash stays.
+    "cash_kept": "적어 둔 현금은 그대로 두고 판 돈 안에서만",
     "invalid_book": "계좌 상태를 읽을 수 없음",
     "invalid_notional": "주문 금액을 계산할 수 없음",
 }
@@ -122,10 +126,19 @@ PROB_SENTENCE_KO = "{horizon} {level} 아래로 끝날 가능성: {bucket}"
 WEIGHT_ROOM_KO = "지금 비중 {weight}%예요. 최대 비중은 {cap}%예요"
 WEIGHT_OVER_KO = "지금 비중 {weight}%예요. 최대 비중 {cap}%보다 많아요"
 WEIGHT_AT_CAP_KO = "최대 비중에 딱 닿아 있어요"
+# The same with written-down cash in the whole (ISSUE-123): the sentence names the whole,
+# because "비중" elsewhere on the screen is the share of the holdings alone.
+WEIGHT_ROOM_CASH_KO = "현금까지 넣은 전체의 {weight}%예요. 최대 비중은 {cap}%예요"
+WEIGHT_OVER_CASH_KO = "현금까지 넣은 전체의 {weight}%예요. 최대 비중 {cap}%보다 많아요"
+WEIGHT_AT_CAP_CASH_KO = "현금까지 넣은 전체로 보면 최대 비중에 딱 닿아 있어요"
+# Over the cap by less than three decimals show: no two figures would read apart.
+WEIGHT_OVER_BIT_KO = "최대 비중 {cap}%를 아주 조금 넘어요"
 # Without the weight itself (an older row): the same verdicts in words only.
 WEIGHT_ROOM_BARE_KO = "최대 비중보다 적어요"
 WEIGHT_OVER_BARE_KO = "최대 비중보다 많아요"
 NO_CASH_NOTE_KO = "현금 기록이 없어 추가로 살 수 있는 금액을 확인하지 못했어요"
+# Cash is written down, but this check still adds up no amount to buy: say where that is.
+CASH_ELSEWHERE_NOTE_KO = "적어 둔 현금으로 얼마나 더 살 수 있는지는 '사기 전 확인'에서 볼 수 있어요"
 
 
 # --- settings -------------------------------------------------------------------------
@@ -361,7 +374,12 @@ class ResolvedRule:
 class PositionView:
     """One held position as the caller (the service, from the ledger) sees it.
 
-    `weight_pct` is the position's share of total equity in percent. `add_steps_done` is how
+    `weight_pct` is the position's share of the whole its cap is judged on, in percent: the
+    holdings plus the written-down cash (`caps.holding_shares`, as in the coach; ISSUE-123).
+    `includes_cash` says cash is in it, so the sentence names the whole. `target_share_pct`
+    is the share the symbol's own target weight is compared with when that is another one:
+    the holdings alone, for recorded cash without a cash target (the rebalance reads the
+    same target over the same base); None: `weight_pct`. `add_steps_done` is how
     many buys were added since the current position started (the ledger knows; this module
     does not), so the next step's price is `avg_cost × (1 − step% × (done + 1))`.
     """
@@ -376,6 +394,8 @@ class PositionView:
     # The trade currency ("USD" | "KRW"), so the detail text names prices as the stop line is
     # shown ("$359.98", "52,000,000원"). None keeps a bare number (older callers).
     currency: str | None = None
+    includes_cash: bool = False
+    target_share_pct: float | None = None
 
 
 @dataclass(frozen=True)
@@ -385,7 +405,8 @@ class LimitState:
     `book` (cash and position values in KRW, the paper account or any account with a cash
     record) lets `risk.check_order` run the very pre-trade check paper trading applies.
     Without it (real holdings have no cash record) only the symbol weight cap and the kill
-    switch are checked, and the result carries a note saying so. A tripped kill switch
+    switch are checked, and the result carries a note saying so (`cash_recorded`: the user
+    did write cash down, so the note points to the before-buy check). A tripped kill switch
     blocks buy-more reviews; stop-loss reviews are still reported because they reduce risk
     and this module never places orders.
     """
@@ -394,6 +415,7 @@ class LimitState:
     kill_switch_tripped: bool = False
     kill_switch_reason: str | None = None
     book: Book | None = None
+    cash_recorded: bool = False
 
 
 # --- outputs --------------------------------------------------------------------------
@@ -459,6 +481,9 @@ class RuleCheck:
     # the screen can tell "over the cap" from "at it" where `weight_room_pt` is clipped at 0.
     # `weight_room_ko` words both, as the weight beside the cap.
     over_cap_pt: float = 0.0
+    # The weight against its cap, the verdict of every screen (`caps.limit_status`): "over",
+    # "warn" ("가까움", above 90% of the cap) or "ok". Read this, not the two gaps.
+    cap_status: LimitStatus = "ok"
     # The one field the chip and the home count read: the price is at or under the one stop
     # line (`levels.cut_price`, whichever basis set it) AND under the average cost (a loss).
     # Then `label_ko` is "손절선 아래". A trailing stop hit while in profit is False
@@ -490,6 +515,9 @@ def _check_position(p: PositionView) -> None:
         raise ValueError(f"{p.symbol}: avg_cost and price must be positive numbers")
     if not _finite(p.weight_pct) or p.weight_pct < 0:
         raise ValueError(f"{p.symbol}: weight_pct must be a non-negative number")
+    share = p.target_share_pct
+    if share is not None and (not _finite(share) or share < 0):
+        raise ValueError(f"{p.symbol}: target_share_pct must be a non-negative number")
     if not isinstance(p.add_steps_done, int) or p.add_steps_done < 0:
         raise ValueError(f"{p.symbol}: add_steps_done must be a non-negative integer")
 
@@ -631,9 +659,17 @@ def weight_room_pt(position: PositionView, limits: LimitState) -> float:
 
 
 def over_cap_pt(position: PositionView, limits: LimitState) -> float:
-    """Percentage points the symbol's weight is above its cap; 0 when at or under it."""
-    cap = limits.limits.symbol_cap(position.symbol) * 100.0
-    return max(position.weight_pct - cap, 0.0)
+    """Percentage points the symbol's weight is above its cap; 0 unless `cap_status` is
+    "over" (float noise on the cap is not over it)."""
+    if cap_status(position, limits) != "over":
+        return 0.0
+    return position.weight_pct - limits.limits.symbol_cap(position.symbol) * 100.0
+
+
+def cap_status(position: PositionView, limits: LimitState) -> LimitStatus:
+    """The symbol's weight against its cap: the same verdict as the coach's diagnosis, the
+    before-buy check and the learn page (ISSUE-123)."""
+    return limit_status(position.weight_pct, limits.limits.symbol_cap(position.symbol) * 100.0)
 
 
 def weight_cap_texts(weight_pct: float, cap_pct: float, *, over: bool) -> tuple[str, str]:
@@ -651,23 +687,35 @@ def weight_cap_texts(weight_pct: float, cap_pct: float, *, over: bool) -> tuple[
 
 
 def weight_room_ko(
-    weight_room: float | None, over_cap: float, weight_pct: float | None = None
+    weight_room: float | None,
+    over_cap: float,
+    weight_pct: float | None = None,
+    *,
+    includes_cash: bool = False,
 ) -> str | None:
     """The symbol's weight against its cap, two values side by side (ISSUE-100): "지금 비중
     12.5%예요. 최대 비중은 20%예요", "지금 비중 23.0%예요. 최대 비중 20%보다 많아요", or "최대
-    비중에 딱 닿아 있어요" (room and excess both under 0.05). The cap is `weight_pct +
+    비중에 딱 닿아 있어요" (nothing over, and room under 0.05). With cash in the whole
+    (`includes_cash`) the sentence names it: "현금까지 넣은 전체의 16.7%예요. 최대 비중은
+    20%예요" (ISSUE-123). Any excess is "많아요", as the verdict says. The cap is `weight_pct +
     weight_room − over_cap`. Without `weight_pct` the verdict in words only. None when the
     room is unknown."""
     if weight_room is None:
         return None
-    if over_cap < 0.05 and weight_room < 0.05:
-        return WEIGHT_AT_CAP_KO
-    over = over_cap >= 0.05
+    over = over_cap > PCT_TOL
+    if not over and weight_room < 0.05:
+        return WEIGHT_AT_CAP_CASH_KO if includes_cash else WEIGHT_AT_CAP_KO
     if weight_pct is None:
         return WEIGHT_OVER_BARE_KO if over else WEIGHT_ROOM_BARE_KO
     cap = weight_pct + weight_room - over_cap
     weight, cap_text = weight_cap_texts(weight_pct, cap, over=over)
-    return (WEIGHT_OVER_KO if over else WEIGHT_ROOM_KO).format(weight=weight, cap=cap_text)
+    if over and not float(weight) > float(cap_text):
+        return WEIGHT_OVER_BIT_KO.format(cap=cap_text)
+    if includes_cash:
+        words = WEIGHT_OVER_CASH_KO if over else WEIGHT_ROOM_CASH_KO
+    else:
+        words = WEIGHT_OVER_KO if over else WEIGHT_ROOM_KO
+    return words.format(weight=weight, cap=cap_text)
 
 
 def evaluate(
@@ -804,12 +852,17 @@ def evaluate(
                     )
                 )
         target = rule.target_weight_pct
-        if target is not None and position.weight_pct <= target - rule.target_weight_gap_pt + EPS:
+        share, of_whole = position.weight_pct, ""
+        if position.target_share_pct is not None:
+            share, of_whole = position.target_share_pct, "가진 종목 안에서 "
+        elif position.includes_cash:
+            of_whole = "현금까지 넣은 전체에서 "
+        if target is not None and share <= target - rule.target_weight_gap_pt + EPS:
             add.append(
                 RuleTrigger(
                     "below_target",
                     "목표 비중 미달",
-                    f"지금 비중 {position.weight_pct:.1f}% · 목표 {target:g}%보다 "
+                    f"{of_whole}지금 비중 {share:.1f}% · 목표 {target:g}%보다 "
                     f"{rule.target_weight_gap_pt:g}% 이상 적어요",
                     "add",
                 )
@@ -860,7 +913,7 @@ def evaluate(
     blocked, add_cap = blocked_reasons(position, limits)
     notes: list[str] = []
     if limits.book is None:
-        notes.append(NO_CASH_NOTE_KO)
+        notes.append(CASH_ELSEWHERE_NOTE_KO if limits.cash_recorded else NO_CASH_NOTE_KO)
 
     if cut:
         status: Status = "cut"
@@ -904,6 +957,7 @@ def evaluate(
         weight_room_pt=weight_room_pt(position, limits),
         notes=tuple(notes),
         over_cap_pt=over_cap_pt(position, limits),
+        cap_status=cap_status(position, limits),
         below_stop=below_stop,
         stop_basis=stop_basis,
     )

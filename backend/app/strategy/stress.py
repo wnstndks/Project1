@@ -62,6 +62,8 @@ from dataclasses import dataclass, fields
 from datetime import date, datetime
 from typing import Literal
 
+from app.strategy.caps import NEAR_LIMIT
+
 # --- Series names (the caller supplies these keys in `series`) ---------------------------------
 
 SP500 = "^GSPC"
@@ -79,8 +81,8 @@ NASDAQ_SECTORS = frozenset({"technology", "communication services"})
 MAX_STALE_DAYS = 7
 MAX_GAP_DAYS = 10
 
-# Display thresholds (the same last tenth as the before-buy check), not limits.
-NEAR_SHARE = 0.9
+# Display thresholds (`caps.NEAR_LIMIT`, the last tenth as on every screen), not limits.
+NEAR_SHARE = NEAR_LIMIT
 MIN_COVERAGE_PCT = 75.0
 _EPS = 1e-9
 

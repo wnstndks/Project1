@@ -116,7 +116,7 @@ export function Transactions() {
                       onClick={() => edit(t)}
                       disabled={demo}
                       title={demo ? AUTH_TEXT.demoReadOnly : undefined}
-                      className="rounded-lg bg-ink px-3 py-1.5 text-xs font-medium text-surface disabled:opacity-50"
+                      className="rounded-lg bg-ink px-3 py-1.5 text-[13px] font-medium text-surface disabled:opacity-50"
                     >
                       수정
                     </button>
@@ -160,7 +160,7 @@ export function Transactions() {
           <div className={`${CARD_BLEED} overflow-x-auto`}>
             <table className="w-full min-w-[760px] text-sm">
               <thead>
-                <tr className="border-b border-line text-left text-xs text-muted">
+                <tr className="border-b border-line text-left text-[13px] text-muted">
                   <th className={`${CARD_PX} py-2 font-medium`}>거래일</th>
                   <th className="px-3 py-2 font-medium">종목</th>
                   <th className="px-3 py-2 font-medium">구분</th>
@@ -181,7 +181,7 @@ export function Transactions() {
                       <Link to={`/assets/${t.symbol}`} className="font-semibold hover:underline">
                         {displaySymbol(t.symbol)}
                       </Link>
-                      {t.note && <span className="ml-2 text-xs text-muted">{t.note}</span>}
+                      {t.note && <span className="ml-2 text-[13px] text-muted">{t.note}</span>}
                     </td>
                     {/* Neutral ink: red and blue are for gains and losses only, and a buy is neither (ISSUE-078). */}
                     <td className="px-3 py-2.5 font-medium text-ink">

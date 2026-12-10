@@ -63,11 +63,10 @@ export function durationKo(days: number): string {
   return rest ? `약 ${years}년 ${rest}개월` : `약 ${years}년`
 }
 
-/** `견딜 수 있는 하락 20% · 기본 기준(보통)`, or `· 내 기준` once one was chosen. */
-export const toleranceLine = (d: Pick<CoachStress, 'tolerance_pct' | 'saved'>) =>
-  `${STRESS_TEXT.tolerance} ${toleranceRest(d)}`
-
-/** What follows the name (which the card draws as a term button): `20% · 기본 기준(보통)`. */
+/**
+ * What follows the name "견딜 수 있는 하락" (which the card draws as a term button): `20% · 기본
+ * 기준(보통)`, or `· 내 기준` once one was chosen.
+ */
 export function toleranceRest(d: Pick<CoachStress, 'tolerance_pct' | 'saved'>): string {
   const whose = d.saved ? STRESS_TEXT.toleranceMine : STRESS_TEXT.toleranceDefault
   return `${formatPctPlain(d.tolerance_pct)} · ${whose}`

@@ -1540,7 +1540,9 @@ export interface components {
         /**
          * ClassAfterOut
          * @description One asset class before and after the buy against its target. The cash row is all
-         *     None while no cash is recorded.
+         *     None while cash is not compared: not recorded, or the policy's cash target is 0 ("no cash
+         *     target set", ISSUE-109). The stock and crypto rows are then percent of the invested
+         *     money, else of invested + cash.
          */
         ClassAfterOut: {
             /** Asset Class */
@@ -1880,6 +1882,11 @@ export interface components {
             betas: components["schemas"]["BetaOut"][];
             /** Total Risk Pct Equity */
             total_risk_pct_equity: number | null;
+            /**
+             * Total Risk Left Out
+             * @default 0
+             */
+            total_risk_left_out: number;
             /** Violations */
             violations: components["schemas"]["ViolationOut"][];
             /** Required Annual Return Pct */
@@ -2118,7 +2125,7 @@ export interface components {
             /** Quarterly */
             quarterly: components["schemas"]["StatementRowOut"][];
             /** Notes */
-            notes: ("per_negative_earnings" | "per_forward_negative_earnings" | "operating_loss_net_profit" | "operating_loss_net_profit_annual" | "operating_income_not_reported" | "zero_revenue_quarter" | "net_income_above_operating_income" | "net_income_above_operating_income_annual" | "currency_mismatch")[];
+            notes: ("per_negative_earnings" | "per_forward_negative_earnings" | "operating_loss_net_profit" | "operating_loss_net_profit_annual" | "operating_income_not_reported" | "zero_revenue_quarter" | "net_income_above_operating_income" | "net_income_above_operating_income_annual" | "currency_mismatch" | "revenue_not_confirmed" | "eps_from_provider")[];
             /** Source Ko */
             source_ko: string;
             /** Disclaimer Ko */
@@ -2911,10 +2918,14 @@ export interface components {
             max_position_weight_pct: number;
             /** Cut Loss Pct */
             cut_loss_pct: number;
+            /** Trailing Drop Pct */
+            trailing_drop_pct: number;
             /** Max Crypto Weight Pct */
             max_crypto_weight_pct: number;
             /** Crypto Cut Loss Pct */
             crypto_cut_loss_pct: number;
+            /** Crypto Trailing Drop Pct */
+            crypto_trailing_drop_pct: number;
             /** Drawdown Tolerance Pct */
             drawdown_tolerance_pct: number;
             /** Notes Ko */
@@ -3069,6 +3080,15 @@ export interface components {
             room_withheld: ("below_stop" | "rebalance_reduce" | "class_over" | "crypto_over_cap") | null;
             /** Room Withheld Ko */
             room_withheld_ko: string | null;
+            /** Room Limit */
+            room_limit?: ("position_cap" | "crypto_cap" | "class_range") | null;
+            /** Room Limit Ko */
+            room_limit_ko?: string | null;
+            /**
+             * Total Risk Left Out
+             * @default 0
+             */
+            total_risk_left_out: number;
             /** Crypto Before Pct */
             crypto_before_pct: number;
             /** Crypto After Pct */
@@ -3379,6 +3399,11 @@ export interface components {
             class_targets: {
                 [key: string]: number | null;
             };
+            /**
+             * Cash Kept
+             * @default false
+             */
+            cash_kept: boolean;
             /** Unallocated Pct */
             unallocated_pct: number;
             /** Targets */
@@ -3612,6 +3637,11 @@ export interface components {
             skipped: components["schemas"]["SkippedCheckOut"][];
             /** Total Risk Pct Equity */
             total_risk_pct_equity: number | null;
+            /**
+             * Total Risk Left Out
+             * @default 0
+             */
+            total_risk_left_out: number;
             kill_switch: components["schemas"]["KillSwitchOut"];
             /** Live Trading */
             live_trading: boolean;
@@ -3648,6 +3678,11 @@ export interface components {
             quantity: number;
             /** Weight Pct */
             weight_pct: number;
+            /**
+             * Weight Includes Cash
+             * @default false
+             */
+            weight_includes_cash: boolean;
             /** Add Steps Done */
             add_steps_done: number;
             /** Cut Distance Pct */
@@ -3669,6 +3704,12 @@ export interface components {
              * @default 0
              */
             over_cap_pt: number;
+            /**
+             * Cap Status
+             * @default ok
+             * @enum {string}
+             */
+            cap_status: "ok" | "warn" | "over";
             /** Weight Room Ko */
             weight_room_ko?: string | null;
             /**

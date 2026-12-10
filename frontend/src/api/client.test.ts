@@ -50,8 +50,8 @@ describe('refusals the screens explain', () => {
 
   it("keeps the server's sentence for a symbol outside the demo ledger (403)", async () => {
     const detail = '데모에서는 데모 장부에 있는 종목만 볼 수 있어요'
-    fakeApi({ 'GET /api/market/ZZZ/quote': () => json(403, { detail, code: 'demo_symbol_not_allowed' }) })
-    const error = await failure(api.quote('ZZZ'))
+    fakeApi({ 'GET /api/market/ZZZ/history': () => json(403, { detail, code: 'demo_symbol_not_allowed' }) })
+    const error = await failure(api.history('ZZZ'))
     expect(error.code).toBe('demo_symbol_not_allowed')
     expect(error.message).toBe(detail)
   })

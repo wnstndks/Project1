@@ -30,6 +30,7 @@ import {
   PRETRADE_OUTSIDE_NOTE_KO,
   PRETRADE_POLICY_LINK_KO,
   PRETRADE_RECORD_LINK_KO,
+  PRETRADE_RETARGETED_NOTE_KO,
   PRETRADE_TITLE_KO,
   PRETRADE_UNKNOWN_NOTE_KO,
   PRETRADE_WHAT_SEGMENTS,
@@ -47,6 +48,7 @@ import {
   pretradeOutsideTitle,
   pretradeReason,
   pretradeReasonLine,
+  pretradeRetargetedTitle,
   pretradeUnchangedNote,
   pretradeUnchangedTitle,
   pretradeUnknownTitle,
@@ -433,6 +435,14 @@ function Result({ p }: { p: PretradeResult }) {
           </section>
         )}
 
+        {/* Ends outside only because a first buy of a class re-shared the targets, and brought
+            nearer by the buy: not counted as made worse, so not in the list above (ISSUE-113). */}
+        <QuietGroup
+          title={pretradeRetargetedTitle(fold.retargeted.length)}
+          note={PRETRADE_RETARGETED_NOTE_KO}
+          items={fold.retargeted}
+          p={p}
+        />
         <QuietGroup title={pretradeOutsideTitle(fold.outside.length)} note={PRETRADE_OUTSIDE_NOTE_KO} items={fold.outside} p={p} />
         <QuietGroup title={pretradeUnknownTitle(fold.unknown.length)} note={PRETRADE_UNKNOWN_NOTE_KO} items={fold.unknown} p={p} />
         <QuietGroup

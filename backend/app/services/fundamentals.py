@@ -15,6 +15,12 @@ with a fetch time and no payload).
 The payload is the provider's `Fundamentals` as JSON. One written by an older shape of that
 dataclass cannot be read back and counts as a cache miss, never as partial figures.
 
+It also carries `payload_version`, the parser generation that wrote it (none = 1). A payload
+of an older generation is still read (the stress card takes the sector from this table) but
+is due at once whatever its age, so a parser fix reaches every cached stock on its next
+request instead of a day later. The refetch writes the current generation, so a stock whose
+statement still lacks the line is then held by the TTL as usual, not asked again each time.
+
 There is no in-process cache: the service is built per request and the table is the cache.
 
 Requests that arrive together do not each ask the provider. A request that finds something
@@ -54,13 +60,21 @@ ERROR_MAX = 300  # FundamentalsRow.error is String(300)
 # built per request, so an instance lock would never be shared.
 _REFRESH_LOCK = threading.Lock()
 
-_TEXT_FIELDS = ("symbol", "currency", "name", "sector", "industry", "summary")
+_TEXT_FIELDS = ("symbol", "currency", "name", "sector", "industry", "summary", "eps_source")
 _STATEMENT_FIELDS = ("annual", "quarterly")
 _FIELD_NAMES = tuple(f.name for f in fields(Fundamentals))
 _NUMBER_FIELDS = tuple(
     name for name in _FIELD_NAMES if name not in _TEXT_FIELDS + _STATEMENT_FIELDS
 )
 _ROW_NUMBERS = ("revenue", "operating_income", "net_income")
+
+# Raise when the provider's parser changes what the same response yields. 2: revenue from a
+# checked "Operating Revenue" line after Yahoo stopped filling "Total Revenue" (ISSUE-120).
+# 3: `eps_source` (ISSUE-122).
+PAYLOAD_VERSION = 3
+_VERSION_KEY = "payload_version"
+# Fields that came with a later generation: a payload written before it reads them as None.
+_FIELD_SINCE = {"eps_source": 3}
 
 
 def _utcnow() -> datetime:
@@ -88,20 +102,39 @@ class FundamentalsView:
 
 def to_payload(data: Fundamentals) -> dict[str, Any]:
     """`dataclasses.asdict` with the statement rows as lists and their dates as ISO strings,
-    so the result is plain JSON."""
+    so the result is plain JSON, plus the parser generation (`PAYLOAD_VERSION`)."""
     payload = asdict(data)
     for name in _STATEMENT_FIELDS:
         payload[name] = [
             {**row, "period_end": row["period_end"].isoformat()} for row in payload[name]
         ]
+    payload[_VERSION_KEY] = PAYLOAD_VERSION
     return payload
+
+
+def payload_version(payload: Any) -> int | None:
+    """The parser generation of a stored payload: 1 for one written before the field
+    existed, None when the field is there but not a positive whole number."""
+    if not isinstance(payload, dict) or _VERSION_KEY not in payload:
+        return 1
+    value = payload[_VERSION_KEY]
+    if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+        return None
+    return value
 
 
 def from_payload(payload: Any) -> Fundamentals | None:
     """Inverse of `to_payload`. None when the payload does not have exactly the fields of
     today's `Fundamentals` with values of the right kind (a row written before the dataclass
-    changed, or damaged): the caller treats that as "not cached" instead of guessing."""
-    if not isinstance(payload, dict) or set(payload) != set(_FIELD_NAMES):
+    changed, or damaged): the caller treats that as "not cached" instead of guessing. An
+    older parser's payload stays readable: the generation field may be missing, and so may
+    the fields that came later (`_FIELD_SINCE`), which are then None."""
+    version = payload_version(payload)
+    if not isinstance(payload, dict) or version is None:
+        return None
+    later = {name: None for name, since in _FIELD_SINCE.items() if version < since}
+    payload = {**later, **payload}
+    if set(payload) - {_VERSION_KEY} != set(_FIELD_NAMES):
         return None
     try:
         values: dict[str, Any] = {name: _text(payload[name]) for name in _TEXT_FIELDS}
@@ -250,7 +283,8 @@ class FundamentalsService:
 
     def _due(self, row: FundamentalsRow | None, now: datetime) -> bool:
         """Worth a request now. After a failure the hold-off runs from that attempt, whatever
-        is stored; otherwise from the last success, unless its payload cannot be read."""
+        is stored; otherwise from the last success, unless its payload cannot be read or was
+        written by an older parser generation."""
         if row is None:
             return True
         if row.error is not None:
@@ -258,6 +292,8 @@ class FundamentalsService:
         if row.fetched_at is None:
             return True
         if row.payload is not None and from_payload(row.payload) is None:
+            return True
+        if row.payload is not None and (payload_version(row.payload) or 0) < PAYLOAD_VERSION:
             return True
         return now - row.fetched_at >= self.ttl
 

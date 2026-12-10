@@ -79,7 +79,7 @@ function LessonView({ lesson }: { lesson: LessonDetail }) {
         <h1 className="text-2xl font-bold">{lesson.title_ko}</h1>
         <p className="mt-2 flex flex-wrap gap-2">
           {chips.map((c) => (
-            <span key={c} className="num rounded-md bg-fill px-2 py-0.5 text-xs font-semibold text-ink-2">
+            <span key={c} className="num rounded-md bg-fill px-2 py-0.5 text-[13px] font-semibold text-ink-2">
               {c}
             </span>
           ))}
@@ -98,7 +98,7 @@ function LessonView({ lesson }: { lesson: LessonDetail }) {
 
       <Card title="참고 자료">
         <ReferenceList references={lesson.references} />
-        <p className="mt-4 text-xs text-muted">{EXTERNAL_LINK_NOTE_KO}</p>
+        <p className="mt-4 text-[13px] text-muted">{EXTERNAL_LINK_NOTE_KO}</p>
       </Card>
 
       <Card title="셀프 체크">
@@ -108,7 +108,7 @@ function LessonView({ lesson }: { lesson: LessonDetail }) {
             if (!demo) save.mutate({ answers })
           }}
         />
-        {demo && <p className="mt-4 text-xs text-muted">{AUTH_TEXT.demoQuizNotSaved}</p>}
+        {demo && <p className="mt-4 text-[13px] text-muted">{AUTH_TEXT.demoQuizNotSaved}</p>}
       </Card>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -128,7 +128,7 @@ function LessonView({ lesson }: { lesson: LessonDetail }) {
         {save.error && <span role="alert" className="text-sm text-warn">{errorLine(save.error)}</span>}
       </div>
 
-      <footer className="space-y-1 text-xs text-muted">
+      <footer className="space-y-1 text-[13px] text-muted">
         <p>{LEARN_FOOTER_KO}</p>
         <p>{LEARN_HONESTY_KO}</p>
       </footer>

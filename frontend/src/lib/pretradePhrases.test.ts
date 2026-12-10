@@ -19,7 +19,6 @@ import {
   parseWeight,
   PRETRADE_MAX_KRW,
   pretradeBuyVerdict,
-  pretradeDefaultNote,
   pretradeDefaultNoteParts,
   pretradeFigures,
   pretradeInput,
@@ -130,6 +129,7 @@ const base: Pretrade = {
   total_risk_before_pct: 4,
   total_risk_after_pct: 5.25,
   total_risk_cap_pct: 8,
+  total_risk_left_out: 0,
   cash_before_krw: 2_000_000,
   cash_after_krw: 1_000_000,
   cash_shortfall_krw: 0,
@@ -268,7 +268,7 @@ describe('status', () => {
     const over = check({ code: 'class_drift', subject: 'stock', status: 'over', status_before: 'over', effect: 'same', already_outside: true })
     const unknown = check({ code: 'cash', subject: null, status: 'unknown', status_before: 'unknown', effect: 'unknown' })
     const fine = check({ code: 'crypto_cap', subject: 'crypto', status: 'ok', status_before: 'ok', effect: 'same' })
-    const fold = (o: number, u: number) => ({ moved: [], outside: Array(o).fill(over), unknown: Array(u).fill(unknown), unchanged: [fine] })
+    const fold = (o: number, u: number) => ({ moved: [], retargeted: [], outside: Array(o).fill(over), unknown: Array(u).fill(unknown), unchanged: [fine] })
     expect(pretradeMoreSummary(fold(2, 1), 1)).toBe('자세히 보기 · 기준 넘는 것 2개 더 · 확인하지 못한 것 1개')
     expect(pretradeMoreSummary(fold(2, 1), 0)).toBe('자세히 보기 · 기준 넘는 것 2개 · 확인하지 못한 것 1개')
     expect(pretradeMoreSummary(fold(0, 1), 1)).toBe('자세히 보기 · 확인하지 못한 것 1개')
@@ -333,7 +333,7 @@ describe('what this buy does, apart from what was there already', () => {
     expect(new Set(Object.values(groups).flat()).size).toBe(all.length)
     expect(groups.unchanged).not.toContain(unchecked)
     expect(groups.moved).not.toContain(unchecked)
-    expect(groupChecks([])).toEqual({ moved: [], outside: [], unknown: [], unchanged: [] })
+    expect(groupChecks([])).toEqual({ moved: [], retargeted: [], outside: [], unknown: [], unchanged: [] })
   })
 
   it('says on the fold of unchanged lines when one of them is near its limit', () => {
@@ -342,13 +342,13 @@ describe('what this buy does, apart from what was there already', () => {
   })
 
   it('writes a moved line as today → after the buy, from the answer’s own fields', () => {
-    expect(checkChange(check({ value: 15, limit: 20 }), base)).toEqual({ value: '5.0% → 15.0%', against: '상한 20%' })
-    expect(checkChange(check({ code: 'crypto_cap', subject: 'crypto', value: 10, limit: 30 }), base)).toEqual({ value: '10.0% → 10.0%', against: '상한 30%' })
+    expect(checkChange(check({ value: 15, limit: 20 }), base)).toEqual({ value: '5.0% → 15.0%', against: '최대 20%' })
+    expect(checkChange(check({ code: 'crypto_cap', subject: 'crypto', value: 10, limit: 30 }), base)).toEqual({ value: '10.0% → 10.0%', against: '최대 30%' })
     expect(checkChange(check({ code: 'class_drift', subject: 'stock', value: 80, limit: 80 }), base)).toEqual({ value: '70.0% → 80.0%', against: '목표 80%' })
-    expect(checkChange(check({ code: 'total_risk', subject: null, value: 5.25, limit: 8 }), base)).toEqual({ value: '4.0% → 5.3%', against: '상한 8%' })
+    expect(checkChange(check({ code: 'total_risk', subject: null, value: 5.25, limit: 8 }), base)).toEqual({ value: '4.0% → 5.3%', against: '최대 8%' })
     // No "before" to show: the plain figure, never a made-up start.
     expect(checkChange(check({ code: 'cash', subject: null, value: 1_000_000, limit: 2_000_000 }), base)).toEqual({ value: '100만원', against: '현금 200만원' })
-    expect(checkChange(check({ code: 'total_risk', subject: null, value: 5, limit: 8 }), { ...base, total_risk_before_pct: null })).toEqual({ value: '5.0%', against: '상한 8%' })
+    expect(checkChange(check({ code: 'total_risk', subject: null, value: 5, limit: 8 }), { ...base, total_risk_before_pct: null })).toEqual({ value: '5.0%', against: '최대 8%' })
     expect(checkChange(check({ code: 'class_drift', subject: 'cash', value: 12, limit: 10 }), base)).toEqual({ value: '12.0%', against: '목표 10%' })
   })
 
@@ -385,7 +385,7 @@ describe('one row per check', () => {
   })
 
   it('writes the number beside what it is measured against, in the unit of the line', () => {
-    expect(checkFigure(check({ value: 23.44, limit: 20 }))).toEqual({ value: '23.4%', against: '상한 20%' })
+    expect(checkFigure(check({ value: 23.44, limit: 20 }))).toEqual({ value: '23.4%', against: '최대 20%' })
     expect(checkFigure(check({ code: 'class_drift', value: 73, limit: 62.5 }))).toEqual({ value: '73.0%', against: '목표 62.5%' })
     expect(checkFigure(check({ code: 'cash', value: 1_000_000, limit: 3_000_000 }))).toEqual({ value: '100만원', against: '현금 300만원' })
   })
@@ -395,7 +395,7 @@ describe('one row per check', () => {
       value: '100만원',
       against: '현금 기록 없음',
     })
-    expect(checkFigure(check({ code: 'total_risk', status: 'unknown', value: null, limit: 8 }))).toEqual({ value: '—', against: '상한 8%' })
+    expect(checkFigure(check({ code: 'total_risk', status: 'unknown', value: null, limit: 8 }))).toEqual({ value: '—', against: '최대 8%' })
     expect(checkFigure(check({ code: 'class_drift', value: null, limit: null }))).toEqual({ value: '—', against: '목표 없음' })
   })
 })
@@ -412,22 +412,20 @@ describe('named figures', () => {
 
   it('says on the first screen how much more fits under the cap, from the server figure as it is', () => {
     // Named "사기 전": the cap line's "산 뒤 최대까지 N원 남음" is the room after the buy.
-    expect(pretradeRoomLine(base)).toBe('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 1,500,000원')
+    expect(pretradeRoomLine(base)).toBe('지금(사기 전) 비중 기준으로 더 넣을 수 있는 돈: 1,500,000원')
     // At or above the cap there is no room: one meaning, never a second "how much over" number.
-    expect(pretradeRoomLine({ room_krw: 0 })).toBe('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 없음')
-    expect(pretradeRoomLine({ room_krw: -1_200_000 })).toBe('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 없음')
+    expect(pretradeRoomLine({ room_krw: 0 })).toBe('지금(사기 전) 비중 기준으로 더 넣을 수 있는 돈: 없음')
+    expect(pretradeRoomLine({ room_krw: -1_200_000 })).toBe('지금(사기 전) 비중 기준으로 더 넣을 수 있는 돈: 없음')
     // No cap, no line.
     expect(pretradeRoomLine({ room_krw: null })).toBeUndefined()
   })
 
   it('says which standard the reasons used while none was chosen', () => {
-    expect(pretradeDefaultNote(DEFAULT)).toBe('아직 기준을 고르지 않아 기본 기준(보통)과 견줬어요.')
-    expect(pretradeDefaultNote(MINE)).toBeUndefined()
-    expect(pretradeDefaultNote({ saved: null, defaultLabel: '보통' })).toBeUndefined()
-    // The pieces the page draws (with "기본 기준" as a term) are the same sentence.
+    // In pieces, so the page draws "기본 기준" as a term.
     const parts = pretradeDefaultNoteParts(DEFAULT)!
-    expect(parts.before + parts.term + parts.after).toBe(pretradeDefaultNote(DEFAULT))
+    expect(parts.before + parts.term + parts.after).toBe('아직 기준을 고르지 않아 기본 기준(보통)과 견줬어요.')
     expect(pretradeDefaultNoteParts(MINE)).toBeUndefined()
+    expect(pretradeDefaultNoteParts({ saved: null, defaultLabel: '보통' })).toBeUndefined()
   })
 
   it('shows what this buy loses at its stop line, naming whose stop line it is', () => {
@@ -446,7 +444,7 @@ describe('named figures', () => {
     const none = { ...base, buy_risk_krw: null, buy_risk_basis: 'no_stop_basis' as const, total_risk_after_pct: null }
     expect(pretradeFigures(none).map((f) => f.key)).toEqual(['qty', 'new'])
     const line = check({ code: 'total_risk', subject: null, detail_ko: '모든 손절선에 닿으면 가진 종목 평가액의 2.0% · 한도 8% (지금 2.0%)' })
-    const belowLine = check({ code: 'below_stop', status: 'warn', status_before: 'warn', effect: 'worse', value: null, limit: null, detail_ko: '지금 이미 손절선 아래에 있어요(현재가 108,000원 · 손절선 118,125원).' })
+    const belowLine = check({ code: 'below_stop', status: 'over', status_before: 'over', effect: 'worse', value: null, limit: null, detail_ko: '이미 손절선 아래예요(현재가 108,000원 · 손절선 118,125원, 최근 고점 기준).' })
     const below = { ...base, buy_risk_krw: null, below_stop_before: true, checks: [line, belowLine] }
     // The "already under the stop line" sentence is on the first screen: the figure does not say it
     // again (ISSUE-097 e).
@@ -473,7 +471,7 @@ describe('named figures', () => {
       const texts = pretradeFigures({ ...base, room_after_krw: after }).flatMap((f) => [f.label, f.value, f.note ?? ''])
       expect(texts.join(' '), String(after)).not.toMatch(/340,000|상한보다|많음/)
       const p: Pretrade = { ...base, room_after_krw: after }
-      expect(pretradeRoomLine(p)).toBe('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 1,500,000원')
+      expect(pretradeRoomLine(p)).toBe('지금(사기 전) 비중 기준으로 더 넣을 수 있는 돈: 1,500,000원')
     }
   })
 
@@ -657,7 +655,7 @@ describe('wording rules', () => {
     ),
     pretradeRoomLine(base) ?? '',
     pretradeRoomLine({ room_krw: 0 }) ?? '',
-    pretradeDefaultNote(DEFAULT) ?? '',
+    ...Object.values(pretradeDefaultNoteParts(DEFAULT) ?? {}),
     ...['position_cap', 'crypto_cap', 'class_drift', 'total_risk', 'below_stop', 'cash'].flatMap((code) => {
       const f = checkFigure(check({ code, value: null, limit: null }))
       const g = checkFigure(check({ code }))
@@ -768,8 +766,37 @@ describe('the first screen of the result (ISSUE-097)', () => {
     expect(pretradeRoomLine({ room_krw: null, room_withheld: 'below_stop', room_withheld_ko: why })).toBe(why)
     expect(pretradeRoomLine({ room_krw: 500_000, room_withheld: 'below_stop', room_withheld_ko: why })).toBe(why)
     expect(pretradeRoomLine({ room_krw: 500_000, room_withheld: null, room_withheld_ko: null })).toBe(
-      '지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 500,000원',
+      '지금(사기 전) 비중 기준으로 더 넣을 수 있는 돈: 500,000원',
     )
   })
 
+  it('says after the room which limit it runs into first, in the server’s words (ISSUE-112)', () => {
+    expect(pretradeRoomLine({ room_krw: 500_000, room_limit_ko: '코인 전체 최대 비중에 먼저 닿는 금액이에요' })).toBe(
+      '지금(사기 전) 비중 기준으로 더 넣을 수 있는 돈: 500,000원 · 코인 전체 최대 비중에 먼저 닿는 금액이에요',
+    )
+    expect(pretradeRoomLine({ room_krw: 0, room_limit_ko: '이미 한 종목 최대 비중에 닿아 있어요' })).toBe(
+      '지금(사기 전) 비중 기준으로 더 넣을 수 있는 돈: 없음 · 이미 한 종목 최대 비중에 닿아 있어요',
+    )
+  })
+
+  it('says the stop-line total leaves out holdings already under their stop lines (ISSUE-114)', () => {
+    const risk = check({ code: 'total_risk', subject: null, status: 'over', status_before: 'over', effect: 'worse', value: 9, limit: 8 })
+    const p = { ...base, status_from_buy: 'over' as const, checks: [risk], total_risk_left_out: 2 }
+    expect(pretradeReason(p, MINE)).toBe('손절선 아래 2종목은 빼고, 나머지가 모두 손절선까지 내려가면 평가액의 9.0%를 잃게 돼요. 내가 정한 한도는 8%예요.')
+  })
+
+  it('keeps a class line only the re-shared targets put outside off the first screen, in its own group (ISSUE-113)', () => {
+    const cap = pushed('position_cap', 'AAA')
+    const nearer = check({ code: 'class_drift', subject: 'stock', status: 'over', status_before: 'ok', effect: 'better', value: 99, limit: 80 })
+    const same = { ...nearer, subject: 'crypto', effect: 'same' as const }
+    const p = { ...base, status_from_buy: 'over' as const, checks: [nearer, cap, same] }
+    expect(pretradeBuyLines(p)).toEqual([cap])
+    const groups = groupChecks(p.checks)
+    expect(groups.retargeted).toEqual([nearer, same])
+    expect(groups.moved).toEqual([cap])
+    expect(pretradeMoreSummary(foldGroups(groups, [cap]), 1)).toBe('자세히 보기 · 목표가 다시 맞춰지는 것 2개')
+    // Direction unknown but a status the buy raised still counts, as on the server.
+    const raised = check({ code: 'crypto_cap', subject: 'crypto', status: 'over', status_before: 'ok', effect: 'unknown' })
+    expect(pretradeBuyLines({ ...p, checks: [raised] })).toEqual([raised])
+  })
 })

@@ -759,8 +759,8 @@ def test_prob_below_label_is_an_interval_in_words_never_a_number():
 # --- wording (plan L-7: one name per concept) ---------------------------------------------
 
 # Second names for a concept the screen already names one way, and words a first-time
-# investor does not know. "1회 주문 상한" is a different concept (the order cap) and stays.
-OLD_NAMES = ("봉", "손절가", "손절 기준", "손절 검토 가격", "종목 비중 상한", "%p", "AM_")
+# investor does not know ("상한" in any of them, the per-order cap included).
+OLD_NAMES = ("봉", "손절가", "손절 기준", "손절 검토 가격", "상한", "벤치마크", "%p", "AM_")
 
 
 def test_every_rule_sentence_uses_one_name_per_concept():
@@ -1035,3 +1035,63 @@ def test_below_ma_detail_counts_a_coin_in_days_and_names_both_counts():
     assert "거래일" not in trigger.detail
     # Other triggers carry no counts.
     assert all(t.run_days is None for t in check.triggers if t.code != "below_ma")
+
+
+# --- one share and one verdict against the cap (ISSUE-123) --------------------------------------
+
+
+def test_cap_status_is_over_above_the_cap_and_near_above_its_last_tenth():
+    for weight, expected in (
+        (17.9, "ok"),
+        (18.0, "ok"),  # exactly 90% of the 20% cap
+        (18.01, "warn"),
+        (20.0, "warn"),  # exactly on the cap
+        (20.0 + 1e-12, "warn"),  # float noise is not "over"
+        (20.02, "over"),
+    ):
+        check = evaluate(position(100.0, weight=weight), flat(100), SETTINGS, NO_LIMITS)
+        assert check.cap_status == expected, weight
+        assert (check.over_cap_pt > 0) == (expected == "over")
+    # "조심스럽게" (10%): 8.5 is 1.5 points under the cap and not near it.
+    ten = LimitState(limits=RiskLimits(max_position_weight=0.10))
+    assert evaluate(position(100.0, weight=8.5), flat(100), SETTINGS, ten).cap_status == "ok"
+    assert evaluate(position(100.0, weight=9.2), flat(100), SETTINGS, ten).cap_status == "warn"
+
+
+def test_weight_sentence_names_the_whole_when_cash_is_in_it():
+    assert weight_room_ko(3.3, 0.0, 16.7, includes_cash=True) == (
+        "현금까지 넣은 전체의 16.7%예요. 최대 비중은 20%예요"
+    )
+    assert weight_room_ko(0.0, 5.0, 25.0, includes_cash=True) == (
+        "현금까지 넣은 전체의 25.0%예요. 최대 비중 20%보다 많아요"
+    )
+    at = weight_room_ko(0.0, 0.0, 20.0, includes_cash=True)
+    assert at == "현금까지 넣은 전체로 보면 최대 비중에 딱 닿아 있어요"
+    # Any excess says so, as the verdict does; one no figure can show is said in words.
+    assert weight_room_ko(0.0, 0.02, 20.02) == "지금 비중 20.02%예요. 최대 비중 20%보다 많아요"
+    assert weight_room_ko(0.0, 0.0002, 20.0002) == "최대 비중 20%를 아주 조금 넘어요"
+
+
+def test_own_target_is_read_on_its_own_base_and_the_note_knows_about_cash():
+    from dataclasses import replace
+
+    from app.strategy.rules import CASH_ELSEWHERE_NOTE_KO
+
+    rules = RuleSettings(targets={"AAPL": SymbolRule(target_weight_pct=30.0)})
+
+    def detail(view):
+        found = evaluate(view, flat(100), rules, NO_LIMITS).triggers
+        return next((t.detail for t in found if t.code == "below_target"), None)
+
+    # 14% of everything with cash in it, 28% of the holdings: not below a 30% target (gap 5).
+    view = replace(position(100.0, weight=14.0), includes_cash=True, target_share_pct=28.0)
+    assert detail(view) is None
+    low = detail(replace(view, target_share_pct=20.0))
+    assert low == "가진 종목 안에서 지금 비중 20.0% · 목표 30%보다 5% 이상 적어요"
+    whole = detail(replace(view, target_share_pct=None))
+    assert whole.startswith("현금까지 넣은 전체에서 지금 비중 14.0% · ")
+    assert detail(position(100.0, weight=14.0)).startswith("지금 비중 14.0% · ")
+    with pytest.raises(ValueError):
+        evaluate(replace(view, target_share_pct=-1.0), flat(100), rules, NO_LIMITS)
+    check = evaluate(view, flat(100), rules, LimitState(cash_recorded=True))
+    assert check.notes == (CASH_ELSEWHERE_NOTE_KO,)

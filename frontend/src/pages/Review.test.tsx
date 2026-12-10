@@ -33,7 +33,7 @@ const review: CoachReview = {
   suspicious_trades: 0,
   violations_now: 1,
   months_available: ['2026-10', '2026-09'],
-  caveats: ['벤치마크는 같은 날 같은 돈을 넣었을 때의 값이며, 배당은 양쪽 모두 빠져 있습니다.'],
+  caveats: ['비교 대상은 같은 날 같은 돈을 넣었을 때의 값이며, 배당은 양쪽 모두 빠져 있습니다.'],
 }
 
 const state: { review: { data?: CoachReview; error?: unknown; isFetching?: boolean }; month?: string } = { review: {} }

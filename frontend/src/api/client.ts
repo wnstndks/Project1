@@ -37,7 +37,6 @@ export type ManualImport = Schemas['ManualIn']
 // Rule checks (plan G): the user's own buy-more / stop-loss rules, not trading signals.
 export type RuleCheckAll = Schemas['RuleCheckAllOut']
 export type RuleCheck = Schemas['RuleCheckOut']
-export type RuleTrigger = Schemas['RuleTriggerOut']
 export type RuleSettings = Schemas['RuleSettingsOut']
 export type RuleSettingsInput = Schemas['RuleSettingsIn']
 
@@ -161,7 +160,6 @@ export const api = {
     request<CorporateAction[]>('/corporate-actions/dividends/confirm-all', { method: 'POST' }),
   kimchi: () => request<KimchiPremium[]>('/market/kimchi'),
   usdKrw: () => request<Quote>('/market/fx/usdkrw'),
-  quote: (symbol: string) => request<Quote>(`/market/${encodeURIComponent(symbol)}/quote`),
   history: (symbol: string, start?: string, end?: string) =>
     request<Bar[]>(`/market/${encodeURIComponent(symbol)}/history${query({ start, end })}`),
 
@@ -180,7 +178,6 @@ export const api = {
 
 // --- Well-known investors and "same money" benchmarks (Compare page) ---
 export type Guru = Schemas['GuruOut']
-export type GuruHolding = Schemas['GuruHoldingOut']
 export type GuruHoldings = Schemas['GuruHoldingsOut']
 export type GuruCompare = Schemas['GuruCompareOut']
 export type GuruCompareResult = Schemas['CompareOut']
@@ -189,11 +186,9 @@ export type Overlap = Schemas['OverlapOut']
 export type MissingHolding = Schemas['MissingOut']
 export type Benchmark = Schemas['BenchmarkOut']
 export type BenchmarkSeries = Schemas['BenchmarkSeriesOut']
-export type BenchmarkPoint = Schemas['BenchmarkPointOut']
 
 /** Kept apart from `api` so parallel edits to that object never collide; same `request` underneath. */
 export const compareApi = {
-  gurus: () => request<Guru[]>('/gurus'),
   guruCompare: () => request<GuruCompareResult>('/gurus/compare'),
   guruHoldings: (id: string, top = 20) =>
     request<GuruHoldings>(`/gurus/${encodeURIComponent(id)}/holdings?top=${top}`),
@@ -218,11 +213,8 @@ export const congressApi = {
   sync: () => request<CongressSync>('/congress/sync', { method: 'POST' }),
 }
 
-// --- Forecasts: all held symbols at once (`api.forecastsHeld`) and the live verdict ---
+// --- Forecasts: all held symbols at once (`api.forecastsHeld`) ---
 export type HeldForecast = Schemas['HeldForecastOut']
-export type HeldHorizonForecast = Schemas['HeldHorizonOut']
-/** `ForecastStatus.live[assetClass][horizon]`: reasons, not the report's raw edge flags. */
-export type LiveVerdict = Schemas['LiveVerdictOut']
 
 // --- Portfolio coach (D-033): the user's own policy checked against the holdings. Not a forecast,
 // not a stock pick, not advice; nothing here places an order. ---
@@ -235,14 +227,9 @@ export type CoachPresetName = Schemas['PresetIn']['name']
 export type KillSwitchState = Schemas['KillSwitchOut']
 export type CoachDiagnosis = Schemas['DiagnosisOut']
 export type CoachRiskWindow = Schemas['RiskWindowOut']
-export type CoachViolation = Schemas['ViolationOut']
-export type CoachBeta = Schemas['BetaOut']
 export type CoachRebalance = Schemas['RebalanceOut']
 export type CoachOrder = Schemas['RebalanceOrderOut']
-export type CoachPatterns = Schemas['PatternsOut']
-export type CoachPattern = Schemas['PatternOut']
 export type CoachFlag = Schemas['FlagOut']
-export type CoachLagFlag = Schemas['LagFlagOut']
 export type CoachReview = Schemas['ReviewOut']
 // D-039: the before-buy check, each holding's share of the swing, and the what-if weights.
 export type CoachContributions = Schemas['RiskContributionsOut']
@@ -258,7 +245,6 @@ export type WhatIfInput = { symbols: string[]; weights: number[] }
 export type CoachStress = Schemas['StressOut']
 export type StressScenario = Schemas['StressScenarioOut']
 export type StressHolding = Schemas['StressHoldingOut']
-export type StressRecovery = Schemas['StressRecoveryOut']
 
 /** Own object like `compareApi`, so edits here never collide with `api`. */
 export const coachApi = {
@@ -270,11 +256,10 @@ export const coachApi = {
   presets: () => request<CoachPresets>('/coach/presets'),
   applyPreset: (name: CoachPresetName) =>
     request<CoachPresets>('/coach/preset', { method: 'PUT', body: JSON.stringify({ name }) }),
-  // The checks: weights and past-window risk, the rebalance the policy implies (never placed),
-  // habits in the trade log, and one calendar month (`month` = YYYY-MM, this month by default).
+  // The checks: weights and past-window risk, the rebalance the policy implies (never placed)
+  // and one calendar month (`month` = YYYY-MM, this month by default).
   diagnosis: () => request<CoachDiagnosis>('/coach/diagnosis'),
   rebalance: () => request<CoachRebalance>('/coach/rebalance'),
-  patterns: () => request<CoachPatterns>('/coach/patterns'),
   review: (month?: string) => request<CoachReview>(`/coach/review${query({ month })}`),
   // Both are reads (nothing is placed or stored), so they also work in the read-only demo.
   pretrade: (symbol: string, amountKrw: number) =>
@@ -303,8 +288,6 @@ export type LearnSkill = Schemas['SkillOut']
 export type LearnLevel = LearnSkill['level']
 export type LearnSkills = Schemas['SkillsOut']
 export type LearnWatchItem = Schemas['WatchItemOut']
-/** now (지금 확인) / soon (이번 주) / setup (준비). */
-export type LearnSeverity = LearnWatchItem['severity']
 export type LearnWeek = Schemas['WeekOut']
 /** The word cards (plan L-2), in beginner reading order. */
 export type Glossary = Schemas['GlossaryOut']

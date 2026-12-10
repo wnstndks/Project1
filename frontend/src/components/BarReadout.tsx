@@ -24,7 +24,7 @@ type Props = {
 export function BarReadout({ bar, prevClose, ma, format }: Props) {
   const move = closeChange(bar.close, prevClose)
   return (
-    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[11px] leading-4 text-ink">
+    <div className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 text-[13px] leading-[18px] text-ink">
       <span className="text-ink-2">{formatDate(bar.date, 'long')}</span>
       <Field label="시가" value={format(bar.open)} />
       <Field label="고가" value={format(bar.high)} />

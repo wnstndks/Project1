@@ -21,8 +21,6 @@ export function signed(v: number, format: (abs: number) => string): string {
   return `${sign}${format(Math.abs(v))}`
 }
 
-export const formatSignedUsd = (v: number) => signed(v, formatUsd)
-
 export function formatUsdCompact(v: number): string {
   const text = new Intl.NumberFormat('en-US', {
     style: 'currency',

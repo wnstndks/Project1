@@ -680,3 +680,47 @@ def test_demo_serves_its_own_symbols_and_refuses_the_rest(demo, provider, db):
     assert held.status_code == 200
     assert [i["symbol"] for i in held.json()["items"]] == ["AAA"]
     assert provider.fundamentals_calls == ["AAA"]  # served from the table the second time
+
+
+# --- notes: revenue left out, EPS of the provider (ISSUE-120, ISSUE-122) -----------------------
+
+
+def no_revenue(rows: tuple[StatementRow, ...]) -> tuple[StatementRow, ...]:
+    return tuple(replace(row, revenue=None) for row in rows)
+
+
+@pytest.mark.parametrize(
+    ("changes", "notes"),
+    [
+        (
+            {"quarterly": no_revenue((quarter(4.2e9),)), "annual": no_revenue((year(1.5e10),))},
+            ["revenue_not_confirmed"],
+        ),
+        ({"quarterly": (), "annual": no_revenue((year(1.5e10),))}, ["revenue_not_confirmed"]),
+        # A bank: neither line, two separate facts.
+        (
+            {
+                "quarterly": no_revenue((quarter(None),)),
+                "annual": (),
+                "operating_margin_pct": None,
+            },
+            ["operating_income_not_reported", "revenue_not_confirmed"],
+        ),
+        # One period with a revenue, a revenue of zero, or no statement at all: no note.
+        ({"quarterly": no_revenue((quarter(4.2e9),)), "annual": (year(1.5e10),)}, []),
+        ({"quarterly": (StatementRow(date(2026, 9, 30), 0.0, 1.0, 1.0),), "annual": ()}, []),
+        ({"quarterly": (), "annual": ()}, []),
+        ({"eps_source": "provider"}, ["eps_from_provider"]),
+        ({"eps_source": "statement"}, []),
+        ({"eps_source": None}, []),
+        (
+            {"eps_source": "provider", "eps_trailing": -1.2, "per_trailing": None},
+            ["per_negative_earnings", "eps_from_provider"],
+        ),
+    ],
+)
+def test_revenue_left_out_and_provider_eps_are_noted(client, provider, changes, notes):
+    provider.fundamentals["AAA"] = figures(**changes)
+    body = get(client, "AAA")
+    assert body["notes"] == notes
+    assert "eps_source" not in body  # the note carries it

@@ -47,7 +47,6 @@ export const AUTH_TEXT = {
 
 export const LOGIN_PATH = '/login'
 export const AUTH_REQUIRED_CODE = 'auth_required'
-export const DEMO_READ_ONLY_CODE = 'demo_read_only'
 export const DEMO_SYMBOL_CODE = 'demo_symbol_not_allowed'
 
 /** The server refused a call because there is no (longer a) session. */

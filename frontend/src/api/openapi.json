@@ -3560,7 +3560,7 @@
           "within_band"
         ],
         "title": "ClassAfterOut",
-        "description": "One asset class before and after the buy against its target. The cash row is all\nNone while no cash is recorded."
+        "description": "One asset class before and after the buy against its target. The cash row is all\nNone while cash is not compared: not recorded, or the policy's cash target is 0 (\"no cash\ntarget set\", ISSUE-109). The stock and crypto rows are then percent of the invested\nmoney, else of invested + cash."
       },
       "ClassStatsOut": {
         "properties": {
@@ -4473,6 +4473,11 @@
             ],
             "title": "Total Risk Pct Equity"
           },
+          "total_risk_left_out": {
+            "type": "integer",
+            "title": "Total Risk Left Out",
+            "default": 0
+          },
           "violations": {
             "items": {
               "$ref": "#/components/schemas/ViolationOut"
@@ -5267,7 +5272,9 @@
                 "zero_revenue_quarter",
                 "net_income_above_operating_income",
                 "net_income_above_operating_income_annual",
-                "currency_mismatch"
+                "currency_mismatch",
+                "revenue_not_confirmed",
+                "eps_from_provider"
               ]
             },
             "type": "array",
@@ -7466,6 +7473,10 @@
             "type": "number",
             "title": "Cut Loss Pct"
           },
+          "trailing_drop_pct": {
+            "type": "number",
+            "title": "Trailing Drop Pct"
+          },
           "max_crypto_weight_pct": {
             "type": "number",
             "title": "Max Crypto Weight Pct"
@@ -7473,6 +7484,10 @@
           "crypto_cut_loss_pct": {
             "type": "number",
             "title": "Crypto Cut Loss Pct"
+          },
+          "crypto_trailing_drop_pct": {
+            "type": "number",
+            "title": "Crypto Trailing Drop Pct"
           },
           "drawdown_tolerance_pct": {
             "type": "number",
@@ -7495,8 +7510,10 @@
           "crypto_summary_ko",
           "max_position_weight_pct",
           "cut_loss_pct",
+          "trailing_drop_pct",
           "max_crypto_weight_pct",
           "crypto_cut_loss_pct",
+          "crypto_trailing_drop_pct",
           "drawdown_tolerance_pct",
           "notes_ko"
         ],
@@ -7885,6 +7902,38 @@
               }
             ],
             "title": "Room Withheld Ko"
+          },
+          "room_limit": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "position_cap",
+                  "crypto_cap",
+                  "class_range"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Limit"
+          },
+          "room_limit_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Limit Ko"
+          },
+          "total_risk_left_out": {
+            "type": "integer",
+            "title": "Total Risk Left Out",
+            "default": 0
           },
           "crypto_before_pct": {
             "type": "number",
@@ -8923,6 +8972,11 @@
             "type": "object",
             "title": "Class Targets"
           },
+          "cash_kept": {
+            "type": "boolean",
+            "title": "Cash Kept",
+            "default": false
+          },
           "unallocated_pct": {
             "type": "number",
             "title": "Unallocated Pct"
@@ -9611,6 +9665,11 @@
             ],
             "title": "Total Risk Pct Equity"
           },
+          "total_risk_left_out": {
+            "type": "integer",
+            "title": "Total Risk Left Out",
+            "default": 0
+          },
           "kill_switch": {
             "$ref": "#/components/schemas/KillSwitchOut"
           },
@@ -9700,6 +9759,11 @@
             "type": "number",
             "title": "Weight Pct"
           },
+          "weight_includes_cash": {
+            "type": "boolean",
+            "title": "Weight Includes Cash",
+            "default": false
+          },
           "add_steps_done": {
             "type": "integer",
             "title": "Add Steps Done"
@@ -9770,6 +9834,16 @@
             "type": "number",
             "title": "Over Cap Pt",
             "default": 0.0
+          },
+          "cap_status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "warn",
+              "over"
+            ],
+            "title": "Cap Status",
+            "default": "ok"
           },
           "weight_room_ko": {
             "anyOf": [

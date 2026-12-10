@@ -58,7 +58,6 @@ export const keys = {
   crypto: ['market', 'crypto'] as const,
   usdKrw: ['market', 'fx', 'usdkrw'] as const,
   assetInfo: (symbol: string) => ['market', symbol, 'info'] as const,
-  quote: (symbol: string) => ['market', symbol, 'quote'] as const,
   history: (symbol: string, start?: string) => ['market', symbol, 'history', start] as const,
   forecastStatus: ['forecasts', 'status'] as const,
   forecast: (symbol: string) => ['forecasts', symbol] as const,

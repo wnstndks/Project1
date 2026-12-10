@@ -36,6 +36,7 @@ export const OPERATING_LOSS_SHORT_KO = '영업적자'
 /** Home row marks beside a missing operating margin, so the dash does not read as a failed fetch. */
 export const NO_OPERATING_INCOME_SHORT_KO = '항목 없음'
 export const ZERO_REVENUE_SHORT_KO = '매출 0'
+export const REVENUE_UNCONFIRMED_SHORT_KO = '확인 못 함'
 
 /** A figure the provider did not give. */
 export const MISSING = '–'
@@ -94,7 +95,9 @@ export const SECTION_TITLES_KO = { value: '가치', profit: '수익성·성장',
  * shows that the figure alone does not. The operating-loss notes restate two figures (operating
  * income of the named period, twelve-month net income); they give no cause and no verdict.
  */
-export const NOTE_TEXT_KO: Record<Exclude<FundamentalsNote, 'currency_mismatch'>, string> = {
+type NoteCode = Exclude<FundamentalsNote, 'currency_mismatch'>
+
+export const NOTE_TEXT_KO: Record<NoteCode, string> = {
   per_negative_earnings: '적자라 PER을 계산할 수 없어요',
   per_forward_negative_earnings: '추정 이익이 적자라 예상 PER을 계산할 수 없어요',
   operating_loss_net_profit:
@@ -109,7 +112,28 @@ export const NOTE_TEXT_KO: Record<Exclude<FundamentalsNote, 'currency_mismatch'>
     '최근 12개월 순이익이 영업이익보다 커요. 순이익에는 영업 외 손익이 더해져 있어요.',
   net_income_above_operating_income_annual:
     '최근 회계연도 순이익이 영업이익보다 커요. 순이익에는 영업 외 손익이 더해져 있어요.',
+  // Card-level (`cardNotes`): the table's whole column is blank, not one figure.
+  revenue_not_confirmed: '이 회사는 매출을 지금 확인하지 못해 비워 뒀어요.',
+  // On nearly every stock today (ISSUE-122): one short line of small print by the source
+  // (`epsSourceNote`), not a notice beside a figure. Short enough for one line on a phone.
+  eps_from_provider: 'EPS·PER은 시세 공급처 값이라 조금 다를 수 있어요.',
 }
+
+/** Whether the response carries a note; a code this app does not know is never asked for. */
+const hasNote = (d: Pick<Fundamentals, 'notes'>, code: NoteCode | 'currency_mismatch') =>
+  (d.notes as readonly string[]).includes(code)
+
+/** The lines over the figures, about the whole card: statements in another currency, revenue left blank. */
+export function cardNotes(d: Pick<Fundamentals, 'notes' | 'currency'>): string[] {
+  return [
+    ...(hasNote(d, 'currency_mismatch') ? [currencyMismatchNote(d.currency)] : []),
+    ...(hasNote(d, 'revenue_not_confirmed') ? [NOTE_TEXT_KO.revenue_not_confirmed] : []),
+  ]
+}
+
+/** The small print over the source line when the EPS is the provider's, not from the statements. */
+export const epsSourceNote = (d: Pick<Fundamentals, 'notes'>): string | undefined =>
+  hasNote(d, 'eps_from_provider') ? NOTE_TEXT_KO.eps_from_provider : undefined
 
 /** The notes that sit on the PER line, in the order they are looked for (at most one applies). */
 const PER_NOTES = ['per_negative_earnings', 'operating_loss_net_profit', 'operating_loss_net_profit_annual'] as const
@@ -267,7 +291,7 @@ export interface MetricSection {
 
 /** The three groups of the card, each figure as a display string with its label and meaning. */
 export function metricSections(d: Fundamentals): MetricSection[] {
-  const noted = (code: keyof typeof NOTE_TEXT_KO) => (d.notes.includes(code) ? NOTE_TEXT_KO[code] : undefined)
+  const noted = (code: NoteCode) => (hasNote(d, code) ? NOTE_TEXT_KO[code] : undefined)
   const row = (key: MetricKey, value: string, note?: string): MetricRow => ({ key, ...METRICS_KO[key], value, note })
   return [
     {
@@ -354,6 +378,9 @@ export function heldRows(items: Fundamentals[]): HeldRow[] {
         : d.notes.includes('zero_revenue_quarter')
           ? ZERO_REVENUE_SHORT_KO
           : undefined
+      const growth = formatPercent(d.revenue_growth_pct, { signed: true })
+      // Beside a dash only, so it does not read as a failed fetch.
+      const unconfirmed = (v: string) => (v === MISSING && hasNote(d, 'revenue_not_confirmed') ? `${v} (${REVENUE_UNCONFIRMED_SHORT_KO})` : v)
       return {
         symbol: d.symbol,
         ticker,
@@ -362,8 +389,8 @@ export function heldRows(items: Fundamentals[]): HeldRow[] {
         cells: [
           { label: METRICS_KO.per_trailing.label, value: perMark ? `${per} (${perMark})` : per },
           { label: METRICS_KO.pbr.label, value: formatMultiple(d.pbr) },
-          { label: METRICS_KO.operating_margin_pct.label, value: marginMark ? `${margin} (${marginMark})` : margin },
-          { label: METRICS_KO.revenue_growth_pct.label, value: formatPercent(d.revenue_growth_pct, { signed: true }) },
+          { label: METRICS_KO.operating_margin_pct.label, value: marginMark ? `${margin} (${marginMark})` : unconfirmed(margin) },
+          { label: METRICS_KO.revenue_growth_pct.label, value: unconfirmed(growth) },
         ],
       }
     })

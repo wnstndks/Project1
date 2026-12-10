@@ -10,9 +10,9 @@ import {
   formatKrwShort,
   formatPct,
   formatQty,
-  formatSignedUsd,
   formatUsd,
   formatUsdCompact,
+  signed,
 } from './format'
 
 describe('format', () => {
@@ -22,8 +22,8 @@ describe('format', () => {
   })
 
   it('signs P&L with a real minus sign', () => {
-    expect(formatSignedUsd(12.3)).toBe('+$12.30')
-    expect(formatSignedUsd(-12.3)).toBe('−$12.30')
+    expect(signed(12.3, formatUsd)).toBe('+$12.30')
+    expect(signed(-12.3, formatUsd)).toBe('−$12.30')
     expect(formatPct(-0.8454)).toBe('−0.85%')
     expect(formatPct(3)).toBe('+3.00%')
   })

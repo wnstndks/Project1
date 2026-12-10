@@ -41,7 +41,7 @@ export function PrimaryNav({ pathname }: { pathname: string }) {
               key={tab.id}
               to={tab.to}
               aria-current={active ? 'page' : undefined}
-              className={`group flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 py-1 text-xs ${FOCUS_RING} focus-visible:-outline-offset-2 lg:min-h-0 lg:flex-none lg:flex-row lg:gap-2 lg:rounded-full lg:px-4 lg:py-2 lg:text-[15px] ${
+              className={`group flex min-h-14 min-w-0 flex-1 flex-col items-center justify-center gap-0.5 py-1 text-[13px] ${FOCUS_RING} focus-visible:-outline-offset-2 lg:min-h-0 lg:flex-none lg:flex-row lg:gap-2 lg:rounded-full lg:px-4 lg:py-2 lg:text-[15px] ${
                 active
                   ? 'font-bold text-ink lg:bg-accent-soft'
                   : 'font-medium text-muted hover:text-ink lg:text-ink-2 lg:hover:bg-hover'

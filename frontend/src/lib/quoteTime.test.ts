@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { changeLabel, isQuoteToday, latestAsOf, quoteTimeLabel } from './quoteTime'
+import { changeLabel, isQuoteToday, quoteTimeLabel } from './quoteTime'
 
 // A Korean afternoon: the US session of the 22nd has closed, the 23rd's has not opened.
 const today = new Date(2026, 9, 23, 14, 5)
@@ -10,13 +10,6 @@ describe('quote time wording', () => {
     expect(isQuoteToday('2026-10-23T00:00:00', today)).toBe(true)
     expect(isQuoteToday('2026-10-22T00:00:00', today)).toBe(false)
     expect(isQuoteToday('2026-10-23', today)).toBe(true)
-  })
-
-  it('picks the latest quote time across holdings', () => {
-    expect(latestAsOf([])).toBeUndefined()
-    expect(
-      latestAsOf([{ price_as_of: '2026-10-22T00:00:00' }, { price_as_of: '2026-10-23T03:15:00' }]),
-    ).toBe('2026-10-23T03:15:00')
   })
 
   it("says 오늘 only when the quote is from today, otherwise names the session's close", () => {

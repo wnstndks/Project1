@@ -25,6 +25,7 @@ import {
   suspiciousCostAttention,
   trendAttentionItem,
   trendEntryDetail,
+  trendEntryLines,
   WEEK_ATTENTION_KINDS,
   weekAttentionItems,
   type AttentionCheck,
@@ -70,6 +71,7 @@ export function AttentionList() {
     (detail: (c: AttentionCheck) => string | undefined) =>
     (c: AttentionCheck & { symbol: string; weight_pct?: number }): AttentionHolding => ({
       symbol: c.symbol,
+      // For the order only (biggest first), never drawn: it counts written-down cash (ISSUE-123).
       weight: c.weight_pct ?? 0,
       detail: detail(c),
     })
@@ -81,9 +83,11 @@ export function AttentionList() {
       label: g.label,
       items: checks
         .filter((c) => ruleChip(c).kind === 'trend' && ruleChip(c).label === g.label)
-        .map(asHolding(trendEntryDetail)),
+        .map((c) => ({ ...asHolding(trendEntryDetail)(c), lines: trendEntryLines(c) })),
     }))
   const d = diagnosis.data
+  // With cash written down the coach's weights are shares of the holdings plus that cash.
+  const withCash = (d?.cash_krw ?? 0) > 0
   const weekRows = weekAttentionItems(
     (week.data?.items ?? []).filter((i) => WEEK_ATTENTION_KINDS.includes(i.kind)),
     std,
@@ -93,7 +97,7 @@ export function AttentionList() {
         const detail = stopEntryDetail(c)
         return detail ? [[c.symbol, detail] as const] : []
       })),
-      capDetail: new Map((d && !d.empty ? (d.weights ?? []) : []).map((w) => [w.symbol, capDetail(w.weight_pct, w.cap_pct)])),
+      capDetail: new Map((d && !d.empty ? (d.weights ?? []) : []).map((w) => [w.symbol, capDetail(w.weight_pct, w.cap_pct, withCash)])),
       lessonTitle: (id) => {
         const title = lessons.data?.lessons.find((l) => l.id === id)?.title_ko
         return title ? lessonShortTitle(title) : undefined
@@ -102,7 +106,7 @@ export function AttentionList() {
   )
   const items = pickAttention([
     rules.data ? stopAttentionItem(stops, std) : undefined,
-    d && !d.empty ? coachAttentionItem(d.violations ?? [], std) : undefined,
+    d && !d.empty ? coachAttentionItem(d.violations ?? [], std, { leftOut: d.total_risk_left_out, withCash }) : undefined,
     ...weekRows.filter((r) => r.tone === 'warn'),
     suspiciousCostAttention(
       (holdings.data ?? [])
@@ -225,6 +229,11 @@ function EntryList({ entries }: { entries: readonly AttentionEntry[] }) {
           <span className="min-w-0">
             <span className="block text-[15px] font-semibold text-ink">{e.name}</span>
             {e.detail && <span className="num block text-[14px] text-ink-2">{e.detail}</span>}
+            {e.lines?.map((line) => (
+              <span key={line} className="num block text-[14px] text-ink-2">
+                {line}
+              </span>
+            ))}
           </span>
           <Link to={e.to} aria-label={`${e.name} ${e.linkLabel}`} className={`${LINK} shrink-0 text-accent`}>
             {e.linkLabel} <span aria-hidden="true">&nbsp;›</span>

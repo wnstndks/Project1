@@ -64,6 +64,7 @@ const result: PretradeResult = {
   total_risk_before_pct: 6.5,
   total_risk_after_pct: 7.6,
   total_risk_cap_pct: 8,
+  total_risk_left_out: 0,
   cash_before_krw: null,
   cash_after_krw: null,
   cash_shortfall_krw: null,
@@ -86,7 +87,7 @@ const result: PretradeResult = {
   headline_ko: '점검 기준과 산 뒤 모습의 차이예요. 예측이 아니고, 주문은 내지 않습니다.',
   caveats: [
     '손절선 손실은 종목 화면의 손절선과 같은 기준(가진 종목 평가액 대비)이에요. 처음 사는 종목이라 이 매수분은 매수 금액 × 손절선 10%로 계산했고, 최근 고점 때문에 손절선이 더 높으면 실제 손실은 이보다 작아요',
-    '현금을 적지 않아 매수 금액을 새로 넣는 돈으로 보고 계산했어요(산 뒤 전체 = 지금 투자한 돈 + 매수 금액)',
+    '현금을 적지 않아 매수 금액을 새로 넣는 돈으로 보고 계산했어요(산 뒤 전체 = 가진 종목의 지금 가치 + 매수 금액)',
     '투자 조언이 아닙니다. 수수료·세금 미포함.',
   ],
   line_notes_ko: {},
@@ -134,11 +135,12 @@ const withCash: PretradeResult = {
  * "이미 손절선 아래" has no figure, only the server's sentence with the won prices.
  */
 const BELOW_STOP_SENTENCE =
-  '이미 손절선 아래예요(현재가 120,000원 · 손절선 121,500원). 손절선 아래에서 더 사면, 가격이 더 내려갈 때 잃는 돈도 커져요. 이미 손절선을 지나 이 매수로 늘어나는 손실은 숫자로 셀 수 없어요'
+  '이미 손절선 아래예요(현재가 120,000원 · 손절선 121,500원, 평균단가 기준). 손절선 아래에서 더 사면, 가격이 더 내려갈 때 잃는 돈도 커져요. 이미 손절선을 지나 이 매수로 늘어나는 손실은 숫자로 셀 수 없어요'
 const ROOM_WITHHELD_SENTENCE = '이미 손절선 아래라 더 넣을 수 있는 돈을 계산하지 않아요'
 const belowStop: PretradeResult = {
   ...withCash,
   below_stop_before: true,
+  total_risk_left_out: 1,
   buy_risk_krw: null,
   room_krw: null,
   room_after_krw: null,
@@ -343,7 +345,7 @@ describe('사기 전 확인: the first screen of the result', () => {
       '사면 AAA 비중이 전체의 23.4%가 돼요. 내가 정한 한 종목 최대 비중은 20%예요.',
     )
     // How much more fits under the cap, from the server's figure before the buy.
-    expect(within(lead).getByTestId('pretrade-room')).toHaveTextContent('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 500,000원')
+    expect(within(lead).getByTestId('pretrade-room')).toHaveTextContent('지금(사기 전) 비중 기준으로 더 넣을 수 있는 돈: 500,000원')
     // The price facts come right after the reason, before the fold.
     const facts = screen.getByRole('heading', { name: '이 종목의 지난 가격' }).closest('section')!
     expect(lead.compareDocumentPosition(facts) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
@@ -545,8 +547,8 @@ describe('사기 전 확인: inside 자세히 보기', () => {
     const rows = rowsOf(movedList())
     // The line over its cap is on the first screen; the fold lists the other moved lines only.
     expect(rows.map((r) => r.textContent)).toEqual([
-      expect.stringContaining('기준 가까움손절선 손실 한도6.5% → 7.6%상한 8%'),
-      expect.stringContaining('기준 안코인 전체 최대 비중30.0% → 27.0%상한 30%'),
+      expect.stringContaining('기준 가까움손절선 손실 한도6.5% → 7.6%최대 8%'),
+      expect.stringContaining('기준 안코인 전체 최대 비중30.0% → 27.0%최대 30%'),
     ])
     const byCode = (code: string) => result.checks.find((c) => c.code === code)!
     expect(rows[0]).toHaveTextContent(byCode('total_risk').detail_ko)
@@ -657,7 +659,7 @@ describe('사기 전 확인: inside 자세히 보기', () => {
     state.query = { data: { ...result, room_krw: -1_200_000, room_after_krw: -2_200_000 } }
     open()
     const room = screen.getByTestId('pretrade-room')
-    expect(room).toHaveTextContent('지금(사기 전) 기준 안에서 더 넣을 수 있는 돈: 없음')
+    expect(room).toHaveTextContent('지금(사기 전) 비중 기준으로 더 넣을 수 있는 돈: 없음')
     expect(room.textContent).not.toMatch(/\d원/)
     expect(document.body.textContent).not.toMatch(/2,200,000|1,200,000/)
   })
@@ -776,5 +778,40 @@ describe('사기 전 확인: before a standard was chosen, and errors (ISSUE-081
     state.query = { error: new ApiError(404, "Unknown symbol 'ZZZZ'") }
     renderPage('/pretrade?symbol=ZZZZ&amount=1000000')
     expect(screen.getByRole('alert')).toHaveTextContent(ERROR_TEXT.unknownSymbol)
+  })
+})
+
+describe('사기 전 확인: a first coin re-shares the targets (ISSUE-113), and what the room runs into (ISSUE-112)', () => {
+  const RETARGETED = '주식은 지금 100.0%, 사면 99.0%로 목표 80.0%보다 많아요. 목표와 5%까지 차이는 기준 안이에요 · 목표가 다시 맞춰져 아직 허용 범위 밖이지만, 이 매수로 그 목표에 가까워져요'
+  const firstCoin: PretradeResult = {
+    ...result,
+    already_outside: 0,
+    room_limit: 'class_range',
+    room_limit_ko: '코인 목표 비중의 허용 범위에 먼저 닿는 금액이에요',
+    checks: result.checks
+      .filter((c) => c.subject !== 'crypto')
+      .map((c) =>
+        c.code === 'class_drift' ? { ...c, status_before: 'ok' as const, already_outside: false, detail_ko: RETARGETED, value: 99, limit: 80 } : c,
+      ),
+  }
+
+  it('shows that line in its own named group of the fold, in the server sentence, and counts it nowhere else', () => {
+    state.query = { data: firstCoin }
+    renderPage('/pretrade?symbol=AAA&amount=1000000')
+    expect(movedBlock()).toHaveTextContent('항목이 1개 있어요.')
+    expect(screen.getAllByTestId('pretrade-buy-line')).toHaveLength(1)
+    expect(movedBlock().textContent).not.toContain(RETARGETED)
+    const own = group('목표가 다시 맞춰지는 것 1개')
+    expect(rowsOf(own)).toHaveLength(1)
+    expect(own).toHaveTextContent(RETARGETED)
+    expect(moreFold().contains(own)).toBe(true)
+    expect(moreFold().querySelector('summary')).toHaveTextContent('자세히 보기 · 목표가 다시 맞춰지는 것 1개 · 확인하지 못한 것 1개')
+    expect(within(movedList()).queryByText(/목표 비중/)).toBeNull()
+  })
+
+  it('says beside the room which limit comes first', () => {
+    state.query = { data: firstCoin }
+    renderPage('/pretrade?symbol=AAA&amount=1000000')
+    expect(screen.getByTestId('pretrade-room')).toHaveTextContent('500,000원 · 코인 목표 비중의 허용 범위에 먼저 닿는 금액이에요')
   })
 })

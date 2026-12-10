@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import type { RuleSettings } from '../api/client'
 import {
   addPricePhrase,
+  addStepPhrase,
   ALREADY_BELOW_STOP_KO,
   alreadyBelowStop,
   OFF_HIGH_IN_PROFIT_KO,
@@ -187,7 +188,12 @@ describe('distance and level wording', () => {
 
   it('explains a missing add price', () => {
     const base = { levels: { add_price: null }, rule: { add_max_steps: 2 }, add_steps_done: 2 }
-    expect(addPricePhrase(base as never)).toBe('추가 매수 2번 모두 했어요')
+    expect(addPricePhrase(base as never)).toBe('기준에 정한 2번을 다 채웠어요')
+    // More buys than the standard allows: the two numbers are named apart (ISSUE-118: "2번 했어요"
+    // over "1번 모두 했어요").
+    const past = { levels: { add_price: null, next_add_step: null }, rule: { add_max_steps: 1, add_requires_above_ma_short: true, ma_short: 20 }, add_steps_done: 2 }
+    expect(addStepPhrase(past as never)).toBe('지금까지 2번 더 샀어요')
+    expect(addPricePhrase(past as never)).toBe('기준에 정한 1번을 다 채웠어요')
     expect(addPricePhrase({ ...base, rule: { add_max_steps: 0 } } as never)).toBe('추가 매수 규칙 없음')
     expect(addPricePhrase({ ...base, levels: { add_price: 90 } } as never)).toBeUndefined()
   })
@@ -198,7 +204,7 @@ describe('distance and level wording', () => {
   })
 
   it('lists why a buy is blocked', () => {
-    expect(blockedPhrase(['종목 비중 상한', '킬스위치 발동 중'])).toBe('추가 매수 보류: 종목 비중 상한, 킬스위치 발동 중')
+    expect(blockedPhrase(['한 종목 최대 비중', '킬스위치 발동 중'])).toBe('추가 매수 보류: 한 종목 최대 비중, 킬스위치 발동 중')
     expect(blockedPhrase([])).toBeUndefined()
   })
 })

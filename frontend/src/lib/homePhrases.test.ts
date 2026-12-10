@@ -12,6 +12,7 @@ import {
   lessonLinkLabel,
   stopEntryDetail,
   trendEntryDetail,
+  trendEntryLines,
   HERO_TEXT,
   HISTORY_TEXT,
   HOLDINGS_TEXT,
@@ -188,12 +189,17 @@ describe('"지금 확인할 것" rows', () => {
   })
 
   it('word the figures of a line with their names, from the server values', () => {
-    const check = { currency: 'USD', price: 90, levels: { cut_price: 92, trailing_stop_price: 85, ma_long: 95 }, rule: { ma_long: 60 } }
+    const check = { currency: 'USD', price: 90, levels: { cut_price: 92, trailing_high: 112.5, ma_long: 95 }, rule: { ma_long: 60 } }
     expect(stopEntryDetail(check)).toBe('현재가 $90.00 · 손절선 $92.00')
     expect(stopEntryDetail({ ...check, currency: 'KRW', price: 90000, levels: { cut_price: 92000 } })).toBe('현재가 90,000원 · 손절선 92,000원')
-    expect(trendEntryDetail({ ...check, triggers: [{ code: 'below_ma' }] })).toBe('현재가 $90.00 · 60일 평균 가격 $95.00')
-    expect(trendEntryDetail({ ...check, triggers: [{ code: 'trailing_stop' }] })).toBe('현재가 $90.00 · 고점 기준 손절선 $85.00')
-    expect(trendEntryDetail({ ...check, levels: { cut_price: 92, ma_long: null }, triggers: [{ code: 'below_ma' }] })).toBe('현재가 $90.00')
+    expect(trendEntryDetail(check)).toBe('현재가 $90.00')
+    // Each fired condition with its own figures (ISSUE-118).
+    const high = '고점 기준: 최근 60거래일 중 가장 높았던 값 $112.50보다 20.0% 내려왔어요(손절선 −15%)'
+    expect(trendEntryLines({ ...check, triggers: [{ code: 'below_ma' }] })).toEqual(['60일 평균 가격 $95.00'])
+    expect(trendEntryLines({ ...check, triggers: [{ code: 'trailing_stop', detail: high }] })).toEqual([high])
+    expect(trendEntryLines({ ...check, triggers: [{ code: 'trailing_stop' }] })).toEqual(['최근 고점 $112.50'])
+    expect(trendEntryLines({ ...check, triggers: [{ code: 'trailing_stop', detail: high }, { code: 'below_ma' }] })).toEqual([high, '60일 평균 가격 $95.00'])
+    expect(trendEntryLines({ ...check, levels: { cut_price: 92, ma_long: null }, triggers: [{ code: 'below_ma' }] })).toEqual([])
     expect(capDetail(27.04, 20)).toBe('지금 27% · 최대 20%')
   })
 
@@ -274,6 +280,28 @@ describe('"지금 확인할 것" rows', () => {
     // Its one line already opens "내 기준": no second link to the same page.
     expect(risk.more).toBeUndefined()
     for (const row of allRows) expect(text(row)).not.toMatch(/포인트/)
+  })
+
+  it('say the stop-line total leaves out holdings already under their stop lines (ISSUE-114)', () => {
+    const total = violation({ code: 'total_risk_over_cap', subject: null, value: 12.5, limit: 10 })
+    expect(text(coachAttentionItem([total], mine, { leftOut: 2 })!)).toBe(
+      '손절선 아래 2종목은 빼고, 나머지가 모두 손절선까지 내려가면 전체의 12.5%를 잃어요. 내 기준은 최대 10%예요.',
+    )
+    // Beside another line it is named in place, with the same words first.
+    const both = coachAttentionItem([violation({}), total], mine, { leftOut: 2 })!
+    expect(both.entries!.find((e) => e.key === 'total-risk')?.detail).toBe('손절선 아래 2종목은 빼고 · 잃는 몫 12.5% · 최대 10%')
+  })
+
+  it('name the whole a weight is a share of once cash is written down (ISSUE-123)', () => {
+    expect(capDetail(16.7, 20, true)).toBe('현금까지 넣은 전체의 16.7% · 최대 20%')
+    const cap = violation({ subject: 'AAA', value: 27, limit: 20 })
+    const coins = violation({ code: 'crypto_over_cap', subject: 'crypto', value: 45, limit: 30 })
+    expect(text(coachAttentionItem([cap], mine, { withCash: true })!)).toContain('AAA 비중이 현금까지 넣은 전체의 27%예요.')
+    expect(text(coachAttentionItem([coins], mine, { withCash: true })!)).toContain('코인 전체가 현금까지 넣은 전체의 45%예요.')
+    expect(coachAttentionItem([cap, coins], mine, { withCash: true })!.entries!.map((e) => e.detail)).toEqual([
+      '현금까지 넣은 전체의 27% · 최대 20%',
+      '현금까지 넣은 전체의 45% · 최대 30%',
+    ])
   })
 
   it('name the suspicious costs', () => {

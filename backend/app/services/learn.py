@@ -15,7 +15,7 @@ NYSE calendar, the pending corporate actions and a stale cash record through the
 
 import logging
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, timedelta, timezone
 from urllib.parse import quote
 
@@ -48,9 +48,9 @@ log = logging.getLogger(__name__)
 
 WEEK_DAYS = 7
 NEAR_PCT = 5.0  # a stop or add level within this many percent of the price is "near"
-NEAR_CAP_PT = 2.0  # weight room (percentage points) below which the cap is "near"
-# Below this many percentage points the room (or the excess) reads as 0.0 and is "at the cap",
-# the same cut as `strategy/rules.weight_room_ko`.
+# Below this many percentage points the room reads as 0.0 and is "at the cap", the same cut as
+# `strategy/rules.weight_room_ko`. Whether a weight is near its cap or over it is never judged
+# here: `cap_status` of the rule check says it (`strategy/caps.limit_status`, ISSUE-123).
 AT_CAP_PT = 0.05
 KST = timezone(timedelta(hours=9))
 
@@ -88,6 +88,8 @@ NEAR_ADD_DETAIL_KO: dict[bool, str] = {
 # The weight beside the cap, never a gap in "%포인트" (ISSUE-100); without the weight (an older
 # row) the words alone.
 NEAR_CAP_TITLE_KO = "{sym} 비중 {weight}% · 한 종목 최대 비중 {cap}%"
+# With written-down cash in the whole, the title names it (as `rules.WEIGHT_ROOM_CASH_KO`).
+NEAR_CAP_CASH_TITLE_KO = "{sym} 현금까지 넣은 전체의 {weight}% · 한 종목 최대 비중 {cap}%"
 NEAR_CAP_BARE_TITLE_KO = "{sym} 한 종목 최대 비중에 가까워요"
 NEAR_CAP_DETAIL_KO = "한 종목 최대 비중에 가까워 더 사면 기준을 넘을 수 있어요."
 AT_CAP_TITLE_KO = "{sym} 한 종목 최대 비중에 닿았어요"
@@ -234,7 +236,6 @@ def build_watch(
     stale_symbols: Sequence[str],
     lesson_for: Mapping[str, str] | None = None,
     near_pct: float = NEAR_PCT,
-    near_cap_pt: float = NEAR_CAP_PT,
     standard_saved: bool = True,
 ) -> list[WatchItem]:
     """The week list from facts the service gathered; no database, no network.
@@ -242,9 +243,9 @@ def build_watch(
     `checks` are the rule check rows (`RuleService.check_all()["checks"]`): a `cut`/`add`
     status is `rule_triggered` with the check's own `label_ko`; a `hold` whose stop (add)
     level is at or below the price within `near_pct` is `rule_near_cut` (`rule_near_add`).
-    A weight over its cap (`over_cap_pt` ≥ 0.05) is a `rule_triggered` item worded "넘음",
-    never `near_cap`: over the cap is not near it. Otherwise `weight_room_pt ≤ near_cap_pt` is
-    `near_cap` ("닿았어요" under 0.05). Calendar events and closures are kept only
+    The check's own `cap_status` "over" is a `rule_triggered` item worded "넘음", never
+    `near_cap`: over the cap is not near it; "warn" is `near_cap` ("닿았어요" with less than
+    0.05 of room left). Calendar events and closures are kept only
     inside `[today, today + days]`. Items are sorted by severity, then date (undated items
     count as today), then symbol, then kind. `lesson_for` maps a kind to the lesson that
     explains it. Nothing here names a direction. `standard_saved` False words the rule items
@@ -256,9 +257,8 @@ def build_watch(
     if isinstance(days, bool) or not isinstance(days, int) or days < 0:
         raise ValueError("days must be a non-negative integer")
     near = _num("near_pct", near_pct)
-    near_cap = _num("near_cap_pt", near_cap_pt)
-    if near < 0 or near_cap < 0:
-        raise ValueError("near_pct and near_cap_pt must not be negative")
+    if near < 0:
+        raise ValueError("near_pct must not be negative")
     end = today + timedelta(days=days)
     lessons = dict(lesson_for or {})
     items: list[WatchItem] = []
@@ -358,9 +358,14 @@ def build_watch(
         room_raw = check.get("weight_room_pt")
         weight_raw = check.get("weight_pct")
         weight = _num("weight_pct", weight_raw) if weight_raw is not None else None
-        if over >= AT_CAP_PT:
+        with_cash = check.get("weight_includes_cash") is True
+        cap_status = check.get("cap_status")
+        if cap_status == "over":
             words = weight_room_ko(
-                _num("weight_room_pt", room_raw) if room_raw is not None else 0.0, over, weight
+                _num("weight_room_pt", room_raw) if room_raw is not None else 0.0,
+                over,
+                weight,
+                includes_cash=with_cash,
             )
             add(
                 "rule_triggered",
@@ -371,25 +376,25 @@ def build_watch(
                 symbol=symbol,
                 lesson_kind="near_cap",
             )
-        elif room_raw is not None:
+        elif cap_status == "warn" and room_raw is not None:
             room = _num("weight_room_pt", room_raw)
-            if room <= near_cap + 1e-9:
-                at_cap = room < AT_CAP_PT
-                if at_cap:
-                    title = AT_CAP_TITLE_KO.format(sym=name)
-                elif weight is None:
-                    title = NEAR_CAP_BARE_TITLE_KO.format(sym=name)
-                else:
-                    shown, cap_text = weight_cap_texts(weight, weight + room, over=False)
-                    title = NEAR_CAP_TITLE_KO.format(sym=name, weight=shown, cap=cap_text)
-                add(
-                    "near_cap",
-                    "setup",
-                    title,
-                    AT_CAP_DETAIL_KO if at_cap else NEAR_CAP_DETAIL_KO,
-                    _asset_route(symbol),
-                    symbol=symbol,
-                )
+            at_cap = room < AT_CAP_PT
+            if at_cap:
+                title = AT_CAP_TITLE_KO.format(sym=name)
+            elif weight is None:
+                title = NEAR_CAP_BARE_TITLE_KO.format(sym=name)
+            else:
+                shown, cap_text = weight_cap_texts(weight, weight + room, over=False)
+                words = NEAR_CAP_CASH_TITLE_KO if with_cash else NEAR_CAP_TITLE_KO
+                title = words.format(sym=name, weight=shown, cap=cap_text)
+            add(
+                "near_cap",
+                "setup",
+                title,
+                AT_CAP_DETAIL_KO if at_cap else NEAR_CAP_DETAIL_KO,
+                _asset_route(symbol),
+                symbol=symbol,
+            )
 
     for e in events:
         if not (today <= e.date <= end):
@@ -655,6 +660,9 @@ class LearnService:
         policy, policy_set, rules_set, cash_krw, _ = self._policy_state()
         check = self.rules.check_all()
         limits = policy.limits(RiskLimits.from_settings(self.settings))
+        # The size habit names the cap too: the one in force, never a saved number above the
+        # app's own safety limit (ISSUE-111).
+        policy = replace(policy, max_position_weight_pct=limits.max_position_weight * 100)
         suspicious = self.coach.suspicious_ids() if h.trades else frozenset()
         caveats: list[str] = []
         th = sk.DEFAULT_THRESHOLDS
@@ -669,6 +677,7 @@ class LearnService:
                 policy_set,
                 today,
                 holdings_count=len(h.views),
+                held_classes={v.asset_class for v in h.views},
             ),
         ]
 
@@ -757,7 +766,12 @@ class LearnService:
             if replay is not None:
                 items.append(
                     sk.oversizing_evidence(
-                        replay, policy, check["total_risk_pct_equity"], h.window_start, today
+                        replay,
+                        policy,
+                        check["total_risk_pct_equity"],
+                        h.window_start,
+                        today,
+                        total_risk_left_out=check["total_risk_left_out"],
                     )
                 )
                 # The rebuy flags come from the coach's one-year pattern window, so the

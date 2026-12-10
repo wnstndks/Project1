@@ -86,7 +86,7 @@ function OverlapSection() {
           onClick={() => sync.mutate()}
           disabled={syncing || sync.isPending || demo}
           title={demo ? AUTH_TEXT.demoReadOnly : undefined}
-          className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium hover:bg-hover disabled:opacity-50"
+          className="rounded-lg border border-line px-3 py-1.5 text-[13px] font-medium hover:bg-hover disabled:opacity-50"
         >
           다시 불러오기
         </button>
@@ -121,7 +121,7 @@ function SecMissingCard({ items }: { items: GuruCompare[] }) {
   return (
     <section className="mt-4 rounded-xl border border-line p-4" aria-label={`13F 투자자 ${items.length}명 (동기화 안 됨)`}>
       <h3 className="text-[15px] font-bold text-ink">13F 투자자 {items.length}명</h3>
-      <p className="mt-1 text-xs text-ink-2">{items.map((g) => g.guru.name_ko).join(', ')}</p>
+      <p className="mt-1 text-[13px] text-ink-2">{items.map((g) => g.guru.name_ko).join(', ')}</p>
       <p className="mt-2 text-sm text-ink-2">{SEC_SETUP_KO}</p>
     </section>
   )
@@ -154,19 +154,19 @@ function GuruHeader({ guru }: { guru: Guru }) {
     <header>
       <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
         <h3 className="text-[15px] font-bold text-ink">{guru.name_ko}</h3>
-        <span className="text-xs text-muted">{guru.name_en}</span>
+        <span className="text-[13px] text-muted">{guru.name_en}</span>
         {guru.stale && loaded && (
-          <span className="rounded-md bg-fill px-1.5 py-0.5 text-[11px] font-semibold text-ink-2">오래된 자료</span>
+          <span className="rounded-md bg-fill px-1.5 py-0.5 text-[13px] font-semibold text-ink-2">오래된 자료</span>
         )}
       </div>
-      <div className="num mt-0.5 text-xs text-muted">
+      <div className="num mt-0.5 text-[13px] text-muted">
         {sourceLabel(guru.source)}
         {guru.as_of && ` · 기준일 ${guru.as_of}`}
         {loaded && ` · ${guru.holdings_count}종목`}
       </div>
-      <p className="mt-1 text-xs text-ink-2">{guru.note}</p>
-      {guru.sync_note && <p className="mt-1 text-xs text-muted">{guru.sync_note}</p>}
-      {guru.error && loaded && <p className="mt-1 text-xs text-warn">{ERROR_TEXT.refreshFailed}</p>}
+      <p className="mt-1 text-[13px] text-ink-2">{guru.note}</p>
+      {guru.sync_note && <p className="mt-1 text-[13px] text-muted">{guru.sync_note}</p>}
+      {guru.error && loaded && <p className="mt-1 text-[13px] text-warn">{ERROR_TEXT.refreshFailed}</p>}
     </header>
   )
 }
@@ -220,7 +220,7 @@ function HoldingsSection() {
                 <>
                   <table className="mt-3 w-full text-sm">
                     <thead>
-                      <tr className="text-left text-xs text-muted">
+                      <tr className="text-left text-[13px] text-muted">
                         <th scope="col" className="py-1.5 pr-2 font-medium">종목</th>
                         <th scope="col" className="py-1.5 pr-2 font-medium">이름</th>
                         <th scope="col" className="py-1.5 text-right font-medium">비중</th>
@@ -240,7 +240,7 @@ function HoldingsSection() {
                                 <span className="font-normal text-muted">—</span>
                               )}
                               {own && (
-                                <span className="ml-1.5 rounded-md bg-accent-soft px-1.5 py-0.5 text-[11px] font-semibold text-accent">
+                                <span className="ml-1.5 rounded-md bg-accent-soft px-1.5 py-0.5 text-[13px] font-semibold text-accent">
                                   보유 중
                                 </span>
                               )}
@@ -256,7 +256,7 @@ function HoldingsSection() {
                       })}
                     </tbody>
                   </table>
-                  <p className="mt-2 text-xs text-muted">
+                  <p className="mt-2 text-[13px] text-muted">
                     전체 {holdings.data.total}종목 중 상위 {holdings.data.holdings.length}개. 티커가 없는 행은 비상장·현금
                     등으로 이름만 표시합니다.
                   </p>

@@ -32,9 +32,6 @@ export const STATUS_CHIP_TONE: Record<StatusCode, string> = {
   inside: 'bg-fill text-ink-2',
 }
 
-/** Worst first: the order of summary lines and legends. */
-export const STATUS_CODE_ORDER: readonly StatusCode[] = ['over', 'near', 'unknown', 'inside']
-
 /** The before-buy check's server codes (`ok`/`warn`/`over`/`unknown`) in this vocabulary. */
 export const FROM_PRETRADE: Record<PretradeStatus, StatusCode> = {
   ok: 'inside',
@@ -45,16 +42,3 @@ export const FROM_PRETRADE: Record<PretradeStatus, StatusCode> = {
 
 /** The chip word for a before-buy status code. */
 export const pretradeStatusWord = (s: PretradeStatus): string => STATUS_WORDS_KO[FROM_PRETRADE[s]]
-
-/**
- * A figure against an upper limit, in this vocabulary: past the limit is `over`, past nine
- * tenths of it `near` (the same last tenth as the before-buy check), otherwise `inside`. A
- * missing figure or limit is `unknown`. Display only: it compares two numbers the server sent.
- */
-export function againstLimit(value: number | null | undefined, limit: number | null | undefined): StatusCode {
-  if (value === null || value === undefined || limit === null || limit === undefined) return 'unknown'
-  if (!Number.isFinite(value) || !Number.isFinite(limit)) return 'unknown'
-  if (value > limit + 1e-9) return 'over'
-  if (limit > 0 && value > limit * 0.9 + 1e-9) return 'near'
-  return 'inside'
-}

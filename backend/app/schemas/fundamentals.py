@@ -32,6 +32,11 @@ from pydantic import BaseModel
 #                                            when four consecutive full quarters are not there
 #   currency_mismatch                statements are not in USD (an ADR) and the figures that
 #                                    mix the two currencies were left out by the provider
+#   revenue_not_confirmed            there are statement rows and none of them, quarterly or
+#                                    annual, has a revenue: the provider's line is missing or
+#                                    failed its check (banks, insurers, some REITs; ISSUE-120)
+#   eps_from_provider                the trailing EPS or PER shown is the provider's own figure,
+#                                    not one computed from the income statement (ISSUE-122)
 # A note only states what the figures themselves show; it never says why or what to do.
 NoteCode = Literal[
     "per_negative_earnings",
@@ -43,6 +48,8 @@ NoteCode = Literal[
     "net_income_above_operating_income",
     "net_income_above_operating_income_annual",
     "currency_mismatch",
+    "revenue_not_confirmed",
+    "eps_from_provider",
 ]
 
 SOURCE_KO = "Yahoo Finance"

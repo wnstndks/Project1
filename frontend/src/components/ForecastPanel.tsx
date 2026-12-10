@@ -82,11 +82,11 @@ export function TrainButton({ notTrained }: { notTrained: boolean }) {
         disabled={running || demo}
         title={demo ? AUTH_TEXT.demoReadOnly : undefined}
         onClick={() => start.mutate()}
-        className="rounded-lg border border-line px-3 py-1.5 text-xs font-medium hover:bg-hover disabled:opacity-50"
+        className="rounded-lg border border-line px-3 py-1.5 text-[13px] font-medium hover:bg-hover disabled:opacity-50"
       >
         {running ? '학습 중…' : notTrained ? '예측 모델 학습하기' : '다시 학습'}
       </button>
-      {running && <p className="text-xs text-muted">{progressLine(job?.log.at(-1))}</p>}
+      {running && <p className="text-[13px] text-muted">{progressLine(job?.log.at(-1))}</p>}
       {/* The job's error is a Python exception string: one plain line instead (ISSUE-079). */}
       {job?.state === 'failed' && <ErrorBox error={ERROR_TEXT.trainingFailed} />}
       {start.error && <ErrorBox error={start.error} />}
@@ -170,14 +170,14 @@ function ForecastSummary({
         {chips.map((c) => (
           <li
             key={c.axis}
-            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-xs font-semibold ${CHIP_CLASS[c.tone]}`}
+            className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[13px] font-semibold ${CHIP_CLASS[c.tone]}`}
           >
             <span className="font-medium opacity-80">{c.axis}</span>
             {c.label}
           </li>
         ))}
       </ul>
-      <span className="text-xs text-muted">1일·1주·1개월 공통 (세 기간 중 가장 보수적인 판정)</span>
+      <span className="text-[13px] text-muted">1일·1주·1개월 공통 (세 기간 중 가장 보수적인 판정)</span>
     </div>
   )
   const numbers = (
@@ -237,7 +237,7 @@ function ForecastSummary({
             아래는 모델을 과거 데이터로 시험한 성적입니다. 기준선과 차이가 없으면 &lsquo;우위 없음&rsquo;입니다.
           </p>
           <Verdicts horizons={data.horizons} format={money} />
-          <p className="text-xs text-muted">
+          <p className="text-[13px] text-muted">
             보유 종목과 참조 종목 약 60개의 과거 가격을 함께 배운 예측 모델이 1일·1주·1개월 뒤 가격의 범위(
             {COVERAGE_PHRASE})와 {UP_PROB_KO}을 추정합니다. 기준선은 시장 지수가 아니라 단순 통계입니다:{' '}
             {UP_PROB_KO}은 학습 기간에 오른 날의 비율, 범위는 최근 흔들림을 더 무겁게 보고 드물게 크게 움직이는 날까지
@@ -275,7 +275,7 @@ function HorizonLine({ h, coin, format }: { h: HorizonForecast; coin: boolean; f
         <div className="text-[15px] font-semibold text-ink">
           {past ? pendingPhrase(h.target_date) : horizonPhrase(h.horizon as Horizon, coin)}
         </div>
-        <div className="text-xs text-muted">
+        <div className="text-[13px] text-muted">
           {past && `${HORIZON_LABEL[h.horizon] ?? h.horizon} 예측 · `}
           {closeLabel(h.target_date, coin)} 기준
         </div>
@@ -295,7 +295,7 @@ function HorizonLine({ h, coin, format }: { h: HorizonForecast; coin: boolean; f
           </div>
         ) : (
           // Without a direction edge the probability is not a headline: it stays, dimmed, with the verdict.
-          <div className="text-xs text-muted">
+          <div className="text-[13px] text-muted">
             방향: {direction.label} (모델 {pct(h.p_up)} · 과거 평균 {pct(h.baseline_p_up)}
             {h.direction_reason === 'not_significant' && ', 검증에서 차이 없음'})
           </div>
@@ -320,7 +320,7 @@ function Verdicts({ horizons, format }: { horizons: HorizonForecast[]; format: (
               <span className="font-medium text-ink">{HORIZON_LABEL[h.horizon]}</span> · 방향 {direction.label} · 범위{' '}
               {range.label}
             </div>
-            <div className="num text-xs text-muted">
+            <div className="num text-[13px] text-muted">
               현재 예측 범위 {format(h.p10)}~{format(h.p90)} · 기준선 범위 {format(h.baseline_p10)}~
               {format(h.baseline_p90)}
             </div>
@@ -333,7 +333,7 @@ function Verdicts({ horizons, format }: { horizons: HorizonForecast[]; format: (
 
 function Legend({ items }: { items: { label: string; color: string }[] }) {
   return (
-    <ul className="mb-3 flex flex-wrap gap-4 text-xs text-ink-2" aria-label="범례">
+    <ul className="mb-3 flex flex-wrap gap-4 text-[13px] text-ink-2" aria-label="범례">
       {items.map((s) => (
         <li key={s.label} className="flex items-center gap-1.5">
           <span className="inline-block h-0.5 w-4 rounded" style={{ background: s.color }} />
@@ -407,7 +407,7 @@ function Backtest({ symbol }: { symbol: string }) {
               </ComposedChart>
             </ResponsiveContainer>
           </div>
-          <p className="mt-2 text-xs text-muted">
+          <p className="mt-2 text-[13px] text-muted">
             실제 수익률이 당시 예측 범위 안에 든 비율 {((inside / points.length) * 100).toFixed(0)}% (목표 80%,{' '}
             {points.length}건). 기준선 범위의 적중률은 위 &lsquo;검증 성적&rsquo; 표의 기준선 값을 참고하세요. 각
             시점의 예측은 그 이전 데이터로만 학습한 모델이 낸 것이며
@@ -423,7 +423,7 @@ function BacktestTooltip({ active, payload, label }: TooltipContentProps) {
   if (!active || !payload?.length) return null
   const row = payload[0].payload as BacktestRow
   return (
-    <div className="rounded-lg border border-line bg-surface px-3 py-2 text-xs shadow-sm">
+    <div className="rounded-lg border border-line bg-surface px-3 py-2 text-[13px] shadow-sm">
       <div className="mb-1 text-muted">{formatDate(isoDate(new Date(Number(label))), 'long')} 예측</div>
       <div className="flex justify-between gap-4">
         <span className="text-ink-2">실제</span>
@@ -459,7 +459,7 @@ function Validation() {
       <div className={`${CARD_BLEED} overflow-x-auto`}>
         <table className="num w-full min-w-[560px] text-sm">
           <thead>
-            <tr className="border-b border-line text-left text-xs text-muted">
+            <tr className="border-b border-line text-left text-[13px] text-muted">
               <th className={`${CARD_PX} py-2 font-medium`}>기간</th>
               <th className="px-3 py-2 text-right font-medium">범위 적중 (목표 80%)</th>
               <th className="px-3 py-2 text-right font-medium">방향 적중률</th>
@@ -478,14 +478,14 @@ function Validation() {
                   <td className={`${CARD_PX} py-2 font-medium`}>{HORIZON_LABEL[h]}</td>
                   <td className="px-3 py-2 text-right">
                     {(m.coverage * 100).toFixed(0)}%{' '}
-                    <span className="text-xs text-muted">(기준선 {(vol.coverage * 100).toFixed(0)}%)</span>
+                    <span className="text-[13px] text-muted">(기준선 {(vol.coverage * 100).toFixed(0)}%)</span>
                   </td>
                   <td className="px-3 py-2 text-right">
                     {(m.hit_rate * 100).toFixed(1)}%{' '}
-                    <span className="text-xs text-muted">(기준선 {(base.hit_rate * 100).toFixed(1)}%)</span>
+                    <span className="text-[13px] text-muted">(기준선 {(base.hit_rate * 100).toFixed(1)}%)</span>
                   </td>
                   <td className={`${CARD_PX} py-2 text-right`}>
-                    {n(m.brier)} <span className="text-xs text-muted">(기준선 {n(base.brier)})</span>
+                    {n(m.brier)} <span className="text-[13px] text-muted">(기준선 {n(base.brier)})</span>
                   </td>
                 </tr>
               )
@@ -493,7 +493,7 @@ function Validation() {
           </tbody>
         </table>
       </div>
-      <p className="mt-2 text-xs text-muted">
+      <p className="mt-2 text-[13px] text-muted">
         각 분기를 그 이전 데이터로만 학습해 예측한 결과(purged walk-forward)입니다. 방향 기준선은 &lsquo;학습 기간에
         오른 날 비율&rsquo;, 범위 기준선은 EWMA 변동성 모델입니다. 우위 판정은 Diebold-Mariano 검정(다중검정 보정,
         설정 {report.configs_tried ?? 1}회 시도 반영), 연도별 일관성, 최종 확인 구간을 모두 통과해야 합니다.
@@ -525,9 +525,9 @@ function TrackRecord({ symbol }: { symbol: string }) {
                 {s.baseline_brier.toFixed(3)})
               </li>
             ))}
-            {pending > 0 && <li className="text-xs text-muted">채점 대기 {pending}건</li>}
+            {pending > 0 && <li className="text-[13px] text-muted">채점 대기 {pending}건</li>}
           </ul>
-          <p className="mt-2 text-xs text-muted">
+          <p className="mt-2 text-[13px] text-muted">
             범위 적중의 기준선은 실전 기록에 없어 위 &lsquo;검증 성적&rsquo; 표의 기준선 값을 참고하세요.
           </p>
         </>
