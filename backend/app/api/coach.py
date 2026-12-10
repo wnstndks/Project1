@@ -33,7 +33,9 @@ WEIGHT_NOT_NUMBER_KO = "비중에는 숫자만 적어 주세요"
 
 @router.get("/policy", response_model=PolicyOut)
 def get_policy(service: CoachService = Depends(get_coach_service)):
-    return service.policy_payload()
+    """The policy form's data. A stored row that cannot be read answers with the defaults and
+    `stored_invalid`, so the form can be drawn and saving it repairs the row (ISSUE-092)."""
+    return service.policy_payload(recover=True)
 
 
 @router.put("/policy", response_model=PolicyOut)

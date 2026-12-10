@@ -69,10 +69,12 @@ describe('전체: the pages that are not tabs', () => {
       within(screen.getByRole('region', { name: group }))
         .getAllByRole('link')
         .map((a) => [a.getAttribute('href'), a.getAttribute('aria-labelledby'), a.getAttribute('aria-describedby')])
-    expect(rows('내 투자').map(([href]) => href)).toEqual(['/welcome', '/my-standard'])
+    // "내 투자 한눈에" folded into home (plan N); "내 돈 자세히", the one analysis page, leads 내 투자.
+    // "내 기준" is the one place the limits are changed and the month review is a page of its own
+    // (plan N); the rule check and the coach are gone from the menu (their addresses redirect).
+    expect(rows('내 투자').map(([href]) => href)).toEqual(['/portfolio', '/my-standard', '/review'])
     expect(rows('기록').map(([href]) => href)).toEqual(['/transactions', '/import'])
-    // The expert pages moved off the tab bar, not removed.
-    expect(rows('더 깊이 보기').map(([href]) => href)).toEqual(['/rules', '/coach', '/compare', '/projection', '/portfolio'])
+    expect(rows('더 깊이 보기').map(([href]) => href)).toEqual(['/compare', '/projection'])
 
     for (const link of MENU_GROUPS.flatMap((g) => g.links)) {
       // The name is the title alone; the plain line is read after it as the description.

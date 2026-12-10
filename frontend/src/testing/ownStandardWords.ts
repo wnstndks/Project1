@@ -5,15 +5,15 @@
  * "내 규칙" to them. Used by the page tests that draw a screen in that state.
  *
  * Allowed, with the reason (each is a name of a place, not a claim about whose numbers these are):
- * - "내 규칙 점검": the name of the rule-check screen and card, the same for everyone (the menu,
- *   the asset page's card title, the home row's link);
  * - "내 기준 고르기": the link that asks the reader to choose one (it does not match the pattern,
  *   listed so the allowance is visible in one place).
+ *
+ * "내 규칙 점검" is no longer allowed (ISSUE-105): it was the name of the rules screen, which is gone
+ * (plan N), so the phrase now only ever claims the rules as the reader's own.
  */
-export const OWN_STANDARD_RE = /내가 정한|내 정책|내 규칙(?! 점검)/g
+export const OWN_STANDARD_RE = /내가 정한|내 정책|내 규칙/g
 
 export const OWN_STANDARD_ALLOWED: readonly { phrase: string; why: string }[] = [
-  { phrase: '내 규칙 점검', why: 'the name of the rule-check screen and card, the same for everyone' },
   { phrase: '내 기준 고르기', why: 'the link asking the reader to choose a standard' },
 ]
 

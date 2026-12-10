@@ -63,28 +63,29 @@ describe('어느 종목이 흔들림을 만드나', () => {
   it('lists each holding with its weight and its share of the swing, in the order the server sent', () => {
     render(<SwingShare d={diagnosis(riskWindow('1y', contributions()))} />)
     expect(rows().map((r) => r.textContent)).toEqual([
-      'BBB비중 40.0% · 흔들림 몫 45.0%',
-      'CCC비중 50.0% · 흔들림 몫 30.0%',
-      'AAA비중 10.0% · 흔들림 몫 25.0%',
+      // "지금 비중": the one name a weight has where it feeds a calculation (ISSUE-104).
+      'BBB지금 비중 40.0% · 흔들림 몫 45.0%',
+      'CCC지금 비중 50.0% · 흔들림 몫 30.0%',
+      'AAA지금 비중 10.0% · 흔들림 몫 25.0%',
     ])
-    expect(within(block()).getByText(/몫은 모두 더하면 100%이고, 비중은 현금을 뺀 투자금 기준이에요/)).toBeInTheDocument()
+    expect(within(block()).getByText(/몫은 모두 더하면 100%이고, 비중은 현금을 뺀 지금 가치 기준이에요/)).toBeInTheDocument()
   })
 
   it('says the widest mismatch in one sentence: small weight, large share', () => {
     render(<SwingShare d={diagnosis(riskWindow('1y', contributions()))} />)
-    expect(within(block()).getByText('AAA는 비중은 10%인데 흔들림의 25%를 만들어요.')).toBeInTheDocument()
+    expect(within(block()).getByText('AAA는 지금 비중은 10%인데 흔들림의 25%를 만들어요.')).toBeInTheDocument()
   })
 
   it('says the shares follow the weights when no holding stands out', () => {
     const even = contributions({ items: [item('AAA', 50, 52), item('CCC', 50, 48)] })
     render(<SwingShare d={diagnosis(riskWindow('1y', even))} />)
-    expect(within(block()).getByText('종목마다 흔들림 몫이 비중과 비슷해요.')).toBeInTheDocument()
+    expect(within(block()).getByText('종목마다 흔들림 몫이 지금 비중과 비슷해요.')).toBeInTheDocument()
   })
 
   it('names the window and says it is the past, with what the bar and the tick are', () => {
     render(<SwingShare d={diagnosis(riskWindow('1y', contributions()))} />)
     const note = within(block()).getByText(/지난 1년 \(250일\) 기준/)
-    expect(note).toHaveTextContent('막대는 흔들림 몫, 세로선은 비중이에요.')
+    expect(note).toHaveTextContent('막대는 흔들림 몫, 세로선은 지금 비중이에요.')
     expect(note).toHaveTextContent('과거는 미래를 보장하지 않습니다.')
   })
 
@@ -94,9 +95,9 @@ describe('어느 종목이 흔들림을 만드나', () => {
     const toggle = screen.getByRole('radiogroup', { name: '흔들림 몫을 계산한 기간' })
     expect(within(toggle).getByRole('radio', { name: '1년' })).toBeChecked()
     fireEvent.click(within(toggle).getByRole('radio', { name: '3년' }))
-    expect(rows()[0]).toHaveTextContent('CCC비중 50.0% · 흔들림 몫 70.0%')
+    expect(rows()[0]).toHaveTextContent('CCC지금 비중 50.0% · 흔들림 몫 70.0%')
     expect(within(block()).getByText(/지난 3년 \(740일\) 기준/)).toBeInTheDocument()
-    expect(within(block()).getByText('CCC는 비중은 50%인데 흔들림의 70%를 만들어요.')).toBeInTheDocument()
+    expect(within(block()).getByText('CCC는 지금 비중은 50%인데 흔들림의 70%를 만들어요.')).toBeInTheDocument()
     unmount()
     render(<SwingShare d={diagnosis(riskWindow('1y', contributions()))} />)
     expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument()

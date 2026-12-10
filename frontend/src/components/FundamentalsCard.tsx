@@ -93,7 +93,9 @@ function Body({ d }: { d: Fundamentals }) {
       <Statements d={d} />
       {d.summary && (
         <Disclosure summary={SUMMARY_LABEL_KO}>
-          <p lang="en" className="text-sm leading-relaxed text-ink-2">
+          {/* The company's own description as the data source gives it (its products may share a
+              name with a provider or model): data, so the screen check does not count it (ISSUE-091). */}
+          <p lang="en" className="text-sm leading-relaxed text-ink-2" data-external-text="">
             {d.summary}
           </p>
         </Disclosure>

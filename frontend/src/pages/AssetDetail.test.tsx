@@ -160,7 +160,9 @@ describe('AssetDetail header: what the asset is', () => {
   it('keeps the plain name and kind words while the kinds have not come', () => {
     state.info = { symbol: 'AAA', name: 'Triple A', asset_type: 'stock' }
     renderAt('AAA')
-    expect(screen.getByText('Triple A · 미국 주식')).toBeInTheDocument()
+    expect(screen.getByText((_, el) => el?.tagName === 'SPAN' && el.textContent === 'Triple A · 미국 주식')).toBeInTheDocument()
+    // The provider's name is marked so the screen check does not read it as our words (ISSUE-102).
+    expect(screen.getByText('Triple A')).toHaveAttribute('data-company-name', '')
     expect(screen.queryByTestId('kind-line')).toBeNull()
     expect(screen.queryByTestId('kind-caution')).toBeNull()
   })
@@ -287,11 +289,15 @@ describe('AssetDetail header: the price and its currency', () => {
       },
     ]
     renderAt('AAA')
-    const badge = screen.getByRole('link', { name: '단가 확인' })
+    // In "내 보유" now (plan N), with the home row's words.
+    const badge = screen.getByRole('link', { name: '단가 확인 필요 · 거래에서 수정' })
     expect(badge).toHaveAttribute('href', '/transactions?check=1')
+    expect(badge.closest('section')).toHaveTextContent('내 보유')
     // One colour, one meaning: amber is "check this"; red stays with gains and errors.
-    expect(badge).toHaveClass('bg-warn-soft', 'text-warn', 'text-[13px]')
+    expect(badge).toHaveClass('bg-warn-soft', 'text-warn')
     expect(badge.className).not.toMatch(/danger|gain|loss/)
+    // A misread average cost gives no "N% 높아요": thousands of percent are not a fact.
+    expect(screen.queryByTestId('cost-vs-price')).toBeNull()
   })
 })
 
@@ -325,5 +331,63 @@ describe('AssetDetail: a provider outage, and words about whose rules (ISSUE-084
     state.fx = { price: 1400 }
     renderAt('AAA')
     expect(ownStandardClaims(document.body.textContent ?? '')).toEqual([])
+  })
+})
+
+describe('AssetDetail: "내 보유", the one block of my own figures (plan N)', () => {
+  const bars = [1, 2, 3].map((d) => ({ date: daysAgo(4 - d), open: 120, high: 120, low: 120, close: 120, volume: 1 }))
+  // Synthetic: bought at $100 (130,000원 at the trade dates' rates), $120 now (162,500원 today).
+  const held: Partial<Holding> = {
+    symbol: 'AAA', name: 'AAA', asset_type: 'stock', currency: 'USD', quantity: 3,
+    avg_cost: 100, avg_cost_krw: 130_000, price: 120, price_krw: 162_500, price_as_of: `${daysAgo(1)}T00:00:00`,
+    day_change_pct: 1.5, market_value: 360, market_value_krw: 487_500, unrealized_pnl: 60, unrealized_pnl_krw: 97_500,
+    unrealized_pct: 20, unrealized_pct_krw: 25, realized_pnl: 0, realized_pnl_krw: 0, weight: 41.2,
+  }
+  const headings = () => screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)
+  const block = () => screen.getByRole('heading', { level: 2, name: '내 보유' }).closest('section') as HTMLElement
+
+  beforeEach(() => {
+    state.info = { symbol: 'AAA', name: 'Triple A', asset_type: 'stock' }
+    state.fx = { price: 1400 }
+    state.history = bars
+    state.holdings = [held]
+  })
+
+  it('sits right under the chart, with the forecast last', () => {
+    renderAt('AAA')
+    expect(headings()).toEqual(['가격', '내 보유', '앞으로 예상'])
+  })
+
+  it('puts the average cost and the price side by side, and says how far apart in the display currency', () => {
+    renderAt('AAA')
+    expect(block()).toHaveTextContent('평균단가')
+    expect(block()).toHaveTextContent('130,000원')
+    expect(block()).toHaveTextContent('162,500원')
+    // The server's won rate (the exchange-rate move included), agreeing with the two won amounts.
+    const line = screen.getByTestId('cost-vs-price')
+    // The sign and the arrow say the direction; no "높아요" after them (ISSUE-100).
+    expect(line.textContent?.replace(/\s+/g, ' ').trim()).toBe('현재가가 평균단가보다 ▲+25.0%')
+    expect(line.querySelector('.text-gain')).not.toBeNull()
+    cleanup()
+    renderAt('AAA', 'USD')
+    expect(screen.getByTestId('cost-vs-price').textContent?.replace(/\s+/g, ' ').trim()).toBe('현재가가 평균단가보다 ▲+20.0%')
+  })
+
+  it('keeps the quantity, the average and the P&L out of the header: they are said once, here', () => {
+    renderAt('AAA')
+    const header = screen.getByRole('heading', { level: 1 }).parentElement!.parentElement as HTMLElement
+    expect(header.textContent).not.toMatch(/평균|수량|3주|수익/)
+    expect(block()).toHaveTextContent('3주')
+    // Each named figure once on the page (the price is the header's headline, repeated beside the average on purpose).
+    for (const name of ['평균단가', '평가금액', '손익']) {
+      expect(document.querySelectorAll(`[data-figure="${name}"]`), name).toHaveLength(1)
+    }
+    expect(document.querySelectorAll('[data-figure="현재가"]:not([data-figure-echo])')).toHaveLength(1)
+  })
+
+  it('is not drawn for a symbol that is not held', () => {
+    state.holdings = []
+    renderAt('AAA')
+    expect(screen.queryByRole('heading', { name: '내 보유' })).toBeNull()
   })
 })

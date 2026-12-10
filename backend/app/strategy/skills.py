@@ -139,7 +139,10 @@ OVERSIZED_LINE_KO = "{n}번 중 {k}번은 매수 뒤 그 종목이 투자원금�
 LARGEST_BUY_LINE_KO = "가장 큰 한 번 매수가 이 기간 매수 총액의 {pct}%"
 TOTAL_RISK_LINE_KO = "모든 손절선에 닿으면 잃는 돈 {x}% (손절선 손실 한도 {y}%)"
 AVG_DOWN_LINE_KO = "추가 매수 {n}번 중 손절선 아래 물타기 {k}번"
-LAG_LINE_KO = "손절선 아래에 머문 채 들고 있는 종목 {k}개 ({detail})"
+# Not the home screen's "손절선 아래 N종목" (today's price against the one stop line): this one
+# counts the run of daily closes under the average-cost stop line, so its name says "며칠째"
+# (ISSUE-099: one name, one meaning).
+LAG_LINE_KO = "손절선 아래로 내려간 뒤 며칠째 계속 들고 있는 종목 {k}개 ({detail})"
 # `sym` is the name the reader sees (`coach.display_symbol`: "CCC-USD" → "CCC") and `unit`
 # the daily-close unit (`coach.day_unit_ko`: "거래일" for a stock, "일" for a coin).
 LAG_DETAIL_KO = "{sym} {days}{unit}{more}"

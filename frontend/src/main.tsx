@@ -1,7 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { StrictMode, type ComponentType } from 'react'
 import { createRoot } from 'react-dom/client'
-import { createBrowserRouter, RouterProvider } from 'react-router-dom'
+import { createBrowserRouter, Navigate, RouterProvider } from 'react-router-dom'
 
 import { createQueryClient } from './api/queryClient'
 import { Layout } from './App'
@@ -25,15 +25,13 @@ const assetDetail = page(() =>
   import('./pages/AssetDetail').then((m) => ({ Component: m.AssetDetail })),
 )
 const compare = page(() => import('./pages/Compare').then((m) => ({ Component: m.Compare })))
-const rules = page(() => import('./pages/Rules').then((m) => ({ Component: m.Rules })))
-const coach = page(() => import('./pages/Coach').then((m) => ({ Component: m.Coach })))
+const review = page(() => import('./pages/Review').then((m) => ({ Component: m.Review })))
 const pretrade = page(() => import('./pages/Pretrade').then((m) => ({ Component: m.Pretrade })))
 const learn = page(() => import('./pages/Learn').then((m) => ({ Component: m.Learn })))
 const lesson = page(() => import('./pages/Lesson').then((m) => ({ Component: m.Lesson })))
 const glossary = page(() => import('./pages/Glossary').then((m) => ({ Component: m.Glossary })))
 const menu = page(() => import('./pages/Menu').then((m) => ({ Component: m.Menu })))
 const portfolio = page(() => import('./pages/Portfolio').then((m) => ({ Component: m.Portfolio })))
-const welcome = page(() => import('./pages/Welcome').then((m) => ({ Component: m.Welcome })))
 const myStandard = page(() => import('./pages/MyStandard').then((m) => ({ Component: m.MyStandard })))
 
 const login = page(() => import('./pages/Login').then((m) => ({ Component: m.Login })))
@@ -48,8 +46,11 @@ const router = createBrowserRouter([
     children: [
       { path: '/', ...dashboard },
       { path: '/compare', ...compare },
-      { path: '/rules', ...rules },
-      { path: '/coach', ...coach },
+      // The rule form and the coach's policy form are "내 기준" now (plan N, principle 4); the
+      // coach's month review is `/review`. An old link lands on the one place to change limits.
+      { path: '/rules', element: <Navigate to="/my-standard" replace /> },
+      { path: '/coach', element: <Navigate to="/my-standard" replace /> },
+      { path: '/review', ...review },
       { path: '/pretrade', ...pretrade },
       { path: '/learn', ...learn },
       // Before the lesson route for the reader; the router ranks a static segment first anyway.
@@ -60,7 +61,8 @@ const router = createBrowserRouter([
       { path: '/projection', ...projection },
       { path: '/assets/:symbol', ...assetDetail },
       { path: '/portfolio', ...portfolio },
-      { path: '/welcome', ...welcome },
+      // "내 투자 한눈에" folded into home (plan N): an old link lands there.
+      { path: '/welcome', element: <Navigate to="/" replace /> },
       { path: '/my-standard', ...myStandard },
       { path: '/menu', ...menu },
       { path: '*', element: <Muted>페이지를 찾을 수 없습니다.</Muted> },

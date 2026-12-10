@@ -41,6 +41,8 @@ const result: PretradeResult = {
   cap_pct: 20,
   room_krw: 500_000,
   room_after_krw: -500_000,
+  room_withheld: null,
+  room_withheld_ko: null,
   crypto_before_pct: 30,
   crypto_after_pct: 27,
   crypto_cap_pct: 30,
@@ -70,8 +72,8 @@ const result: PretradeResult = {
     { ...moved, code: 'crypto_cap', subject: 'crypto', status: 'ok', status_label_ko: '기준 안', status_before: 'warn', effect: 'better', effect_label_ko: '이 매수로 코인 전체 비중이 작아져요', label_ko: '코인 전체 최대 비중', detail_ko: '코인 전체 사면 27.0% · 최대 30% (지금 30.0%)', value: 27, limit: 30 },
     // The engine's shape: outside the band after the buy is always "over"; nearer the target is
     // `effect: 'better'` and the sentence's tail.
-    { code: 'class_drift', subject: 'stock', status: 'over', status_label_ko: '기준 넘음', status_before: 'over', effect: 'better', effect_label_ko: '이 매수로 목표 비중에 가까워져요', already_outside: true, label_ko: '주식·코인·현금 목표 비중', detail_ko: '주식 사면 73.0% · 목표 80.0%보다 7.0%포인트 적어요 (허용 ±5%포인트, 지금 70.0%) · 사기 전부터 기준 밖이지만, 이 매수로 기준에 가까워져요', value: 73, limit: 80 },
-    { code: 'class_drift', subject: 'crypto', status: 'over', status_label_ko: '기준 넘음', status_before: 'over', effect: 'better', effect_label_ko: '이 매수로 목표 비중에 가까워져요', already_outside: true, label_ko: '주식·코인·현금 목표 비중', detail_ko: '코인 사면 27.0% · 목표 20.0%보다 7.0%포인트 많아요 (허용 ±5%포인트, 지금 30.0%) · 사기 전부터 기준 밖이지만, 이 매수로 기준에 가까워져요', value: 27, limit: 20 },
+    { code: 'class_drift', subject: 'stock', status: 'over', status_label_ko: '기준 넘음', status_before: 'over', effect: 'better', effect_label_ko: '이 매수로 목표 비중에 가까워져요', already_outside: true, label_ko: '주식·코인·현금 목표 비중', detail_ko: '주식 사면 73.0%로 목표 80.0%보다 적어요 (지금 70.0%) · 사기 전부터 기준 밖이지만, 이 매수로 기준에 가까워져요', value: 73, limit: 80 },
+    { code: 'class_drift', subject: 'crypto', status: 'over', status_label_ko: '기준 넘음', status_before: 'over', effect: 'better', effect_label_ko: '이 매수로 목표 비중에 가까워져요', already_outside: true, label_ko: '주식·코인·현금 목표 비중', detail_ko: '코인 사면 27.0%로 목표 20.0%보다 많아요 (지금 30.0%) · 사기 전부터 기준 밖이지만, 이 매수로 기준에 가까워져요', value: 27, limit: 20 },
     { ...moved, code: 'total_risk', subject: null, status: 'warn', status_label_ko: '기준 가까움', status_before: 'ok', effect: 'worse', effect_label_ko: '이 매수로 기준에서 멀어짐', label_ko: '손절선 손실 한도', detail_ko: '모든 손절선이 닿으면 보유 평가액의 7.6% · 한도 8% (지금 6.5%, 이 매수분이 손절선까지 내리면 100,000원)', value: 7.6, limit: 8 },
     { ...moved, code: 'cash', subject: null, status: 'unknown', status_label_ko: '확인 못 함', status_before: 'unknown', effect: 'unknown', effect_label_ko: '확인 못 함', label_ko: '현금', detail_ko: '현금을 적지 않아 확인할 수 없어요', value: 1_000_000, limit: null },
   ],
@@ -83,7 +85,7 @@ const result: PretradeResult = {
   already_outside: 2,
   headline_ko: '점검 기준과 산 뒤 모습의 차이예요. 예측이 아니고, 주문은 내지 않습니다.',
   caveats: [
-    '손절선 손실은 내 규칙 점검과 같은 기준(가진 종목 평가액 대비)이에요. 처음 사는 종목이라 이 매수분은 매수 금액 × 손절선 10%로 계산했고, 최근 고점 때문에 손절선이 더 높으면 실제 손실은 이보다 작아요',
+    '손절선 손실은 종목 화면의 손절선과 같은 기준(가진 종목 평가액 대비)이에요. 처음 사는 종목이라 이 매수분은 매수 금액 × 손절선 10%로 계산했고, 최근 고점 때문에 손절선이 더 높으면 실제 손실은 이보다 작아요',
     '현금을 적지 않아 매수 금액을 새로 넣는 돈으로 보고 계산했어요(산 뒤 전체 = 지금 투자한 돈 + 매수 금액)',
     '투자 조언이 아닙니다. 수수료·세금 미포함.',
   ],
@@ -126,27 +128,33 @@ const withCash: PretradeResult = {
 }
 
 /**
- * A held AAA already under its stop line (the risk engineer's `below_stop` line): the weight stays
- * inside its cap, the stop-line total keeps its own status, and the one line the buy makes worse is
- * "이미 손절선 아래", which has no figure, only the server's sentence with the won prices.
+ * A held AAA already under its stop line, in the server's shape since ISSUE-097: the `below_stop`
+ * line is "기준 넘음" and made worse by the buy (so it is `status_from_buy`), the stop-line total is
+ * "확인 못 함" (that holding's loss is past its line), and the room is withheld with one sentence.
+ * "이미 손절선 아래" has no figure, only the server's sentence with the won prices.
  */
 const BELOW_STOP_SENTENCE =
-  '지금 이미 손절선 아래에 있어요(현재가 120,000원 · 손절선 121,500원). 규칙 점검은 손절선 아래 종목의 손실을 따로 세지 않아, 이 매수로 늘어나는 손실을 숫자로 보여 줄 수 없어요'
+  '이미 손절선 아래예요(현재가 120,000원 · 손절선 121,500원). 손절선 아래에서 더 사면, 가격이 더 내려갈 때 잃는 돈도 커져요. 이미 손절선을 지나 이 매수로 늘어나는 손실은 숫자로 셀 수 없어요'
+const ROOM_WITHHELD_SENTENCE = '이미 손절선 아래라 더 넣을 수 있는 돈을 계산하지 않아요'
 const belowStop: PretradeResult = {
   ...withCash,
   below_stop_before: true,
   buy_risk_krw: null,
-  status: 'warn',
-  status_label_ko: '기준 가까움',
-  status_from_buy: 'warn',
-  status_from_buy_label_ko: '기준 가까움',
+  room_krw: null,
+  room_after_krw: null,
+  room_withheld: 'below_stop',
+  room_withheld_ko: ROOM_WITHHELD_SENTENCE,
+  status: 'over',
+  status_label_ko: '기준 넘음',
+  status_from_buy: 'over',
+  status_from_buy_label_ko: '기준 넘음',
   checks: [
-    { ...moved, code: 'position_cap', subject: 'AAA', status: 'ok', status_label_ko: '기준 안', status_before: 'ok', effect: 'worse', effect_label_ko: '이 매수로 이 종목 비중이 커져요', label_ko: '한 종목 최대 비중', detail_ko: 'AAA 사면 비중 12.0% · 최대 20% (지금 5.0%) · 산 뒤 최대까지 800,000원 남음', value: 12, limit: 20 },
-    { ...moved, code: 'total_risk', subject: null, status: 'ok', status_label_ko: '기준 안', status_before: 'ok', effect: 'same', effect_label_ko: '이 매수로 달라지지 않아요', label_ko: '손절선 손실 한도', detail_ko: '모든 손절선에 닿으면 가진 종목 평가액의 2.0% · 한도 8% (지금 2.0%) · 이 종목은 이미 손절선 아래라 이 매수로 늘어나는 손실을 따로 세지 않았어요', value: 2, limit: 8 },
-    { ...moved, code: 'below_stop', subject: 'AAA', status: 'warn', status_label_ko: '기준 가까움', status_before: 'warn', effect: 'worse', effect_label_ko: '이 매수로 손절선 아래에 있는 돈이 늘어나요', label_ko: '이미 손절선 아래', detail_ko: BELOW_STOP_SENTENCE, value: null, limit: null },
+    { ...moved, code: 'position_cap', subject: 'AAA', status: 'ok', status_label_ko: '기준 안', status_before: 'ok', effect: 'worse', effect_label_ko: '이 매수로 이 종목 비중이 커져요', label_ko: '한 종목 최대 비중', detail_ko: 'AAA 사면 비중 12.0% · 최대 20% (지금 5.0%) · 이미 손절선 아래라 더 넣을 수 있는 돈을 계산하지 않아요', value: 12, limit: 20 },
+    { ...moved, code: 'total_risk', subject: null, status: 'unknown', status_label_ko: '확인 못 함', status_before: 'unknown', effect: 'unknown', effect_label_ko: '확인 못 함', label_ko: '손절선 손실 한도', detail_ko: '손절선 아래 종목 1개는 이미 손절선을 지나 이 합계에 넣지 못했어요. 나머지 종목만 세어, 가진 종목 평가액의 2.0% · 한도 8%', value: null, limit: 8 },
+    { ...moved, code: 'below_stop', subject: 'AAA', status: 'over', status_label_ko: '기준 넘음', status_before: 'over', effect: 'worse', effect_label_ko: '이 매수로 손절선 아래에 있는 돈이 늘어나요', label_ko: '이미 손절선 아래', detail_ko: BELOW_STOP_SENTENCE, value: null, limit: null },
     { ...moved, code: 'cash', subject: null, status: 'ok', status_label_ko: '기준 안', status_before: 'ok', effect: 'same', effect_label_ko: '이 매수로 달라지지 않음', label_ko: '현금', detail_ko: '현금 3,000,000원 → 사면 2,000,000원', value: 1_000_000, limit: 3_000_000 },
   ],
-  counts: { over: 0, warn: 1, unknown: 0, ok: 3 },
+  counts: { over: 1, warn: 0, unknown: 1, ok: 2 },
   already_outside: 0,
 }
 
@@ -191,7 +199,7 @@ const MOVED = '이 매수로 달라지는 것'
 /** The first screen of the result: the chip, the sentence about this buy and its one reason. */
 const movedBlock = () => screen.getByRole('region', { name: MOVED })
 /** Inside 자세히 보기: every line the buy moves. */
-const movedList = () => screen.getByRole('region', { name: /^이 매수로 달라지는 것 \d+개$/ })
+const movedList = () => screen.getByRole('region', { name: /^이 매수로 달라지는 것 \d+개( 더)?$/ })
 /** The one fold that holds everything but the first screen. */
 const moreFold = () => screen.getByText(/^자세히 보기/).closest('details') as HTMLDetailsElement
 const group = (name: string) => screen.getByRole('region', { name })
@@ -321,13 +329,16 @@ describe('사기 전 확인: the form', () => {
 describe('사기 전 확인: the first screen of the result', () => {
   const open = () => renderPage('/pretrade?symbol=AAA&amount=1000000')
 
-  it('is three things: one chip and sentence about this buy, its one reason, the past prices; the rest is in one closed fold', () => {
+  it('is three things: the buy with every line it pushes past the standard, the past prices; the rest is in one closed fold', () => {
     open()
     const lead = movedBlock()
     expect(lead).toHaveTextContent('AAA에 1,000,000원을 넣으면')
-    const verdict = within(lead).getByText('이 매수로 기준을 벗어나거나 기준에서 더 멀어지는 항목이 있어요.')
+    // The sentence counts the lines drawn right under it (ISSUE-097 c).
+    const verdict = within(lead).getByText('이 매수로 기준을 벗어나거나 기준에서 더 멀어지는 항목이 1개 있어요.')
     expect(verdict.textContent).toMatch(/^이 매수/)
-    expect(within(lead).getAllByText(/^(기준 넘음|기준 가까움|확인 못 함|기준 안)$/)).toHaveLength(1)
+    expect(within(lead).getAllByTestId('pretrade-buy-line')).toHaveLength(1)
+    // The verdict's chip and the line's own chip.
+    expect(within(lead).getAllByText(/^(기준 넘음|기준 가까움|확인 못 함|기준 안)$/)).toHaveLength(2)
     expect(within(lead).getByTestId('pretrade-reason')).toHaveTextContent(
       '사면 AAA 비중이 전체의 23.4%가 돼요. 내가 정한 한 종목 최대 비중은 20%예요.',
     )
@@ -339,13 +350,14 @@ describe('사기 전 확인: the first screen of the result', () => {
     const fold = moreFold()
     expect(fold.open).toBe(false)
     expect(facts.compareDocumentPosition(fold) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    // Every check line, the named figures and the basis are inside the fold, and none on the first screen.
-    for (const name of [/^이 매수로 달라지는 것 \d+개$/, /^이미 기준 밖이던 것/, /^확인하지 못한 것/, '숫자로 보면', '계산 기준']) {
+    // Every other check line, the named figures and the basis are inside the fold.
+    for (const name of [/^이 매수로 달라지는 것 \d+개 더$/, /^이미 기준 밖이던 것/, /^확인하지 못한 것/, '숫자로 보면', '계산 기준']) {
       expect(fold.contains(screen.getByRole('region', { name }))).toBe(true)
     }
-    expect(within(lead).queryAllByRole('listitem')).toHaveLength(0)
-    // The fold says what is in it, so the first screen never points at a hidden line.
-    expect(fold.querySelector('summary')).toHaveTextContent('자세히 보기 · 이미 기준 밖이던 것 2개 · 확인하지 못한 것 1개')
+    // A line on the first screen is not listed again in the fold.
+    expect(rowsOf(movedList()).some((r) => r.textContent?.includes('한 종목 최대 비중 · AAA'))).toBe(false)
+    // The fold is named by what is in it, counted from the very rows it holds (ISSUE-097 c).
+    expect(fold.querySelector('summary')).toHaveTextContent('자세히 보기 · 기준 넘는 것 2개 더 · 확인하지 못한 것 1개')
     expect(document.body.textContent).not.toMatch(/아래에 따로 적었어요|줄에 적었어요/)
   })
 
@@ -409,22 +421,28 @@ describe('사기 전 확인: the first screen of the result', () => {
     state.query = { data: belowStop }
     open()
     const lead = movedBlock()
-    expect(within(lead).getByText('기준 가까움')).toBeInTheDocument()
-    expect(within(lead).getByText('이 매수로 한도에 가까워지는 항목이 있어요.')).toBeInTheDocument()
+    // On the first screen, never folded, never "기준 가까움" (ISSUE-097 a).
+    expect(within(lead).getAllByText('기준 넘음').length).toBeGreaterThanOrEqual(1)
+    expect(within(lead).queryByText('기준 가까움')).toBeNull()
+    expect(within(lead).getByText('이 매수로 기준을 벗어나거나 기준에서 더 멀어지는 항목이 1개 있어요.')).toBeInTheDocument()
     expect(within(lead).getByTestId('pretrade-reason')).toHaveTextContent(BELOW_STOP_SENTENCE)
-    // Inside the fold: its own row named with the symbol, the sentence and no figure.
-    const row = rowsOf(movedList()).find((r) => r.textContent?.includes('이미 손절선 아래 · AAA'))!
-    expect(row).toHaveTextContent(BELOW_STOP_SENTENCE)
-    expect(row.textContent).not.toMatch(/—|상한|%/)
-    // The named figure shows the same sentence, not "see the line above".
+    const row = within(lead).getByTestId('pretrade-buy-line')
+    expect(row).toHaveTextContent('이미 손절선 아래 · AAA')
+    expect(row.textContent).not.toMatch(/—|상한/)
+    // No "더 넣을 수 있는 돈" amount beside it: the server's one sentence instead (ISSUE-097 d).
+    expect(within(lead).getByTestId('pretrade-room')).toHaveTextContent(ROOM_WITHHELD_SENTENCE)
+    expect(within(lead).getByTestId('pretrade-room').textContent).not.toMatch(/\d+원/)
+    // Not again in the fold, and the named figure does not repeat the sentence (ISSUE-097 e).
+    expect(moreFold().textContent).not.toContain(BELOW_STOP_SENTENCE)
     const figure = screen.getByText('손절선까지 내려가면 잃는 금액').parentElement!
     expect(figure).toHaveTextContent('지금 이미 손절선 아래')
-    expect(figure).toHaveTextContent(BELOW_STOP_SENTENCE)
+    // The stop-line total could not be compared: its own group, never "기준 안".
+    expect(moreFold().querySelector('summary')).toHaveTextContent('확인하지 못한 것 1개')
     expect(document.body.textContent).not.toMatch(/줄에 적었어요/)
   })
 
   it('shows a caveat about the line it explains right under the reason', () => {
-    const skipped = '규칙 점검에서 빠진 종목이 있어 손절선 손실이 실제보다 적을 수 있어요.'
+    const skipped = '손절선을 계산하지 못한 종목(BBB)이 있어 손절선 손실이 실제보다 적을 수 있어요.'
     state.query = {
       data: {
         ...result,
@@ -447,6 +465,19 @@ describe('사기 전 확인: the first screen of the result', () => {
     expect(card).toHaveTextContent('과거는 미래를 보장하지 않습니다')
     expect(card.querySelector('[class*="text-gain"], [class*="text-loss"], [class*="text-warn"]')).toBeNull()
     expect(card.textContent).not.toMatch(/[▲▼]/)
+  })
+
+  it('shows the server’s two lines as sent when today is the bottom of the year’s deepest fall (ISSUE-097 e)', () => {
+    const lines = [
+      '최근 20거래일 동안 12.3% 내렸어요',
+      '지금이 지난 1년 중 가장 크게 내린 때예요: 가장 높았던 값보다 45.0% 아래라, 고점에 넣은 100만원이 55만원이 된 셈이에요(종가 기준)',
+    ]
+    state.query = { data: { ...result, price_facts: { ...result.price_facts, chasing: false, sentences_ko: lines } } }
+    open()
+    const card = screen.getByRole('heading', { name: '이 종목의 지난 가격' }).closest('section') as HTMLElement
+    expect(within(card).getAllByRole('listitem').map((li) => li.textContent)).toEqual(lines)
+    // The fall is said once.
+    expect(card.textContent?.match(/45\.0%/g)).toHaveLength(1)
   })
 
   it('says why when the past prices could not be had, and still shows the rest', () => {
@@ -512,22 +543,22 @@ describe('사기 전 확인: inside 자세히 보기', () => {
   it('draws the lines the buy moves, worst first: status chip, whose line, today → after against the limit, the server sentence', () => {
     open()
     const rows = rowsOf(movedList())
+    // The line over its cap is on the first screen; the fold lists the other moved lines only.
     expect(rows.map((r) => r.textContent)).toEqual([
-      expect.stringContaining('기준 넘음한 종목 최대 비중 · AAA15.0% → 23.4%상한 20%'),
       expect.stringContaining('기준 가까움손절선 손실 한도6.5% → 7.6%상한 8%'),
       expect.stringContaining('기준 안코인 전체 최대 비중30.0% → 27.0%상한 30%'),
     ])
     const byCode = (code: string) => result.checks.find((c) => c.code === code)!
-    expect(rows[0]).toHaveTextContent(byCode('position_cap').detail_ko)
-    expect(rows[1]).toHaveTextContent(byCode('total_risk').detail_ko)
-    expect(rows[2]).toHaveTextContent(byCode('crypto_cap').detail_ko)
+    expect(rows[0]).toHaveTextContent(byCode('total_risk').detail_ko)
+    expect(rows[1]).toHaveTextContent(byCode('crypto_cap').detail_ko)
   })
 
-  it('says how this buy compares with the cap only in the server’s words', () => {
+  it('builds no "won above the cap" of its own, and says nothing twice', () => {
     open()
-    // The server's sentence is on the row, once; the page builds no "won above the cap" of its own.
-    expect(screen.getAllByText(/최대 비중 안에서 살 수 있는 금액 500,000원보다 500,000원 많음/)).toHaveLength(1)
+    expect(screen.queryAllByText(/최대 비중 안에서 살 수 있는 금액 500,000원보다 500,000원 많음/).length).toBeLessThanOrEqual(1)
     expect(document.body.textContent).not.toMatch(/(상한|최대 비중)보다 [\d,]+원 많음/)
+    // The line on the first screen is not drawn again in the fold.
+    expect(screen.getAllByText('한 종목 최대 비중 · AAA')).toHaveLength(1)
   })
 
   it('keeps what was outside already apart and quieter, counted by the server, with the server sentence', () => {
@@ -573,7 +604,7 @@ describe('사기 전 확인: inside 자세히 보기', () => {
     expect(within(cashRow).queryByText('기준 안')).not.toBeInTheDocument()
     expect(cashRow).toHaveTextContent('현금을 적지 않아 확인할 수 없어요')
     expect(cashRow.textContent).not.toMatch(/0원/)
-    expect(within(cashRow).getByRole('link', { name: '코치에서 현금 적기 ›' })).toHaveAttribute('href', '/coach')
+    expect(within(cashRow).getByRole('link', { name: '내 기준에서 현금 적기 ›' })).toHaveAttribute('href', '/my-standard')
     // Not among the buy's lines and not among the unchanged lines.
     expect(within(movedList()).queryByText('확인 못 함')).not.toBeInTheDocument()
     expect(screen.queryByText(/이 매수로 달라지지 않는 것/)).not.toBeInTheDocument()
@@ -591,7 +622,8 @@ describe('사기 전 확인: inside 자세히 보기', () => {
     expect(unchanged).toHaveTextContent('현금 3,000,000원 → 사면 2,000,000원')
     expect(within(unchanged).queryByRole('link')).not.toBeInTheDocument()
     expect(screen.queryByRole('region', { name: /확인하지 못한 것/ })).not.toBeInTheDocument()
-    expect(moreFold().querySelector('summary')).toHaveTextContent(/^자세히 보기 · 이미 기준 밖이던 것 2개$/)
+    // The two class lines outside already are "기준 넘음", in the fold: named so (ISSUE-097 c).
+    expect(moreFold().querySelector('summary')).toHaveTextContent(/^자세히 보기 · 기준 넘는 것 2개 더$/)
   })
 
   it('says so when the buy moves nothing', () => {
@@ -661,7 +693,7 @@ describe('사기 전 확인: inside 자세히 보기', () => {
 
   it('shows a caveat about the cash or stop-line figure right under that line, not again in the small print', () => {
     const stale = '현금 기준일이 30일 넘게 지났어요. 잔고를 다시 적으면 더 정확해요.'
-    const skipped = '규칙 점검에서 빠진 종목이 있어 손절선 손실이 실제보다 적을 수 있어요.'
+    const skipped = '손절선을 계산하지 못한 종목(BBB)이 있어 손절선 손실이 실제보다 적을 수 있어요.'
     state.query = {
       data: { ...withCash, cash_stale: true, caveats: [...withCash.caveats, stale, skipped], line_notes_ko: { cash: [stale], total_risk: [skipped] } },
     }
@@ -678,12 +710,14 @@ describe('사기 전 확인: inside 자세히 보기', () => {
     const { container } = open()
     expect(container.innerHTML).not.toMatch(/text-(gain|loss)|bg-(gain|loss)/)
     expect(container.textContent).not.toMatch(/[▲▼]/)
+    const first = screen.getAllByTestId('pretrade-buy-line')
     const lead = rowsOf(movedList())
     const chipOf = (row: HTMLElement, label: string) => within(row).getByText(label).className
-    expect(chipOf(lead[0], '기준 넘음')).toContain('bg-warn-soft')
-    expect(chipOf(lead[1], '기준 가까움')).toContain('ring-warn')
-    expect(chipOf(lead[2], '기준 안')).toContain('bg-fill')
-    const rows = [...lead, ...rowsOf(group('이미 기준 밖이던 것 2개')), ...rowsOf(group('확인하지 못한 것 1개'))]
+    expect(chipOf(first[0], '기준 넘음')).toContain('bg-warn-soft')
+    expect(chipOf(lead[0], '기준 가까움')).toContain('ring-warn')
+    expect(chipOf(lead[1], '기준 안')).toContain('bg-fill')
+    // Every line once: the first screen's, then the fold's groups.
+    const rows = [...first, ...lead, ...rowsOf(group('이미 기준 밖이던 것 2개')), ...rowsOf(group('확인하지 못한 것 1개'))]
     expect(rows).toHaveLength(result.checks.length)
     for (const row of rows) {
       const chip = row.querySelector('span')!

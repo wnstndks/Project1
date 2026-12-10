@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
 import { useMoney } from '../lib/currency'
@@ -224,14 +224,27 @@ export function ListRow({ to, avatar, title, subtitle, middle, value, subValue, 
  * Folded section on native <details>, so it opens with Enter/Space and is announced as expandable.
  * Children stay mounted while closed: their queries still run (the forecast log relies on that).
  * `card` makes it its own white card with the card title size; otherwise it is an inline "자세히" toggle.
+ * `lazy` mounts the children only once the section was first opened, so a fold whose content asks
+ * for a heavy check (the rebalance, the past weights of "내 기준") asks nothing until it is opened.
  */
-export function Disclosure({ summary, children, card = false }: {
+export function Disclosure({ summary, children, card = false, lazy = false }: {
   summary: ReactNode
   children: ReactNode
   card?: boolean
+  lazy?: boolean
 }) {
+  const [opened, setOpened] = useState(false)
   return (
-    <details className={`group ${card ? 'rounded-2xl bg-surface' : ''}`}>
+    <details
+      className={`group ${card ? 'rounded-2xl bg-surface' : ''}`}
+      onToggle={
+        lazy
+          ? (e) => {
+              if (e.currentTarget.open) setOpened(true)
+            }
+          : undefined
+      }
+    >
       <summary
         className={`flex cursor-pointer list-none items-center justify-between gap-3 rounded-2xl focus-visible:outline-2 focus-visible:outline-accent [&::-webkit-details-marker]:hidden ${
           card ? `${CARD_PAD} text-[19px] font-bold text-ink` : 'py-1 text-[15px] font-medium text-ink-2'
@@ -253,7 +266,7 @@ export function Disclosure({ summary, children, card = false }: {
           />
         </svg>
       </summary>
-      <div className={card ? `${CARD_PX} card-pb` : 'pt-2'}>{children}</div>
+      <div className={card ? `${CARD_PX} card-pb` : 'pt-2'}>{!lazy || opened ? children : null}</div>
     </details>
   )
 }

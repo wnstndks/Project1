@@ -193,9 +193,15 @@ describe('Login page name', () => {
     lockedServer(noContent)
     renderLogin()
     await passwordField()
-    expect(screen.getByText('Fondly')).toBeInTheDocument()
-    expect(screen.getByText('돈이랑 친해지기')).toBeInTheDocument()
-    expect(screen.queryByText(/Asset Manager/)).not.toBeInTheDocument()
+    // Drawn "KNOW money" (KNOW heavy, so it never reads as "no money"); read aloud "Know Money".
+    const strong = screen.getByText('KNOW')
+    expect(strong.className).toMatch(/\bfont-extrabold\b/)
+    expect(strong.className).toMatch(/\btext-brand\b/)
+    expect(screen.getByText('money').className).toMatch(/\bfont-normal\b/)
+    expect(strong.closest('[aria-hidden="true"]')).not.toBeNull()
+    expect(screen.getByText('Know Money')).toHaveClass('sr-only')
+    expect(screen.getByText('노머니 · 돈은 아직 없어도, 아는 건 지금부터')).toBeInTheDocument()
+    expect(screen.queryByText(/Asset Manager|Fondly/)).not.toBeInTheDocument()
     // The favicon drawn beside the name says nothing to a screen reader.
     expect(screen.queryByRole('img')).not.toBeInTheDocument()
     const mark = document.querySelector('img[src="/favicon.svg"]')

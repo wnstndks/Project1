@@ -8,6 +8,13 @@
 try {
   var theme = localStorage.getItem('asset-manager.theme')
   if (theme === 'dark' || theme === 'system') document.documentElement.dataset.theme = theme
+  // The browser bar follows the page colour: index.html carries the light --page, and a dark page
+  // (--page in index.css's dark blocks) swaps it here, before the first paint.
+  var osDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+  if (theme === 'dark' || (theme === 'system' && osDark)) {
+    var bar = document.querySelector('meta[name="theme-color"]')
+    if (bar) bar.setAttribute('content', '#0d1613')
+  }
 } catch {
   // Private mode or blocked storage: keep the default.
 }

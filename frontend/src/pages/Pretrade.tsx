@@ -7,13 +7,15 @@ import { inputClass } from '../components/FormField'
 import { StatusChip } from '../components/StatusChip'
 import { Term, TermText } from '../components/Term'
 import { Card, Disclosure, ErrorBox, Skeleton } from '../components/ui'
-import { displaySymbol, formatDate, formatKrw, formatKrwShort } from '../lib/format'
+import { displaySymbol, formatDate, formatKrw } from '../lib/format'
 import {
   addAmount,
+  amountReadKo,
   AMOUNT_CHIPS,
   checkChange,
   checkKey,
   checkName,
+  foldGroups,
   formatAmountInput,
   groupChecks,
   parseAmount,
@@ -33,7 +35,9 @@ import {
   PRETRADE_WHAT_SEGMENTS,
   PRICE_FACTS_TITLE_KO,
   priceFactsAsOf,
+  pretradeBuyLines,
   pretradeBuyVerdict,
+  pretradeItemSentence,
   pretradeFigures,
   pretradeInput,
   pretradeInputFromSearch,
@@ -176,7 +180,7 @@ export function Pretrade() {
                 지우기
               </button>
               <span id={amountHintId} className="num ml-auto text-[13px] text-ink-2">
-                {typed !== null && typed > 0 ? formatKrwShort(typed) : ''}
+                {typed !== null && typed > 0 ? amountReadKo(typed) : ''}
               </span>
             </div>
           </div>
@@ -271,7 +275,7 @@ function QuietRow({ item, p }: { item: PretradeItem; p: PretradeResult }) {
       <p className="num mt-1 text-[13px] leading-5 text-ink-2">{item.detail_ko}</p>
       <LineNotes item={item} p={p} />
       {item.code === 'cash' && item.status === 'unknown' && (
-        <Link to="/coach" className="mt-1 inline-block text-[13px] font-semibold text-ink underline underline-offset-2">
+        <Link to={STANDARD_PATH} className="mt-1 inline-block text-[13px] font-semibold text-ink underline underline-offset-2">
           {PRETRADE_CASH_LINK_KO} ›
         </Link>
       )}
@@ -304,6 +308,8 @@ function PriceFacts({ facts }: { facts: PretradeResult['price_facts'] }) {
       {facts.usable ? (
         <>
           <ul className="space-y-2" data-testid="price-facts">
+            {/* The server's lines as sent: when today is the bottom of the year's deepest fall it
+                already says that fall once (`low_point_sentence_ko`, ISSUE-097 e). */}
             {facts.sentences_ko.map((s) => (
               <li key={s} className="num text-[15px] leading-6 text-ink">
                 {s}
@@ -330,7 +336,10 @@ function PriceFacts({ facts }: { facts: PretradeResult['price_facts'] }) {
  */
 function Result({ p }: { p: PretradeResult }) {
   const std = useStandardState()
-  const groups = groupChecks(p.checks)
+  // Every line this buy pushes past (or toward) the standard is on the first screen, the
+  // "already under the stop line" line too; the fold holds the rest and is named by it (ISSUE-097).
+  const buyLines = pretradeBuyLines(p)
+  const fold = foldGroups(groupChecks(p.checks), buyLines)
   const figures = pretradeFigures(p, std)
   const notes = pretradeNotes(p)
   const reason = pretradeReason(p, std)
@@ -348,19 +357,40 @@ function Result({ p }: { p: PretradeResult }) {
           </p>
           <p className="mt-2 flex flex-wrap items-center gap-2">
             <Chip status={p.status_from_buy} />
-            <span className="text-[17px] font-bold text-ink">{pretradeBuyVerdict(p.status_from_buy)}</span>
+            <span className="text-[17px] font-bold text-ink">
+              {pretradeBuyVerdict(p.status_from_buy, buyLines.filter((l) => l.status === p.status_from_buy).length)}
+            </span>
           </p>
-          {reason && (
-            <p className="num mt-2 text-[15px] leading-6 text-ink" data-testid="pretrade-reason">
-              {reason}
-            </p>
-          )}
-          {reasonNotes.length > 0 && (
-            <ul className="mt-1 space-y-0.5 text-[13px] leading-5 font-medium text-warn">
-              {reasonNotes.map((n) => (
-                <li key={n}>{n}</li>
+          {buyLines.length > 0 ? (
+            <ul className="mt-2 divide-y divide-line" data-testid="pretrade-buy-lines">
+              {buyLines.map((item, i) => (
+                <li key={checkKey(item)} className="py-2.5" data-testid="pretrade-buy-line">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <Chip status={item.status} />
+                    <span className="text-[15px] font-semibold text-ink">{checkName(item, p)}</span>
+                  </div>
+                  <p className="num mt-1 text-[15px] leading-6 text-ink" data-testid={i === 0 ? 'pretrade-reason' : undefined}>
+                    {pretradeItemSentence(item, p, std)}
+                  </p>
+                  <LineNotes item={item} p={p} />
+                </li>
               ))}
             </ul>
+          ) : (
+            <>
+              {reason && (
+                <p className="num mt-2 text-[15px] leading-6 text-ink" data-testid="pretrade-reason">
+                  {reason}
+                </p>
+              )}
+              {reasonNotes.length > 0 && (
+                <ul className="mt-1 space-y-0.5 text-[13px] leading-5 font-medium text-warn">
+                  {reasonNotes.map((n) => (
+                    <li key={n}>{n}</li>
+                  ))}
+                </ul>
+              )}
+            </>
           )}
           {room && (
             <p className="num mt-2 text-[15px] leading-6 text-ink" data-testid="pretrade-room">
@@ -386,26 +416,29 @@ function Result({ p }: { p: PretradeResult }) {
 
       <PriceFacts facts={p.price_facts} />
 
-      <Disclosure card summary={<span className="text-[17px]">{pretradeMoreSummary(p)}</span>}>
-        <section aria-label={pretradeMovedListTitle(groups.moved.length)}>
-          <h3 className="text-sm font-semibold text-ink-2">{pretradeMovedListTitle(groups.moved.length)}</h3>
-          {groups.moved.length === 0 ? (
-            <p className="mt-1 text-sm text-ink-2">{PRETRADE_NOTHING_MOVED_KO}</p>
-          ) : (
-            <ul className="mt-1 divide-y divide-line">
-              {groups.moved.map((item) => (
-                <MovedRow key={checkKey(item)} item={item} p={p} />
-              ))}
-            </ul>
-          )}
-        </section>
+      <Disclosure card summary={<span className="text-[17px]">{pretradeMoreSummary(fold, buyLines.length)}</span>}>
+        {/* The moved lines not already on the first screen; when every one is there, nothing is listed again. */}
+        {(fold.moved.length > 0 || buyLines.length === 0) && (
+          <section aria-label={pretradeMovedListTitle(fold.moved.length, buyLines.length > 0)}>
+            <h3 className="text-sm font-semibold text-ink-2">{pretradeMovedListTitle(fold.moved.length, buyLines.length > 0)}</h3>
+            {fold.moved.length === 0 ? (
+              <p className="mt-1 text-sm text-ink-2">{PRETRADE_NOTHING_MOVED_KO}</p>
+            ) : (
+              <ul className="mt-1 divide-y divide-line">
+                {fold.moved.map((item) => (
+                  <MovedRow key={checkKey(item)} item={item} p={p} />
+                ))}
+              </ul>
+            )}
+          </section>
+        )}
 
-        <QuietGroup title={pretradeOutsideTitle(p.already_outside)} note={PRETRADE_OUTSIDE_NOTE_KO} items={groups.outside} p={p} />
-        <QuietGroup title={pretradeUnknownTitle(groups.unknown.length)} note={PRETRADE_UNKNOWN_NOTE_KO} items={groups.unknown} p={p} />
+        <QuietGroup title={pretradeOutsideTitle(fold.outside.length)} note={PRETRADE_OUTSIDE_NOTE_KO} items={fold.outside} p={p} />
+        <QuietGroup title={pretradeUnknownTitle(fold.unknown.length)} note={PRETRADE_UNKNOWN_NOTE_KO} items={fold.unknown} p={p} />
         <QuietGroup
-          title={pretradeUnchangedTitle(groups.unchanged.length)}
-          note={pretradeUnchangedNote(groups.unchanged)}
-          items={groups.unchanged}
+          title={pretradeUnchangedTitle(fold.unchanged.length)}
+          note={pretradeUnchangedNote(fold.unchanged)}
+          items={fold.unchanged}
           p={p}
         />
 

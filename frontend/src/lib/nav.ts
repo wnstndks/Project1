@@ -9,8 +9,9 @@ import type { Theme } from './theme'
  * that file to check that every route has a place here.
  *
  * The tabs are for someone starting out (plan L §6): 홈 · 사기 전 확인 · 배우기 · 전체. The expert
- * pages (my rule check, the portfolio coach, investor comparison, the long-run simulation, the
- * detailed portfolio) are not gone: they are under 전체 › 더 깊이 보기.
+ * pages (investor comparison, the long-run simulation) are under 전체 › 더 깊이 보기. "내 돈 자세히"
+ * (`/portfolio`), "내 기준" and "이번 달 돌아보기" are 전체 › 내 투자 (plan N; the rule check and the
+ * coach pages became "내 기준" and `/review`, and their old addresses redirect).
  *
  * A page is either a tab's own page (`top`) or one level below a tab (`below`). On a `below` page
  * the tab stays lit and the shell draws a link back to the tab's route. There is no second tab
@@ -37,7 +38,7 @@ export const PRIMARY_TABS: readonly PrimaryTab[] = [
     label: '홈',
     to: '/',
     top: ['/'],
-    // `/welcome` ("내 투자 한눈에") opens after an import; its way back is home.
+    // `/welcome` ("내 투자 한눈에") folded into home (plan N); the route only redirects to `/`.
     below: ['/assets/:symbol', '/portfolio', '/welcome'],
     backName: '홈으로 돌아가기',
   },
@@ -63,7 +64,9 @@ export const PRIMARY_TABS: readonly PrimaryTab[] = [
     label: '전체',
     to: '/menu',
     top: ['/menu'],
-    below: ['/my-standard', '/transactions', '/import', '/rules', '/coach', '/compare', '/projection'],
+    // `/rules` and `/coach` only redirect to `/my-standard` now (plan N); they keep the tab that
+    // page has, so an old link lights the same tab for the moment before it lands.
+    below: ['/my-standard', '/review', '/transactions', '/import', '/rules', '/coach', '/compare', '/projection'],
     backName: '전체 메뉴로 돌아가기',
   },
 ]
@@ -109,12 +112,10 @@ export function backLinkOf(pathname: string): BackLink | null {
 }
 
 export type MenuIconId =
-  | 'welcome'
   | 'standard'
   | 'transactions'
   | 'import'
-  | 'rules'
-  | 'coach'
+  | 'review'
   | 'portfolio'
   | 'compare'
   | 'projection'
@@ -135,10 +136,15 @@ export interface MenuGroup {
 /** The link rows of the "전체" page, in order. Settings follow them (see `NAV_TEXT`). */
 export const MENU_GROUPS: readonly MenuGroup[] = [
   {
+    // "내 투자 한눈에" (`/welcome`) folded into home (plan N): the total, the S&P500 line and the
+    // value history are on home's first card. "내 돈 자세히" is the app's one analysis page (plan N),
+    // so it leads this group rather than sitting among the expert pages.
     title: '내 투자',
     links: [
-      { to: '/welcome', icon: 'welcome', title: '내 투자 한눈에', description: '총액·몰림·S&P500 비교를 봐요' },
-      { to: '/my-standard', icon: 'standard', title: '내 기준', description: '조심스럽게·보통·과감하게 중에서 골라요' },
+      { to: '/portfolio', icon: 'portfolio', title: '내 돈 자세히', description: '성과·구성·흔들림·앞으로를 봐요' },
+      // The one place the limits are changed (plan N): the rule and coach forms are in it now.
+      { to: '/my-standard', icon: 'standard', title: '내 기준', description: '성향을 고르고 숫자를 정해요' },
+      { to: '/review', icon: 'review', title: '이번 달 돌아보기', description: '한 달 동안 바뀐 돈을 돌아봐요' },
     ],
   },
   {
@@ -149,14 +155,12 @@ export const MENU_GROUPS: readonly MenuGroup[] = [
     ],
   },
   {
-    // The expert pages, moved here from the tab bar (plan L §6), not removed.
+    // The expert pages, moved here from the tab bar (plan L §6). The rule check and the coach are
+    // gone (plan N): their forms are "내 기준", their results on home and the asset pages.
     title: '더 깊이 보기',
     links: [
-      { to: '/rules', icon: 'rules', title: '내 규칙 점검', description: '손절·추매 규칙을 정하고 점검해요' },
-      { to: '/coach', icon: 'coach', title: '포트폴리오 코치', description: '점검 기준과 지금 상태를 견줘요' },
-      { to: '/compare', icon: 'compare', title: '투자자 비교', description: '유명 투자자와 내 종목을 견줘 봐요' },
+      { to: '/compare', icon: 'compare', title: '투자자 비교', description: '유명 투자자·의원 거래와 내 종목을 견줘요' },
       { to: '/projection', icon: 'projection', title: '장기 시뮬레이션', description: '가정을 넣어 먼 미래 자산을 그려 봐요' },
-      { to: '/portfolio', icon: 'portfolio', title: '내 자산 자세히', description: '손익 구성과 자산 추이, 비중을 봐요' },
     ],
   },
 ]
@@ -177,10 +181,10 @@ export const THEME_OPTIONS: Options<Theme> = [
 
 /** Shell wording that is not about login (that stays in `lib/auth.ts`). */
 export const NAV_TEXT = {
-  /** The app's name: fond (좋아하는) + fund (돈). Also index.html's <title> and the web manifest. */
-  brand: 'Fondly',
+  /** The app's name as read aloud (link name, <title>, manifest). Drawn as "KNOW money", `lib/brand.ts`. */
+  brand: 'Know Money',
   /** The one line under the name (login page, index.html's description). */
-  tagline: '돈이랑 친해지기',
+  tagline: '돈은 아직 없어도, 아는 건 지금부터',
   /** The small mark beside the name: the favicon itself, decorative (the name is the link text). */
   logoSrc: '/favicon.svg',
   primaryNav: '주요 메뉴',
@@ -200,7 +204,7 @@ export const NAV_TEXT = {
  * footer gives only the price source, so the line is said once per screen (round 2 item 6).
  * Every other page gets the shell's full line as its one notice.
  */
-export const OWN_NOTICE_PATHS: readonly string[] = ['/welcome', '/pretrade', '/my-standard']
+export const OWN_NOTICE_PATHS: readonly string[] = ['/pretrade', '/my-standard']
 
 /** The shell footer for a page. */
 export const footerOf = (pathname: string): string =>

@@ -24,15 +24,15 @@ import type {
   LessonSummary,
 } from '../api/client'
 import { windowSpanPhrase } from './coach'
-import { displaySymbol, formatDate } from './format'
+import { formatDate } from './format'
 
 /** Same regexes as `backend/app/learn/model.py` (BANNED_PATTERN, GRADE_PATTERN). */
 export const BANNED_WORDS_RE = /추천|사세요|파세요|오를|예상 수익|수익(을|이)?\s?보장(?!하지 않)|반드시|확실히|무조건|틀림없이/
 export const GRADE_WORDS_RE = /실력|점수|등급|레벨/
 
 /** The "not advice" line is the app frame's footer, once per screen. */
-export const LEARN_INTRO_KO =
-  '내 거래 기록에서 보이는 습관, 이번 주에 확인할 것, 그 개념의 공부 자료를 모았어요. 예측이나 종목 고르기가 아니에요.'
+// The week list moved to home's "지금 확인할 것" (plan N), so the intro no longer names it (ISSUE-100).
+export const LEARN_INTRO_KO = '내 거래 기록에서 보이는 습관과 그 개념의 공부 자료를 모았어요. 예측이나 종목 고르기가 아니에요.'
 export const LEARN_HONESTY_KO = '공부는 판단의 질을 높이지만 수익을 보장하지 않습니다.'
 /** The "투자 조언이 아닙니다" sentence is the app frame's footer (`NAV_TEXT.footer`), under every page,
  *  so this line does not repeat it. */
@@ -63,7 +63,6 @@ export const NO_RECORD_EXAMPLE_KO = '내 기록에서 걸린 거래가 없어 �
 export const EMPTY_WEEK_KO = '이번 주에 확인할 항목이 없어요.'
 export const EXTERNAL_LINK_NOTE_KO = '외부 링크는 새 탭에서 열리며 내용은 각 기관의 책임입니다.'
 export const EVIDENCE_NOTE_KO = '내 거래 기록에서 집계한 증거이며, 예측이나 신호가 아닙니다.'
-export const LEARN_CARD_NOTE_KO = '내 기록으로 고른 읽는 순서예요.'
 
 export const LEVEL_LABELS_KO: Record<LearnLevel, string> = {
   strong: '뚜렷함',
@@ -107,7 +106,8 @@ export const SECTION_KIND_LABELS_KO: Record<string, string> = {
 
 export const WATCH_KIND_LABELS_KO: Record<string, string> = {
   kill_switch: '킬스위치',
-  rule_triggered: '내 규칙에 걸림',
+  // The same words whether or not a standard was saved (ISSUE-105): never "내 규칙".
+  rule_triggered: '기준에 걸림',
   suspicious_trade: '단가 확인',
   pending_action: '배당·분할 확인',
   earnings: '실적 발표',
@@ -118,17 +118,6 @@ export const WATCH_KIND_LABELS_KO: Record<string, string> = {
   market_closure: '휴장·조기 폐장',
   events_stale: '일정 갱신 실패',
   cash_stale: '현금 기준일 지남',
-}
-
-/**
- * The kind chip of one week line. `standardSaved` is the week response's `standard_saved`
- * (`GET /api/coach/presets`' `saved`): until the user saves a standard, the rules are the
- * default's, so the chip says "기본 기준에 걸림", never "내 규칙" (D-040, ISSUE-081). The detail
- * sentence is the server's and follows the same flag.
- */
-export function watchKindLabel(kind: string, standardSaved: boolean): string {
-  if (kind === 'rule_triggered' && !standardSaved) return '기본 기준에 걸림'
-  return WATCH_KIND_LABELS_KO[kind] ?? kind
 }
 
 export const SEVERITY_LABELS_KO: Record<LearnSeverity, string> = {
@@ -155,9 +144,40 @@ export function skillLine(l: Pick<LearnEvidenceLine, 'text_ko' | 'n'>): string {
   return l.n === null || l.n === undefined ? l.text_ko : `${l.text_ko} (${l.n}건)`
 }
 
-/** `…문장 · 표본 12건`: the long form, where no header explains "(N건)" (a lesson's "내 기록에서"). */
+/**
+ * `…문장 · 기록 12건`: the long form, where no header explains "(N건)" (a lesson's "내 기록에서").
+ * "기록", not the statistics word "표본" (ISSUE-100).
+ */
 export function skillLineFull(l: Pick<LearnEvidenceLine, 'text_ko' | 'n'>): string {
-  return l.n === null || l.n === undefined ? l.text_ko : `${l.text_ko} · 표본 ${l.n}건`
+  return l.n === null || l.n === undefined ? l.text_ko : `${l.text_ko} · 기록 ${l.n}건`
+}
+
+/** Beside a habit's chip: `기록 12건`, the count its lines were drawn from. */
+export const skillSampleLabel = (n: number) => `기록 ${n}건`
+
+/**
+ * An evidence line with nothing in it (`0번`, `0.00%`, `0건 중 0건`): under a habit that is "기록
+ * 부족" it says nothing the chip does not, so it is not drawn there (ISSUE-100).
+ */
+export function isEmptyEvidence(l: Pick<LearnEvidenceLine, 'text_ko' | 'n'>): boolean {
+  if (l.n === 0) return true
+  // A zero count or a zero rate anywhere in the line ("0번", "0건", "0.00%"), not "10일".
+  return /(^|[^\d.,])0(\.0+)?\s?(번|건|개|%|회)/.test(l.text_ko)
+}
+
+/**
+ * Each lesson linked once on the page (ISSUE-100): habits that share a lesson keep its link on the
+ * first of them only. Returns, per habit in order, the ids still to link.
+ */
+export function uniqueLessonIds(skills: readonly Pick<LearnSkill, 'lesson_ids'>[]): string[][] {
+  const seen = new Set<string>()
+  return skills.map((s) =>
+    s.lesson_ids.filter((id) => {
+      if (seen.has(id)) return false
+      seen.add(id)
+      return true
+    }),
+  )
 }
 
 /** The window one habit's evidence covers; today-only habits (concentration, class drift) say so. */
@@ -170,7 +190,7 @@ export function skillWindowPhrase(s: Pick<LearnSkill, 'window_start' | 'window_e
  * the lines below do not repeat it.
  */
 export function skillsHeaderPhrase(skills: Pick<LearnSkills, 'window_start' | 'window_end'>): string {
-  return `기간은 따로 적지 않으면 ${windowSpanPhrase(skills.window_start, skills.window_end)}예요. 괄호 안 숫자는 그 줄을 센 거래 수(표본)예요.`
+  return `기간은 따로 적지 않으면 ${windowSpanPhrase(skills.window_start, skills.window_end)}예요. 괄호 안 숫자는 그 줄을 센 거래 수예요.`
 }
 
 /**
@@ -192,7 +212,7 @@ export function skillWindowNote(
  * many habits; `allInsufficient`: every one of them is "기록 부족", so the top line can say so.
  * Sentences under one habit only stay on that habit (`ownSkillCaveat`).
  */
-export type SharedSkillCaveat = { text: string; codes: string[]; count: number; allInsufficient: boolean }
+export type SharedSkillCaveat = { text: string; codes: string[]; labels: string[]; count: number; allInsufficient: boolean }
 
 /** A note cut into sentences: after `.`, or after a sentence-ending `요`/`다` followed by a space. */
 export function caveatSentences(text: string): string[] {
@@ -222,6 +242,7 @@ export function sharedSkillCaveats(skills: Pick<LearnSkills, 'skills'>): SharedS
   return [...groups.values()].map(({ sentences, codes }) => ({
     text: sentences.join('. '),
     codes,
+    labels: codes.map((c) => skills.skills.find((s) => s.code === c)?.label_ko ?? SKILL_LABELS_KO[c] ?? c),
     count: codes.length,
     allInsufficient: codes.every((c) => skills.skills.find((s) => s.code === c)?.level === 'insufficient'),
   }))
@@ -236,12 +257,15 @@ export function ownSkillCaveat(skill: Pick<LearnSkill, 'caveat_ko'>, skills: Pic
   return own.length ? `${own.join('. ')}.` : undefined
 }
 
-/** `…가져오기 안내… 그래서 아래 6개 습관은 아직 기록 부족이에요.` */
+/**
+ * `…가져오기 안내… 그래서 이 습관들은 아직 기록 부족이에요: 급등 뒤 매수 · 비용 무시.` The habits are
+ * named rather than counted (ISSUE-100: "기록 부족 5개" beside six "기록 부족" rows, since a habit
+ * can be short of records for another reason too); the names are the rows' own.
+ */
 export function sharedSkillCaveatPhrase(c: SharedSkillCaveat): string {
   const text = c.text.trim().replace(/[.。]?$/, '.')
-  return c.allInsufficient
-    ? `${text} 그래서 아래 ${c.count}개 습관은 아직 기록 부족이에요.`
-    : `${text} (아래 ${c.count}개 습관에 해당해요.)`
+  const names = c.labels.join(' · ')
+  return c.allInsufficient ? `${text} 그래서 이 습관들은 아직 기록 부족이에요: ${names}.` : `${text} (해당하는 습관: ${names})`
 }
 
 /** `비용: 수수료·환전·세금` → `비용`: a lesson's short name for a link beside a habit. */
@@ -268,127 +292,11 @@ export function lessonLinkLabels(
   )
 }
 
-// --- this week, grouped -------------------------------------------------------------------------------
-
-/** Rule items, one per holding from the server, shown as one line per kind on the page. */
-export const GROUPED_WATCH_KINDS: readonly string[] = ['rule_triggered', 'rule_near_cut', 'rule_near_add', 'near_cap']
-
-/** The words in front of "N개: AAA, BBB" for a group of a kind whose titles carry a number. */
-const GROUP_NAME_KO: Record<string, string> = {
-  rule_near_cut: '손절선 가까운 종목',
-  rule_near_add: '추가 매수 가격에 가까운 종목',
-  near_cap: '한 종목 최대 비중에 가까운 종목',
-}
-
-export type WatchRow =
-  | { type: 'item'; key: string; item: LearnWatchItem }
-  | {
-      type: 'group'
-      key: string
-      kind: string
-      severity: LearnSeverity
-      /** `손절선 가까운 종목 3개: AAA, BBB, CCC`. */
-      title: string
-      symbols: string[]
-      /** The detail every member shares, else undefined. */
-      detail?: string
-      route: string | null
-      lesson_id: string | null
-    }
-
-const SEVERITY_RANK: Record<LearnSeverity, number> = { now: 0, soon: 1, setup: 2 }
-
-/** `AAA 손절선 아래` → `손절선 아래`: the server's title without its leading name. The server
- *  writes a coin by its short name (`BTC`, not `BTC-USD`); either form is taken off. */
-function titleRest(item: Pick<LearnWatchItem, 'title_ko' | 'symbol'>): string {
-  if (!item.symbol) return item.title_ko
-  for (const sym of [item.symbol, displaySymbol(item.symbol)]) {
-    if (item.title_ko.startsWith(`${sym} `)) return item.title_ko.slice(sym.length + 1).trim()
-  }
-  return item.title_ko
-}
-
-/**
- * The week list as the page draws it: dated events first (earnings, ex-dividend, closures, by
- * date), then everything else in the server's order, with the per-holding rule items folded into
- * one line per kind ("손절선 가까운 종목 3개: AAA, BBB, CCC"; a triggered rule is grouped by its
- * own words, "손절선 아래 종목 2개: …"). A group of one stays the server's own item. Nothing is
- * recomputed: titles, details and links are the server's.
- */
-export function watchRows(items: readonly LearnWatchItem[]): WatchRow[] {
-  const dated = items
-    .map((item, i) => ({ item, i }))
-    .filter((x) => x.item.date)
-    .sort((a, b) => (a.item.date! < b.item.date! ? -1 : a.item.date! > b.item.date! ? 1 : a.i - b.i))
-    .map(({ item, i }): WatchRow => ({ type: 'item', key: `d${i}`, item }))
-
-  const groups = new Map<string, LearnWatchItem[]>()
-  const order: { key: string; single?: LearnWatchItem; i: number }[] = []
-  items.forEach((item, i) => {
-    if (item.date) return
-    if (!GROUPED_WATCH_KINDS.includes(item.kind) || !item.symbol) {
-      order.push({ key: `u${i}`, single: item, i })
-      return
-    }
-    const key = item.kind === 'rule_triggered' ? `${item.kind}:${titleRest(item)}` : item.kind
-    const members = groups.get(key)
-    if (members) members.push(item)
-    else {
-      groups.set(key, [item])
-      order.push({ key, i })
-    }
-  })
-
-  const rest = order.map(({ key, single }): WatchRow => {
-    if (single) return { type: 'item', key, item: single }
-    const members = groups.get(key)!
-    if (members.length === 1) return { type: 'item', key, item: members[0] }
-    const first = members[0]
-    const symbols = members.map((m) => displaySymbol(m.symbol!))
-    const name = first.kind === 'rule_triggered' ? `${titleRest(first)} 종목` : (GROUP_NAME_KO[first.kind] ?? first.kind)
-    const details = new Set(members.map((m) => m.detail_ko))
-    const routes = new Set(members.map((m) => m.route))
-    return {
-      type: 'group',
-      key,
-      kind: first.kind,
-      severity: members.reduce((s, m) => (SEVERITY_RANK[m.severity] < SEVERITY_RANK[s] ? m.severity : s), first.severity),
-      title: `${name} ${members.length}개: ${symbols.join(', ')}`,
-      symbols,
-      detail: details.size === 1 && first.detail_ko ? first.detail_ko : undefined,
-      route: routes.size === 1 ? first.route : '/rules',
-      lesson_id: first.lesson_id,
-    }
-  })
-  return [...dated, ...rest]
-}
+// --- this week ----------------------------------------------------------------------------------------
 
 /** `11월 3일 (화) · 실적 발표 예정일(추정)` or `이번 주 · 킬스위치 켜짐`. */
 export function watchItemPhrase(item: Pick<LearnWatchItem, 'date' | 'title_ko'>, today = new Date()): string {
   return item.date ? `${formatDate(item.date, 'long', today)} · ${item.title_ko}` : `이번 주 · ${item.title_ko}`
-}
-
-export type LearnAttention = { name: string; count: number; unit: string; caption: string }
-
-/**
- * The parts of the home row "지금 확인할 것 › 공부": `이번 주 볼 것` · `2개`, or with no trade record
- * `공부 목록` · `14개`, with the note that it is a reading order and not advice. Undefined (no
- * row) while any of the three responses is missing, and when the number would be zero: a week
- * with nothing in it (or an empty lesson list) is not something to check, so the row is not
- * drawn. The first topic to read is on the study page.
- */
-export function learnAttention(
-  week: Pick<LearnWeek, 'items'> | undefined,
-  skills: Pick<LearnSkills, 'empty'> | undefined,
-  lessons: Pick<LessonList, 'total'> | undefined,
-): LearnAttention | undefined {
-  if (!week || !skills || !lessons) return undefined
-  // The week counts the lines the page draws (rule items folded per kind, `watchRows`).
-  const row = skills.empty
-    ? { name: '공부 목록', count: lessons.total }
-    : { name: '이번 주 볼 것', count: watchRows(week.items).length }
-  if (!(row.count > 0)) return undefined
-  return { ...row, unit: '개', caption: LEARN_CARD_NOTE_KO }
 }
 
 /** `''` | `읽음 ✓` | `읽음 ✓ · 셀프 체크 2/3` | `셀프 체크 2/3`. A check mark, not a grade. */

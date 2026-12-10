@@ -7,7 +7,7 @@ static content; this service only merges them with the reading and self-check st
 `lesson_progress`, and scores a self-check on the server so only the score and total are kept.
 
 `skills()` reuses the coach's one pass over the last year of bars (`CoachService._habits`) and
-the pure `strategy/skills` module, so its counts are the ones the coach page shows. `week()`
+the pure `strategy/skills` module, so its counts are the coach's habit counts. `week()`
 joins the rule check, the stored earnings/ex-dividend calendar (`services/events.py`), the
 NYSE calendar, the pending corporate actions and a stale cash record through the pure
 `build_watch`, which is the only place the week items are worded.
@@ -17,6 +17,7 @@ import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta, timezone
+from urllib.parse import quote
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -41,7 +42,7 @@ from app.strategy.coach import (
     is_imported,
 )
 from app.strategy.risk import RiskLimits
-from app.strategy.rules import CUT_LOSS_LABEL_KO
+from app.strategy.rules import CUT_LOSS_LABEL_KO, weight_cap_texts, weight_room_ko
 
 log = logging.getLogger(__name__)
 
@@ -59,15 +60,17 @@ SEVERITY_LABELS_KO: dict[str, str] = {"now": "지금 확인", "soon": "이번 �
 # --- week item wording (no direction, no advice words; src/lib/learn.ts carries the labels) ---
 KILL_SWITCH_TITLE_KO = "킬스위치가 켜져 있어요"
 KILL_SWITCH_DETAIL_KO = (
-    "한도를 넘어 모의투자 주문이 멈춰 있어요. 코치 페이지에서 이유를 보고 해제할 수 있어요."
+    "한도를 넘어 모의투자 주문이 멈춰 있어요. 내 기준 화면에서 이유를 보고 해제할 수 있어요."
 )
 # Keyed by `standard_saved` (`CoachService.standard_saved`): "내가 정한" only once the user saved
 # a standard of their own, else the default's name "기본 기준(보통)" (D-040: never "내가 정한" for
 # the app's defaults, ISSUE-081). The frontend's kind chip follows the same flag.
+# The rule results are read on the asset page since plan N (the rules page is gone): a holding's
+# item opens its own page (`_asset_route`).
 RULE_TRIGGERED_DETAIL_KO: dict[bool, str] = {
-    True: "내가 정한 규칙의 조건에 들어왔어요. 규칙 페이지에서 무엇이 걸렸는지와 발동가를 확인하기",
+    True: "내가 정한 규칙의 조건에 들어왔어요. 종목 화면에서 무엇이 걸렸는지와 발동가를 확인하기",
     False: (
-        "기본 기준(보통)의 조건에 들어왔어요. 규칙 페이지에서 무엇이 걸렸는지와 발동가를 확인하기"
+        "기본 기준(보통)의 조건에 들어왔어요. 종목 화면에서 무엇이 걸렸는지와 발동가를 확인하기"
     ),
 }
 NEAR_CUT_TITLE_KO = "{sym} 손절선까지 {pct}%"
@@ -82,13 +85,26 @@ NEAR_ADD_DETAIL_KO: dict[bool, str] = {
         "기본 기준(보통)의 추가 매수 가격에 가까워요. 남은 횟수와 한 종목 최대 비중을 미리 봐 두기"
     ),
 }
-NEAR_CAP_TITLE_KO = "{sym} 한 종목 최대 비중까지 {pt}%포인트"
+# The weight beside the cap, never a gap in "%포인트" (ISSUE-100); without the weight (an older
+# row) the words alone.
+NEAR_CAP_TITLE_KO = "{sym} 비중 {weight}% · 한 종목 최대 비중 {cap}%"
+NEAR_CAP_BARE_TITLE_KO = "{sym} 한 종목 최대 비중에 가까워요"
 NEAR_CAP_DETAIL_KO = "한 종목 최대 비중에 가까워 더 사면 기준을 넘을 수 있어요."
 AT_CAP_TITLE_KO = "{sym} 한 종목 최대 비중에 닿았어요"
 AT_CAP_DETAIL_KO = "더 사면 한 종목 최대 비중을 넘어요."
 # Over the cap is not "near" it: it is a rule item of its own, worded as a fact (넘음).
 OVER_CAP_TITLE_KO = "{sym} 한 종목 최대 비중 넘음"
-OVER_CAP_DETAIL_KO = "최대 비중보다 {pt}%포인트 많아요. 규칙 페이지에서 비중 기준을 확인하기"
+# `{words}` is `strategy/rules.weight_room_ko` (the weight beside the cap).
+OVER_CAP_DETAIL_KO = "{words}. 내 기준 화면에서 비중 기준을 확인하기"
+# Where the limits are changed (plan N: "내 기준", the rule and coach pages folded into it).
+STANDARD_ROUTE = "/my-standard"
+
+
+def _asset_route(symbol: str) -> str:
+    """The asset page of one holding, where its rule check is read since plan N."""
+    return f"/assets/{quote(symbol, safe='')}"
+
+
 SUSPICIOUS_TITLE_KO = "단가 확인이 필요한 거래 {n}건"
 SUSPICIOUS_DETAIL_KO = (
     "스크린샷에서 단가를 잘못 읽었을 수 있어요. 고치기 전까지 손익과 습관 증거가 실제와 달라요."
@@ -116,6 +132,9 @@ NO_TRADES_KO = "거래 기록이 없어요."
 SUSPICIOUS_EXCLUDED_KO = "단가 확인이 필요한 거래 {n}건은 크기·결과 증거에서 뺐어요."
 REPLAY_SKIPPED_KO = "{habits} 증거는 계산하지 않았어요: {reason}"
 FX_MISSING_REASON_KO = "환율을 받지 못한 달러 거래 {n}건"
+# Any other refusal of the replay (an internal check of the trade log): the engine's English
+# text goes to the log only, the caveat says this (ISSUE-094).
+REPLAY_FAILED_REASON_KO = "거래 기록을 처음부터 다시 맞춰 보지 못했어요"
 BARS_MISSING_KO = "시세가 없어 급등 뒤 매수·손절선 점검에서 뺀 종목: {syms}"
 RULES_SKIPPED_KO = "규칙을 점검하지 못한 종목: {syms}"
 EVENTS_UNAVAILABLE_KO = "일정 공급자가 연결되지 않아 실적·배당락 일정은 비어 있어요."
@@ -275,7 +294,7 @@ def build_watch(
         )
 
     if kill_tripped:
-        add("kill_switch", "now", KILL_SWITCH_TITLE_KO, KILL_SWITCH_DETAIL_KO, "/coach")
+        add("kill_switch", "now", KILL_SWITCH_TITLE_KO, KILL_SWITCH_DETAIL_KO, STANDARD_ROUTE)
     if suspicious_count > 0:
         add(
             "suspicious_trade",
@@ -310,7 +329,7 @@ def build_watch(
                 "now",
                 f"{name} {label}".strip(),
                 RULE_TRIGGERED_DETAIL_KO[saved],
-                "/rules",
+                _asset_route(symbol),
                 symbol=symbol,
             )
         else:
@@ -321,7 +340,7 @@ def build_watch(
                     "soon",
                     NEAR_CUT_TITLE_KO.format(sym=name, pct=f"{abs(_num('cut', cut)):.1f}"),
                     NEAR_CUT_DETAIL_KO[saved],
-                    "/rules",
+                    _asset_route(symbol),
                     symbol=symbol,
                 )
             add_d = check.get("add_distance_pct")
@@ -331,19 +350,24 @@ def build_watch(
                     "soon",
                     NEAR_ADD_TITLE_KO.format(sym=name, pct=f"{abs(_num('add', add_d)):.1f}"),
                     NEAR_ADD_DETAIL_KO[saved],
-                    "/rules",
+                    _asset_route(symbol),
                     symbol=symbol,
                 )
         over_raw = check.get("over_cap_pt")
         over = _num("over_cap_pt", over_raw) if over_raw is not None else 0.0
         room_raw = check.get("weight_room_pt")
+        weight_raw = check.get("weight_pct")
+        weight = _num("weight_pct", weight_raw) if weight_raw is not None else None
         if over >= AT_CAP_PT:
+            words = weight_room_ko(
+                _num("weight_room_pt", room_raw) if room_raw is not None else 0.0, over, weight
+            )
             add(
                 "rule_triggered",
                 "soon",
                 OVER_CAP_TITLE_KO.format(sym=name),
-                OVER_CAP_DETAIL_KO.format(pt=f"{over:.1f}"),
-                "/rules",
+                OVER_CAP_DETAIL_KO.format(words=words),
+                STANDARD_ROUTE,
                 symbol=symbol,
                 lesson_kind="near_cap",
             )
@@ -351,14 +375,19 @@ def build_watch(
             room = _num("weight_room_pt", room_raw)
             if room <= near_cap + 1e-9:
                 at_cap = room < AT_CAP_PT
+                if at_cap:
+                    title = AT_CAP_TITLE_KO.format(sym=name)
+                elif weight is None:
+                    title = NEAR_CAP_BARE_TITLE_KO.format(sym=name)
+                else:
+                    shown, cap_text = weight_cap_texts(weight, weight + room, over=False)
+                    title = NEAR_CAP_TITLE_KO.format(sym=name, weight=shown, cap=cap_text)
                 add(
                     "near_cap",
                     "setup",
-                    AT_CAP_TITLE_KO.format(sym=name)
-                    if at_cap
-                    else NEAR_CAP_TITLE_KO.format(sym=name, pt=f"{room:.1f}"),
+                    title,
                     AT_CAP_DETAIL_KO if at_cap else NEAR_CAP_DETAIL_KO,
-                    "/rules",
+                    _asset_route(symbol),
                     symbol=symbol,
                 )
 
@@ -371,7 +400,7 @@ def build_watch(
                 "soon",
                 EARNINGS_TITLE_KO.format(sym=display_symbol(e.symbol)),
                 EARNINGS_DETAIL_KO,
-                "/rules",
+                _asset_route(e.symbol),
                 when=e.date,
                 symbol=e.symbol,
                 estimated=bool(e.estimated),
@@ -416,7 +445,7 @@ def build_watch(
     # No "set your policy / enter your cash" reminders (plan L): the default standard already
     # runs without them. Only cash the user did enter and left for 30+ days is worth a look.
     if cash_stale and not cash_missing:
-        add("cash_stale", "setup", CASH_STALE_TITLE_KO, CASH_STALE_DETAIL_KO, "/coach")
+        add("cash_stale", "setup", CASH_STALE_TITLE_KO, CASH_STALE_DETAIL_KO, STANDARD_ROUTE)
 
     # Stable: items that tie (same severity, date and symbol) keep the order above.
     items.sort(key=lambda i: (SEVERITY_ORDER[i.severity], i.date or today, i.symbol or ""))
@@ -660,7 +689,11 @@ class LearnService:
                 replay = sk.replay_trades(h.trades, today, suspicious)
             except ValueError as exc:
                 replay = None
-                reason = FX_MISSING_REASON_KO.format(n=h.fx_missing) if h.fx_missing else str(exc)
+                reason = (
+                    FX_MISSING_REASON_KO.format(n=h.fx_missing)
+                    if h.fx_missing
+                    else REPLAY_FAILED_REASON_KO
+                )
                 log.warning("learn skills: trade replay skipped: %s", exc)
                 caveats.append(
                     REPLAY_SKIPPED_KO.format(

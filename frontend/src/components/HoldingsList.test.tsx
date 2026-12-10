@@ -6,24 +6,11 @@ import type { Holding } from '../api/client'
 import { CurrencyProvider } from '../lib/currency'
 import { HOLDINGS_TEXT } from '../lib/home'
 import { BANNED_WORDS_RE, GRADE_WORDS_RE } from '../lib/learn'
-import { LAYOUT_RULE_CHECKS, layoutHoldings } from '../testing/holdingRows'
+import { layoutHoldings } from '../testing/holdingRows'
 import { HoldingsCard, HoldingsList } from './HoldingsList'
 
-// As the backend sends them: one `chip_ko` for every sell review; the label and the trigger
-// codes tell the stop line (AAA) from the trend conditions (CCC).
-const RULE_CHECKS = {
-  checks: [
-    { symbol: 'AAA', status: 'cut', chip_ko: '팔지 다시 볼 때', label_ko: '손절선 아래', triggers: [{ code: 'cut_loss' }] },
-    { symbol: 'BBB-USD', status: 'hold', chip_ko: '그대로 두기', label_ko: '그대로 두기', triggers: [] },
-    { symbol: 'CCC', status: 'cut', chip_ko: '팔지 다시 볼 때', label_ko: '60일 평균 아래', triggers: [{ code: 'below_ma' }] },
-  ],
-}
-/** What the rule-check hook answers; one test swaps in the layout fixture's checks. */
-const rules = vi.hoisted(() => ({ data: undefined as unknown }))
 /** What the kinds hook answers, and the symbols each call asked for. */
 const kinds = vi.hoisted(() => ({ data: undefined as unknown, asked: [] as string[][] }))
-/** `GET /api/coach/presets`' `saved` (D-040): not chosen yet unless a test says otherwise. */
-const standard = vi.hoisted(() => ({ saved: false as boolean | null }))
 
 // As the server sends them (synthetic): a stock with its sector line, a coin the server has no
 // line for (its name stands in), and a 3x fund with the daily-reset caution.
@@ -34,16 +21,15 @@ const KINDS = [
   { symbol: 'CCC', kind: 'etf', label_ko: 'ETF', one_line_ko: '나스닥100 하루 움직임의 3배를 따르는 ETF', caution_ko: CAUTION, name_ko: '가상운용 나스닥100 3배', short_ko: '나스닥100 3배', sector_ko: null },
 ]
 
-// One request each for the whole list, joined by symbol. The list asks for nothing else: a hook
-// it does not use is not in the mock, so calling one (the forecast, say) would throw here.
+// One request for the whole list, joined by symbol. The list asks for nothing else: a hook it does
+// not use is not in the mock, so calling one (the rule check or the forecast, say) would throw
+// here. The stop line and the weight are not on the home row any more (plan N): they are on the
+// asset page and in "지금 확인할 것".
 vi.mock('../api/hooks', () => ({
-  useRuleCheck: () => ({ data: rules.data, error: null }),
   useAssetKinds: (symbols: string[]) => {
     kinds.asked.push([...symbols])
     return { data: kinds.data, error: null }
   },
-  // Whose rules the chip's hover text names.
-  useStandardState: () => ({ saved: standard.saved, defaultLabel: '보통' }),
 }))
 
 function holding(over: Partial<Holding>): Holding {
@@ -81,23 +67,25 @@ function holding(over: Partial<Holding>): Holding {
   }
 }
 
-// Synthetic tickers only (AAA, BBB, CCC).
+// Synthetic tickers only (AAA, BBB, CCC). By value (the default order): AAA, BBB-USD, CCC.
 const rows = [
   holding({}),
   holding({
     symbol: 'BBB-USD',
     name: 'Fake Coin',
     asset_type: 'crypto',
-    quantity: 0.5,
+    quantity: 5,
     avg_cost: 2, // 50x below the price: the import read something else as the unit price
-    cost_basis: 1,
+    cost_basis: 10,
     price: 100,
     day_change: -3,
     day_change_pct: -2.5,
     day_change_krw: -4200,
-    market_value: 50,
-    unrealized_pnl: 49,
+    market_value: 500,
+    market_value_krw: 700_000,
+    unrealized_pnl: 490,
     unrealized_pct: 4900,
+    unrealized_pnl_krw: 690_000,
     unrealized_pct_krw: 4900,
     weight: 30,
   }),
@@ -111,6 +99,7 @@ const rows = [
     day_change_pct: 3.4,
     day_change_krw: 8400,
     market_value: 400,
+    market_value_krw: 560_000,
     unrealized_pnl: -40,
     unrealized_pct: -9.1,
     unrealized_pnl_krw: -30_000,
@@ -147,10 +136,8 @@ const wide = (li: HTMLElement) => li.querySelector('[data-layout="wide"]') as HT
 const named = (scope: HTMLElement, name: string) => within(scope).getByText(name).parentElement as HTMLElement
 
 beforeEach(() => {
-  rules.data = RULE_CHECKS
   kinds.data = KINDS
   kinds.asked = []
-  standard.saved = false
 })
 
 afterEach(() => {
@@ -160,7 +147,7 @@ afterEach(() => {
 })
 
 describe('HoldingsList', () => {
-  it('renders one linked row per holding, largest weight first, with a neutral avatar', () => {
+  it('renders one linked row per holding, largest value first, with a neutral avatar', () => {
     renderList()
     expect(items()).toHaveLength(3)
     expect(order()).toEqual(['/assets/AAA', '/assets/BBB-USD', '/assets/CCC'])
@@ -173,27 +160,41 @@ describe('HoldingsList', () => {
     expect(avatar).toHaveAttribute('aria-hidden', 'true')
   })
 
-  it('shows only what a beginner reads first: the name, what it is worth now, the P&L, the weight and my average cost', () => {
+  it('shows what a holder reads first: the name, what it is worth now, the P&L amount, and the average cost against the price', () => {
     renderList()
     for (const scope of [phone(items()[0]), wide(items()[0])]) {
       expect(named(scope, '평가금액')).toHaveTextContent('평가금액 $1,300.00')
-      expect(named(scope, '손익')).toHaveTextContent('손익 ▲+$260.00(+25.0%)')
+      // The amount only: the rate is said once, beside the two prices (`cost-rate`).
+      expect(named(scope, '손익').textContent?.replace(/\s+/g, ' ').trim()).toBe('손익 ▲+$260.00')
       expect(within(named(scope, '손익')).getByText(/\+\$260\.00/)).toHaveClass('text-gain')
-      // The weight, named, from the server's `weight` (percent), in neutral grey.
-      const weight = scope.querySelector('[data-slot="weight"]') as HTMLElement
-      expect(weight.textContent?.replace(/\s+/g, ' ').trim()).toBe('비중 50%')
-      expect(weight.className).not.toMatch(/gain|loss|warn|accent/)
+      const rate = scope.querySelector('[data-slot="cost-rate"]') as HTMLElement
+      // The sign and the arrow carry the direction; no "높아요" after them (ISSUE-100).
+      expect(rate.textContent?.replace(/\s+/g, ' ').trim()).toMatch(/평균단가보다 ▲\+25\.0%$/)
+      expect(rate.textContent).not.toMatch(/높아요|낮아요/)
+      expect(within(rate).getByText(/\+25\.0%/)).toHaveClass('text-gain')
+      // The weight and the stop line are not on the home row (plan N): asset page and "지금 확인할 것".
+      expect(scope.querySelector('[data-slot="weight"]')).toBeNull()
+      expect(scope.textContent).not.toMatch(/비중|손절선/)
       // The money put in and the quantity are on the asset page; the cost is named "평균단가" only.
       expect(scope.textContent).not.toMatch(/내 단가|평단|평균 단가|매입금액|수량|전일 대비/)
     }
-    expect(phone(items()[2]).querySelector('[data-slot="weight"]')).toHaveTextContent('비중 20%')
+    // The phone row draws the rate under 현재가 with what it compares, in sight (ISSUE-100).
+    const phoneRate = phone(items()[0]).querySelector('[data-slot="cost-rate"]') as HTMLElement
+    expect(phoneRate.textContent?.replace(/\s+/g, ' ').trim()).toBe('평균단가보다 ▲+25.0%')
+    expect(phoneRate.querySelector('.sr-only')).toBeNull()
+    // The wide row's column name says it; a screen reader hears the whole lead.
+    const spoken = Array.from(wide(items()[0]).querySelectorAll('[data-slot="cost-rate"] .sr-only'), (el) => el.textContent ?? '')
+    expect(spoken.some((t) => t.includes('현재가가 평균단가보다'))).toBe(true)
   })
 
-  it('shows a loss as an amount and a rate too, in blue with a down arrow', () => {
+  it('shows a loss as an amount, and the price under the average cost in blue with a down arrow', () => {
     renderList()
     for (const scope of [phone(items()[2]), wide(items()[2])]) {
-      expect(named(scope, '손익')).toHaveTextContent('손익 ▼−$40.00(−9.1%)')
+      expect(named(scope, '손익').textContent?.replace(/\s+/g, ' ').trim()).toBe('손익 ▼−$40.00')
       expect(within(named(scope, '손익')).getByText(/−\$40\.00/)).toHaveClass('text-loss')
+      const rate = scope.querySelector('[data-slot="cost-rate"]') as HTMLElement
+      expect(rate.textContent?.replace(/\s+/g, ' ').trim()).toMatch(/평균단가보다 ▼−9\.1%$/)
+      expect(within(rate).getByText(/−9\.1%/)).toHaveClass('text-loss')
     }
   })
 
@@ -201,9 +202,19 @@ describe('HoldingsList', () => {
     renderList('KRW')
     for (const scope of [phone(items()[0]), wide(items()[0])]) {
       expect(named(scope, '평가금액').textContent).toBe('평가금액 1,820,000원')
-      expect(named(scope, '손익')).toHaveTextContent('손익 ▲+364,000원(+25.0%)')
+      expect(named(scope, '손익').textContent?.replace(/\s+/g, ' ').trim()).toBe('손익 ▲+364,000원')
       expect(scope.textContent).not.toContain('$')
     }
+    // CCC: the won rate is the server's (−6.5%, the exchange-rate move included), as its two won prices.
+    expect((phone(items()[2]).querySelector('[data-slot="cost-rate"]') as HTMLElement).textContent?.replace(/\s+/g, ' ').trim()).toBe('평균단가보다 ▼−6.5%')
+  })
+
+  it('leaves the rate out for a misread average cost, keeping the row the same shape', () => {
+    renderList()
+    for (const scope of [phone(items()[1]), wide(items()[1])]) {
+      expect(scope.querySelector('[data-slot="cost-rate"]')?.textContent ?? '').toBe('')
+    }
+    expect(phone(items()[1]).textContent).not.toContain('현재가가 평균단가보다')
   })
 
   it('puts the kind badge and the server line under the name, in neutral grey', () => {
@@ -247,7 +258,6 @@ describe('HoldingsList', () => {
   })
 
   it('gives every phone row the same four lines, whatever the lengths of its numbers', () => {
-    rules.data = LAYOUT_RULE_CHECKS
     renderIn('KRW', <HoldingsList holdings={layoutHoldings()} />)
     const blocks = items().map(phone)
     expect(blocks.length).toBeGreaterThanOrEqual(5)
@@ -270,8 +280,9 @@ describe('HoldingsList', () => {
     const header = within(container.querySelector('[aria-hidden="true"].hidden') as HTMLElement)
     expect(header.getByText(HOLDINGS_TEXT.valueColumn)).toBeInTheDocument()
     expect(header.getByText(HOLDINGS_TEXT.nameColumn)).toBeInTheDocument()
-    expect(header.getByText(HOLDINGS_TEXT.weightColumn)).toBeInTheDocument()
     expect(header.getByText(HOLDINGS_TEXT.costColumn)).toBeInTheDocument()
+    // No weight column any more (plan N): the weight is on the asset page.
+    expect(header.queryByText('비중')).toBeNull()
     expect(header.getByText(HOLDINGS_TEXT.sparkColumn)).toHaveClass('hidden', 'lg:block')
     expect(items()[0].querySelector('polyline')).not.toBeNull()
     expect(items()[1].querySelector('polyline')).toBeNull()
@@ -288,17 +299,13 @@ describe('HoldingsList', () => {
     expect(flagged.querySelector('a a')).toBeNull()
   })
 
-  it('shows only the stop-line chip: trend reviews and 관망 stay on the asset and rules pages', () => {
+  it('shows no rule chip: the stop line is in "지금 확인할 것" and on the asset page (plan N)', () => {
     const { container } = renderList()
-    for (const scope of [phone, wide]) {
-      expect(within(scope(items()[0])).getByText('손절선 아래')).toHaveClass('bg-warn-soft', 'text-warn')
-    }
-    expect(container.textContent).not.toMatch(/관망|그대로 두기|60일 평균 아래|고점에서 내려옴|더 살지 볼 때|추매 검토|팔지 다시 볼 때/)
+    expect(container.textContent).not.toMatch(/손절선|관망|그대로 두기|60일 평균 아래|고점에서 내려옴|더 살지 볼 때|추매 검토|팔지 다시 볼 때/)
+    // No rule-check request either: the mock has no such hook, so calling it would throw.
     cleanup()
-    rules.data = LAYOUT_RULE_CHECKS
     const layout = renderIn('KRW', <HoldingsList holdings={layoutHoldings()} />).container
-    expect(within(layout).getAllByText('손절선 아래')).toHaveLength(2) // CCC, phone and wide
-    expect(layout.textContent).not.toMatch(/관망|그대로 두기|60일 평균 아래|고점에서 내려옴|더 살지 볼 때|추매 검토/)
+    expect(layout.textContent).not.toMatch(/손절선/)
   })
 
   it('keeps the wording rules in everything it writes, tooltips included', () => {
@@ -329,59 +336,35 @@ describe('HoldingsList', () => {
 })
 
 describe('HoldingsCard', () => {
-  it('titles the card and offers a labelled sort on the title line, by weight until changed', () => {
+  it('titles the card and offers a labelled sort on the title line, by value until changed', () => {
     renderCard()
     expect(screen.getByRole('heading', { level: 2, name: '보유 종목' })).toBeInTheDocument()
     const sort = screen.getByRole('radiogroup', { name: '정렬' })
-    expect(within(sort).getAllByRole('radio').map((r) => r.textContent)).toEqual(['비중순', '수익률순', '변동순'])
-    expect(within(sort).getByRole('radio', { name: '비중순' })).toBeChecked()
+    expect(within(sort).getAllByRole('radio').map((r) => r.textContent)).toEqual(['평가금액순', '이익 큰 순', '손실 큰 순'])
+    expect(within(sort).getByRole('radio', { name: '평가금액순' })).toBeChecked()
     expect(order()).toEqual(['/assets/AAA', '/assets/BBB-USD', '/assets/CCC'])
   })
 
-  it('re-orders by return, with the suspicious-cost holding last instead of on top', () => {
+  it('re-orders by the P&L amount either way, with the suspicious-cost holding last', () => {
     renderCard()
-    fireEvent.click(screen.getByRole('radio', { name: '수익률순' }))
+    fireEvent.click(screen.getByRole('radio', { name: '이익 큰 순' }))
     expect(order()).toEqual(['/assets/AAA', '/assets/CCC', '/assets/BBB-USD'])
+    fireEvent.click(screen.getByRole('radio', { name: '손실 큰 순' }))
+    expect(order()).toEqual(['/assets/CCC', '/assets/AAA', '/assets/BBB-USD'])
   })
 
-  it('orders by the return in the currency on screen: the won order is not the dollar order', () => {
+  it('orders by the P&L in the currency on screen: the won order is not the dollar order', () => {
     const pair = [
-      holding({ symbol: 'AAA', name: 'AAA', unrealized_pct: 9, unrealized_pct_krw: 4, weight: 60 }),
-      holding({ symbol: 'CCC', name: 'CCC', unrealized_pct: 5, unrealized_pct_krw: 12, weight: 40 }),
+      holding({ symbol: 'AAA', name: 'AAA', unrealized_pnl: 90, unrealized_pnl_krw: 40_000 }),
+      holding({ symbol: 'CCC', name: 'CCC', unrealized_pnl: 50, unrealized_pnl_krw: 120_000 }),
     ]
     renderIn('USD', <HoldingsCard holdings={pair} />)
-    fireEvent.click(screen.getByRole('radio', { name: '수익률순' }))
+    fireEvent.click(screen.getByRole('radio', { name: '이익 큰 순' }))
     expect(order()).toEqual(['/assets/AAA', '/assets/CCC'])
     cleanup()
     renderIn('KRW', <HoldingsCard holdings={pair} />)
-    fireEvent.click(screen.getByRole('radio', { name: '수익률순' }))
+    fireEvent.click(screen.getByRole('radio', { name: '이익 큰 순' }))
     expect(order()).toEqual(['/assets/CCC', '/assets/AAA'])
-  })
-
-  it('re-orders by the latest move, biggest rise first', () => {
-    renderCard()
-    fireEvent.click(screen.getByRole('radio', { name: '변동순' }))
-    expect(order()).toEqual(['/assets/CCC', '/assets/AAA', '/assets/BBB-USD'])
-  })
-})
-
-describe('HoldingsList rule chip hover text (D-040)', () => {
-  const titles = () => Array.from(document.querySelectorAll('[title]'), (el) => el.getAttribute('title'))
-
-  it('names the default standard before one was chosen, never "내가 정한"', () => {
-    renderList()
-    // The stop-line chip on AAA, in the phone and the wide row.
-    expect(titles()).toEqual(['기본 기준(보통)으로 점검한 결과예요. 예측이 아닙니다.', '기본 기준(보통)으로 점검한 결과예요. 예측이 아닙니다.'])
-  })
-
-  it('says "내가 정한" once a standard was saved, and names nobody while it is unknown', () => {
-    standard.saved = true
-    renderList()
-    expect(new Set(titles())).toEqual(new Set(['내가 정한 규칙의 점검 결과예요. 예측이 아닙니다.']))
-    cleanup()
-    standard.saved = null
-    renderList()
-    expect(new Set(titles())).toEqual(new Set(['규칙 점검 결과예요. 예측이 아닙니다.']))
   })
 })
 
@@ -396,7 +379,7 @@ describe('HoldingsList average cost (user request 2026-12-02)', () => {
     // The wide row says the same names to a screen reader; the eye reads them in the column name.
     expect(slotText(wide(items()[0]), 'avg-cost')).toBe('평균단가 $80.00')
     expect(slotText(wide(items()[0]), 'price')).toBe('현재가 $100.00')
-    expect(HOLDINGS_TEXT.costColumn).toBe(`${HOLDINGS_TEXT.avgCost} · ${HOLDINGS_TEXT.price}`)
+    expect(HOLDINGS_TEXT.costColumn).toBe(`${HOLDINGS_TEXT.avgCost} → ${HOLDINGS_TEXT.price}`)
   })
 
   it("takes the won average cost from the backend (each trade date's rate), never dollars times today's rate", () => {

@@ -169,8 +169,10 @@ def test_check_reports_each_holding_in_its_own_currency(client):
         assert c["weight_room_pt"] is not None and c["weight_room_pt"] >= 0
         assert c["over_cap_pt"] >= 0
         # One sentence for the room under the cap, the engine's, matching the two numbers.
-        assert c["weight_room_ko"] == weight_room_ko(c["weight_room_pt"], c["over_cap_pt"])
-        assert c["weight_room_ko"] and "0.0%포인트" not in c["weight_room_ko"]
+        assert c["weight_room_ko"] == weight_room_ko(
+            c["weight_room_pt"], c["over_cap_pt"], c["weight_pct"]
+        )
+        assert c["weight_room_ko"] and "포인트" not in c["weight_room_ko"]
         assert c["risk_pct_equity"] is not None
         assert c["notes"] == [NO_CASH_NOTE_KO]
         assert c["bars"] > 0 and c["history_error"] is None
@@ -215,8 +217,9 @@ def test_put_refuses_a_short_average_not_shorter_than_the_long_one(client, short
     assert res.status_code == 422
     body = res.json()
     assert body["code"] == "invalid_rule_settings"
+    # Named as the form's fields are, no "이동평균".
     assert body["detail"] == (
-        f"짧은 이동평균 기간({short}일)은 긴 이동평균 기간({long}일)보다 짧아야 해요."
+        f"짧은 평균 가격의 날 수({short})는 긴 평균 가격의 날 수({long})보다 작아야 해요."
     )
     stored = client.get("/api/rules/settings").json()["global"]
     assert (stored["ma_short"], stored["ma_long"]) == (20, 60)
@@ -228,10 +231,10 @@ def test_moving_average_refusal_names_whose_rule_it_is():
     from app.strategy.rules import MovingAverageOrderError
 
     assert _ma_order_ko(MovingAverageOrderError("symbol", 30, 20, "BTC-USD")) == (
-        "BTC 종목 규칙의 짧은 이동평균 기간(30일)은 긴 이동평균 기간(20일)보다 짧아야 해요."
+        "BTC 종목 규칙의 짧은 평균 가격의 날 수(30)는 긴 평균 가격의 날 수(20)보다 작아야 해요."
     )
     assert _ma_order_ko(MovingAverageOrderError("crypto", 60, 60, None)).startswith(
-        "코인 규칙의 짧은 이동평균 기간(60일)"
+        "코인 규칙의 짧은 평균 가격의 날 수(60)"
     )
 
 
@@ -258,5 +261,5 @@ def test_clashing_default_periods_are_a_plain_refusal_not_a_crash(client, monkey
     assert res.status_code != 500, res.text
     if res.status_code == 422:
         assert res.json()["detail"] == (
-            "짧은 이동평균 기간(200일)은 긴 이동평균 기간(20일)보다 짧아야 해요."
+            "짧은 평균 가격의 날 수(200)는 긴 평균 가격의 날 수(20)보다 작아야 해요."
         )

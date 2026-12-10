@@ -21,7 +21,7 @@ const lesson: LessonDetail = {
   sections: [
     { heading_ko: '급등 뒤 매수란', kind: 'fact', paragraphs: ['매수 전 20봉 동안 15% 넘게 오른 뒤 산 거래를 말합니다[1].'], bullets: null, callout_ko: null, route: null },
     { heading_ko: '기다리는 선택지', kind: 'principle', paragraphs: ['급등 뒤에는 기다리는 선택지도 있습니다.'], bullets: ['미리 정한 가격대', '나눠서 사기'], callout_ko: '한 번에 결정하지 않아도 됩니다.', route: null },
-    { heading_ko: '이 앱에서 보는 곳', kind: 'app', paragraphs: ['코치의 습관 점검에서 급등 뒤 매수 건수를 봅니다.'], bullets: null, callout_ko: null, route: '/coach' },
+    { heading_ko: '이 앱에서 보는 곳', kind: 'app', paragraphs: ['코치의 습관 점검에서 급등 뒤 매수 건수를 봅니다.'], bullets: null, callout_ko: null, route: '/learn' },
   ],
   general_example_ko: 'AAA가 3주 만에 크게 상승했다는 소식을 보고 샀다면, 매수 전 20봉의 움직임을 먼저 보는 연습이 됩니다. BBB는 미리 정한 가격대까지 기다린 경우입니다.',
   references: [
@@ -63,7 +63,7 @@ const week: LearnWeek = {
   start: '2026-11-02',
   end: '2026-11-09',
   items: [
-    { kind: 'rule_near_cut', severity: 'soon', title_ko: 'BBB 손절선까지 3.2%', detail_ko: '내가 정한 손절 규칙의 발동가가 가깝습니다.', route: '/rules', date: null, symbol: 'BBB', lesson_id: 'chasing-buys', estimated: false },
+    { kind: 'rule_near_cut', severity: 'soon', title_ko: 'BBB 손절선까지 3.2%', detail_ko: '내가 정한 손절 규칙의 발동가가 가깝습니다.', route: '/assets/BBB', date: null, symbol: 'BBB', lesson_id: 'chasing-buys', estimated: false },
   ],
   stale_symbols: [],
   errors: [],
@@ -137,7 +137,7 @@ describe('Lesson page', () => {
     expect(screen.getByText('이 앱에서는')).toBeInTheDocument()
     expect(screen.getByText('미리 정한 가격대')).toBeInTheDocument()
     expect(screen.getByText('한 번에 결정하지 않아도 됩니다.')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '화면 보기 →' })).toHaveAttribute('href', '/coach')
+    expect(screen.getByRole('link', { name: '화면 보기 →' })).toHaveAttribute('href', '/learn')
     expect(screen.getByRole('link', { name: '참고 자료 1' })).toHaveAttribute('href', '#ref-1')
   })
 
@@ -157,12 +157,12 @@ describe('Lesson page', () => {
     state.week = { data: week }
     renderPage()
     const card = screen.getByRole('heading', { name: '내 기록에서' }).closest('section')!
-    expect(within(card).getByText('봉이 있던 매수 5건 중 2건이 급등 뒤 매수 · 표본 5건')).toBeInTheDocument()
+    expect(within(card).getByText('봉이 있던 매수 5건 중 2건이 급등 뒤 매수 · 기록 5건')).toBeInTheDocument()
     expect(within(card).getByRole('link', { name: 'AAA 보기' })).toHaveAttribute('href', '/assets/AAA')
     expect(within(card).getByRole('link', { name: '거래 2건 보기' })).toHaveAttribute('href', '/transactions')
     expect(within(card).getByText(/이번 주 · BBB 손절선까지 3.2% — 내가 정한 손절 규칙/)).toBeInTheDocument()
     expect(within(card).getByRole('link', { name: 'BBB 보기' })).toHaveAttribute('href', '/assets/BBB')
-    expect(within(card).getByRole('link', { name: '화면 보기' })).toHaveAttribute('href', '/rules')
+    expect(within(card).getByRole('link', { name: '화면 보기' })).toHaveAttribute('href', '/assets/BBB')
     expect(within(card).queryByText(lesson.general_example_ko)).not.toBeInTheDocument()
     // Evidence is never coloured as a gain or a loss.
     expect(card.querySelector('[class*="text-gain"], [class*="text-loss"]')).toBeNull()

@@ -190,9 +190,10 @@ def test_below_ma_counts_consecutive_closes_under_the_long_average():
     miss = evaluate(position(96.0), four, SETTINGS, NO_LIMITS)
     assert hit.status == "cut" and codes(hit) == ["below_ma"]
     assert hit.triggers[0].label_ko == "60일 평균 아래"
-    assert hit.triggers[0].detail == (
-        "최근 5거래일 종가가 60일 평균 가격보다 낮게 머물렀어요(기준 5거래일)"
-    )
+    # The two counts named in plain words, never "(기준 N거래일)".
+    assert hit.triggers[0].detail == "60일 평균 가격 아래로 5거래일째예요 (5거래일 이어지면 알려요)"
+    assert (hit.triggers[0].run_days, hit.triggers[0].need_days) == (5, 5)
+    assert "(기준" not in hit.triggers[0].detail
     assert hit.label_ko == "60일 평균 아래" and hit.chip_ko == "팔지 다시 볼 때"
     assert miss.status == "hold" and "below_ma" not in codes(miss)
     assert hit.levels.ma_long == pytest.approx((55 * 100 + 5 * 90) / 60)
@@ -364,21 +365,34 @@ def test_weight_room_is_the_distance_to_the_cap():
 def test_over_cap_is_reported_and_worded_instead_of_a_clipped_zero():
     under = evaluate(position(100.0, weight=12.0), flat(50), SETTINGS, NO_LIMITS)
     assert (under.weight_room_pt, under.over_cap_pt) == (pytest.approx(8.0), 0.0)
-    assert weight_room_ko(under.weight_room_pt, under.over_cap_pt) == (
-        "최대 비중까지 8.0%포인트 남았어요"
+    # The weight beside the cap, never a gap in "%포인트" (ISSUE-100).
+    assert weight_room_ko(under.weight_room_pt, under.over_cap_pt, 12.0) == (
+        "지금 비중 12.0%예요. 최대 비중은 20%예요"
     )
     over = evaluate(position(100.0, weight=25.0), flat(50), SETTINGS, NO_LIMITS)
     # `weight_room_pt` keeps its old meaning (clipped at 0) for existing callers.
     assert over.weight_room_pt == 0.0 and over.over_cap_pt == pytest.approx(5.0)
-    over_words = weight_room_ko(over.weight_room_pt, over.over_cap_pt)
-    assert over_words == "최대 비중보다 5.0%포인트 많아요"
+    over_words = weight_room_ko(over.weight_room_pt, over.over_cap_pt, 25.0)
+    assert over_words == "지금 비중 25.0%예요. 최대 비중 20%보다 많아요"
     at = evaluate(position(100.0, weight=20.0), flat(50), SETTINGS, NO_LIMITS)
     assert (at.weight_room_pt, at.over_cap_pt) == (0.0, 0.0)
-    assert weight_room_ko(at.weight_room_pt, at.over_cap_pt) == "최대 비중에 딱 닿아 있어요"
+    assert weight_room_ko(at.weight_room_pt, at.over_cap_pt, 20.0) == "최대 비중에 딱 닿아 있어요"
     assert over_cap_pt(position(100.0, weight=20.0, symbol="SPY"), NO_LIMITS) == 0.0
-    assert weight_room_ko(None, 0.0) is None
-    # Never the old clipped "0.0%포인트" for a holding over its cap.
-    assert "0.0%포인트" not in over_words
+    assert weight_room_ko(None, 0.0, 12.0) is None
+    # Without the weight (an older row): the verdict in words only.
+    assert weight_room_ko(8.0, 0.0) == "최대 비중보다 적어요"
+    assert weight_room_ko(0.0, 5.0) == "최대 비중보다 많아요"
+    # Never a clipped "0.0" for a holding over its cap, never "포인트".
+    assert "0.0%" not in over_words and "포인트" not in over_words
+    # Where one decimal would read level with the cap, the weight gets more.
+    assert weight_room_ko(0.04, 0.0, 19.96) == "최대 비중에 딱 닿아 있어요"
+    assert weight_room_ko(0.06, 0.0, 19.94) == "지금 비중 19.9%예요. 최대 비중은 20%예요"
+    assert weight_room_ko(0.0, 0.06, 20.06) == "지금 비중 20.1%예요. 최대 비중 20%보다 많아요"
+    from app.strategy.rules import weight_cap_texts
+
+    assert weight_cap_texts(19.96, 20.0, over=False) == ("19.96", "20")
+    assert weight_cap_texts(20.04, 20.0, over=True) == ("20.04", "20")
+    assert weight_cap_texts(12.5, 12.5, over=True) == ("12.5", "12.5")  # no digits help
 
 
 def test_index_fund_uses_its_own_cap():
@@ -796,7 +810,8 @@ def test_every_rule_sentence_uses_one_name_per_concept():
     assert "추매" not in NO_CASH_NOTE_KO and "추매" not in " ".join(STATUS_LABELS.values())
     assert BLOCK_LABELS["max_position_weight"] == "한 종목 최대 비중"
     target = next(t for t in checks[6].triggers if t.code == "below_target")
-    assert target.detail.endswith("− 5%포인트")
+    # The two weights side by side, never "%포인트" (ISSUE-100).
+    assert target.detail.endswith("보다 5% 이상 적어요") and "포인트" not in target.detail
 
 
 def test_coin_detail_counts_days_and_names_prices_in_the_position_currency():
@@ -1006,3 +1021,17 @@ def test_settings_refuse_reversed_moving_averages_at_startup_without_printing_va
     s = Settings(_env_file=None)
     assert s.rules_ma_short < s.rules_ma_long
     assert Settings(_env_file=None, rules_ma_short=59, rules_ma_long=60).rules_ma_short == 59
+
+
+def test_below_ma_detail_counts_a_coin_in_days_and_names_both_counts():
+    """The run so far and the run the rule waits for, in plain words: "거래일" for a stock,
+    "일" for a coin, never "(기준 N…)" (the screen used to re-read that with a pattern)."""
+    closes = [100.0] * 65 + [90.0] * 7
+    coin = PositionView("CCC-USD", "crypto", 1.0, 100.0, 96.0, 10.0, 0, "USD")
+    check = evaluate(coin, bars(closes), SETTINGS, NO_LIMITS)
+    trigger = next(t for t in check.triggers if t.code == "below_ma")
+    assert trigger.detail == "60일 평균 가격 아래로 7일째예요 (5일 이어지면 알려요)"
+    assert (trigger.run_days, trigger.need_days) == (7, 5)
+    assert "거래일" not in trigger.detail
+    # Other triggers carry no counts.
+    assert all(t.run_days is None for t in check.triggers if t.code != "below_ma")

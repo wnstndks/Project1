@@ -901,7 +901,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get Policy */
+        /**
+         * Get Policy
+         * @description The policy form's data. A stored row that cannot be read answers with the defaults and
+         *     `stored_invalid`, so the form can be drawn and saving it repairs the row (ISSUE-092).
+         */
         get: operations["get_policy_api_coach_policy_get"];
         /** Put Policy */
         put: operations["put_policy_api_coach_policy_put"];
@@ -1553,6 +1557,8 @@ export interface components {
             drift_pt: number | null;
             /** Within Band */
             within_band: boolean | null;
+            /** Target Before Pct */
+            target_before_pct?: number | null;
         };
         /** ClassStatsOut */
         ClassStatsOut: {
@@ -2826,6 +2832,13 @@ export interface components {
             cash_stale: boolean;
             /** Policy Set */
             policy_set: boolean;
+            /**
+             * Stored Invalid
+             * @default false
+             */
+            stored_invalid: boolean;
+            /** Stored Invalid Ko */
+            stored_invalid_ko?: string | null;
         };
         /** PortfolioForecastOut */
         PortfolioForecastOut: {
@@ -2924,6 +2937,20 @@ export interface components {
             presets: components["schemas"]["PresetOut"][];
             /** Drawdown Tolerance Explain Ko */
             drawdown_tolerance_explain_ko: string;
+            /**
+             * Stored Invalid
+             * @default false
+             */
+            stored_invalid: boolean;
+            /** Stored Invalid Ko */
+            stored_invalid_ko?: string | null;
+            /**
+             * Stored Cash Invalid
+             * @default false
+             */
+            stored_cash_invalid: boolean;
+            /** Stored Cash Invalid Ko */
+            stored_cash_invalid_ko?: string | null;
         };
         /** PretradeCountsOut */
         PretradeCountsOut: {
@@ -3038,6 +3065,10 @@ export interface components {
             room_krw: number | null;
             /** Room After Krw */
             room_after_krw: number | null;
+            /** Room Withheld */
+            room_withheld: ("below_stop" | "rebalance_reduce" | "class_over" | "crypto_over_cap") | null;
+            /** Room Withheld Ko */
+            room_withheld_ko: string | null;
             /** Crypto Before Pct */
             crypto_before_pct: number;
             /** Crypto After Pct */
@@ -3809,6 +3840,10 @@ export interface components {
             detail: string;
             /** Kind */
             kind: string;
+            /** Run Days */
+            run_days?: number | null;
+            /** Need Days */
+            need_days?: number | null;
         };
         /**
          * SectionOut

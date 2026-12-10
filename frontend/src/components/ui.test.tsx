@@ -217,17 +217,14 @@ describe('reaching the edge of a card', () => {
   it('is used by the wide tables, with the card padding put back on their outer cells', () => {
     // In code, not in a comment (ui.tsx shows the pattern in its own doc comment).
     const using = sources(src).filter((file) => code(file).some(([line]) => /\$\{CARD_BLEED\}/.test(line)))
-    // Rules (2 tables), coach (tile band, rebalance table), heatmap, import, corporate actions,
-    // forecast scores, projection, transactions, the past-crash rows (plan M-B).
+    // Import, corporate actions, forecast scores, projection, transactions, the past-crash rows
+    // (plan M-B). The rules and coach tables are gone (plan N): "내 기준" draws rows, not tables.
     expect(using.map((file) => relative(src, file).replace(/\\/g, '/')).sort()).toEqual([
       'components/CorporateActions.tsx',
-      'components/CorrelationHeatmap.tsx',
       'components/ForecastPanel.tsx',
       'components/StressCard.tsx',
-      'pages/Coach.tsx',
       'pages/Import.tsx',
       'pages/Projection.tsx',
-      'pages/Rules.tsx',
       'pages/Transactions.tsx',
     ])
     for (const file of using) {

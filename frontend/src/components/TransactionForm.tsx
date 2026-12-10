@@ -171,7 +171,8 @@ export function TransactionForm({ editing, onSubmit, onCancel, pending, error }:
             >
               <option value="">선택</option>
               {crypto.data?.map((c) => (
-                <option key={c.symbol} value={c.symbol}>
+                // An option holds text only: the whole option is marked as carrying a company name.
+                <option key={c.symbol} value={c.symbol} data-company-name="">
                   {displaySymbol(c.symbol)} · {c.name}
                 </option>
               ))}

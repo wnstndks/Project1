@@ -193,9 +193,9 @@ def test_no_term_failed_to_load():
     assert GLOSSARY_LOAD_ERRORS == {}
 
 
-def test_thirty_nine_terms_with_unique_kebab_ids():
+def test_forty_terms_with_unique_kebab_ids():
     ids = [t.id for t in ALL_TERMS]
-    assert len(ids) == 39
+    assert len(ids) == 40
     assert len(set(ids)) == len(ids)
     assert all(ID_RE.match(i) for i in ids)
     assert list(GLOSSARY) == ids
@@ -604,3 +604,45 @@ def test_recovery_card_counts_from_the_peak_like_the_stress_card():
     assert "고점 날부터" in term.body_ko
     assert "약 7년 2개월" in term.body_ko and "약 5년 6개월" in term.body_ko
     assert "배당을 뺀 가격" in term.body_ko
+
+
+# --- screens that were renamed or removed (plan N, ISSUE-105/106) ---------------------------------
+# Same list as the lessons (`test_learn_content.OLD_SCREEN_NAMES`): a card must not send the reader
+# to a screen that is gone, and "총자산"/"투자금" (two meanings) are not names or search words.
+
+
+@each_term
+def test_terms_do_not_name_old_screens(term: Term):
+    from tests.test_learn_content import old_screen_names_in
+
+    for text in (*iter_strings(term), *term.aliases):
+        assert old_screen_names_in(text) == [], text
+
+
+def test_two_meaning_money_words_are_not_search_words():
+    """The word "투자금" meant both the money put in and today's value (ISSUE-106): no card."""
+    assert find_term("투자금") is None
+    assert find_term("총자산") is None
+    assert find_term("원금") is GLOSSARY["principal"]
+
+
+# --- home's "지금까지" (total P&L) ----------------------------------------------------------------
+# `services/portfolio.summary`: total_pnl(_krw) = unrealized + realized + dividends (after
+# withholding); the FX part (`_fx_pnl_krw`) is inside the unrealized part, not a fourth term.
+
+
+def test_total_pnl_card_is_found_by_the_home_figure_name():
+    term = GLOSSARY["total-pnl"]
+    assert term.name_ko == "지금까지 손익"
+    assert find_term("지금까지") is term
+    assert find_term("총 수익") is term
+    assert find_term("총수익") is term
+    assert term.example_kind is None
+
+
+def test_total_pnl_card_states_the_three_parts_and_fx_inside_unrealized():
+    body = GLOSSARY["total-pnl"].body_ko
+    assert "'평가손익 + 실현손익 + 배당'" in body
+    assert "평가손익 안에" in body and "네 번째로 더하지는 않습니다" in body
+    assert "원천징수를 뺀" in body
+    assert "양도세는 빠져" in body

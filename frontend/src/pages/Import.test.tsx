@@ -1,8 +1,9 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { AuthSession, ImportCommit, ImportPreview, ImportPreviewRow, ImportStatus, ManualImport } from '../api/client'
+import { IMPORTED_STATE_KEY } from '../lib/home'
 import { estimatedDate } from '../lib/importDates'
 import { SessionProvider } from '../lib/session'
 import { Import } from './Import'
@@ -231,12 +232,18 @@ describe('Import page: "대략 언제 샀어요?" and the page after it', () => 
   })
   afterEach(cleanup)
 
-  const renderWithWelcome = () =>
+  /** Home, saying whether it was reached from the import (the state its one-time note reads). */
+  function HomeProbe() {
+    const state = useLocation().state as Record<string, unknown> | null
+    return <p>home page{state?.[IMPORTED_STATE_KEY] === true ? ' (from import)' : ''}</p>
+  }
+  // Since plan N an import lands on home (its value history), not on "/welcome".
+  const renderWithHome = () =>
     render(
       <MemoryRouter initialEntries={['/import']}>
         <Routes>
           <Route path="/import" element={<Import />} />
-          <Route path="/welcome" element={<p>welcome page</p>} />
+          <Route path="/" element={<HomeProbe />} />
         </Routes>
       </MemoryRouter>,
     )
@@ -265,38 +272,38 @@ describe('Import page: "대략 언제 샀어요?" and the page after it', () => 
     expect(screen.queryByText(/고르면 기록할 수 있어요/)).toBeNull()
   })
 
-  it('records a rough pick as an estimated buy date and lands on the summary page', async () => {
-    renderWithWelcome()
+  it('records a rough pick as an estimated buy date and lands on home, marked as from the import', async () => {
+    renderWithHome()
     addStock('AAA', '3', '50')
     const group = screen.getByRole('group', { name: '대략 언제 샀어요?' })
     fireEvent.click(within(group).getByRole('button', { name: '3개월쯤' }))
     expect(within(group).getByRole('button', { name: '3개월쯤' })).toHaveAttribute('aria-pressed', 'true')
     expect(within(group).getByRole('button', { name: '모름(오늘)' })).toHaveAttribute('aria-pressed', 'false')
     fireEvent.click(screen.getByRole('button', { name: '1개 종목 기록하기' }))
-    expect(await screen.findByText('welcome page')).toBeInTheDocument()
+    expect(await screen.findByText('home page (from import)')).toBeInTheDocument()
     expect(commitMutate).toHaveBeenCalledTimes(1)
     expect(commitMutate.mock.calls[0][0]).toMatchObject({ trade_date: estimatedDate('quarter'), date_estimated: true })
   })
 
   it('does not mark "모름(오늘)" as an estimate, nor a date typed in', async () => {
-    renderWithWelcome()
+    renderWithHome()
     addStock('AAA', '3', '50')
     fireEvent.click(screen.getByRole('button', { name: '모름(오늘)' }))
     fireEvent.click(commitButton())
-    expect(await screen.findByText('welcome page')).toBeInTheDocument()
+    expect(await screen.findByText('home page (from import)')).toBeInTheDocument()
     expect(commitMutate.mock.calls[0][0]).toMatchObject({ trade_date: estimatedDate('unknown'), date_estimated: false })
     cleanup()
     commitMutate.mockClear()
-    renderWithWelcome()
+    renderWithHome()
     addStock('AAA', '3', '50')
     fireEvent.change(screen.getByLabelText(/정확한 날짜를 알면/), { target: { value: '2026-03-02' } })
     fireEvent.click(commitButton())
-    expect(await screen.findByText('welcome page')).toBeInTheDocument()
+    expect(await screen.findByText('home page (from import)')).toBeInTheDocument()
     expect(commitMutate.mock.calls[0][0]).toMatchObject({ trade_date: '2026-03-02', date_estimated: false })
   })
 
   it('asks stocks and coins separately and records both in one request, each row with its own date', async () => {
-    renderWithWelcome()
+    renderWithHome()
     addStock('AAA', '3', '50')
     addCoin('BTC-USD', '0.01')
     const stocks = screen.getByRole('group', { name: '주식은 대략 언제 샀어요?' })
@@ -307,7 +314,7 @@ describe('Import page: "대략 언제 샀어요?" and the page after it', () => 
     expect(commitButton()).toHaveAccessibleDescription('코인은 언제 샀는지 고르면 기록할 수 있어요. 모르면 "모름(오늘)"을 고르세요.')
     fireEvent.click(within(coins).getByRole('button', { name: '최근 한 달쯤' }))
     fireEvent.click(commitButton())
-    expect(await screen.findByText('welcome page')).toBeInTheDocument()
+    expect(await screen.findByText('home page (from import)')).toBeInTheDocument()
     // One request, all or nothing: each row carries its own group's date.
     expect(commitMutate).toHaveBeenCalledTimes(1)
     const sent = commitMutate.mock.calls[0][0]
@@ -320,7 +327,7 @@ describe('Import page: "대략 언제 샀어요?" and the page after it', () => 
   it('keeps every row on screen when the one request is refused: nothing went in', () => {
     commits.fail = true
     try {
-      renderWithWelcome()
+      renderWithHome()
       addStock('AAA', '3', '50')
       addCoin('BTC-USD', '0.01')
       fireEvent.click(within(screen.getByRole('group', { name: '주식은 대략 언제 샀어요?' })).getByRole('button', { name: '모름(오늘)' }))
@@ -328,7 +335,7 @@ describe('Import page: "대략 언제 샀어요?" and the page after it', () => 
       fireEvent.click(commitButton())
       expect(commitMutate).toHaveBeenCalledTimes(1)
       expect(screen.getByRole('alert')).toHaveTextContent('기록하지 못했어요')
-      expect(screen.queryByText('welcome page')).toBeNull()
+      expect(screen.queryByText(/home page/)).toBeNull()
       expect(screen.queryByText(/기록했어요/)).toBeNull()
       expect(screen.getByRole('checkbox', { name: 'AAA 가져오기' })).toBeChecked()
       expect(screen.getByRole('checkbox', { name: 'Bitcoin 가져오기' })).toBeChecked()

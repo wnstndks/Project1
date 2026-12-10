@@ -150,7 +150,12 @@ class GlossaryService:
     def _concentration(self, term_id: str, holdings: list[Holding]) -> Mine:
         top = max(holdings, key=lambda h: h.weight)
         lines = [TOP_WEIGHT_KO.format(symbol=_display(top.symbol), pct=f"{float(top.weight):.0f}")]
-        cap = self.coach.get_policy().get("max_position_weight_pct")
+        try:
+            cap = self.coach.get_policy().get("max_position_weight_pct")
+        except DomainError as exc:
+            # A stored policy that cannot be read: the example goes without the cap line.
+            log.warning("glossary concentration example without the cap: %s", exc)
+            cap = None
         if cap is not None:
             lines.append(CAP_KO.format(cap=f"{float(cap):g}"))
         return Mine(term_id, "concentration", True, tuple(lines), None, None)

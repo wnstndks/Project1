@@ -3,7 +3,9 @@ import { Navigate, useLocation } from 'react-router-dom'
 
 import { useAuthSession, useLogin } from '../api/hooks'
 import { Card, ErrorBox } from '../components/ui'
+import { BrandLogo, Wordmark } from '../components/Wordmark'
 import { AUTH_TEXT, loginErrorMessage, nextPath } from '../lib/auth'
+import { BRAND } from '../lib/brand'
 import { NAV_TEXT } from '../lib/nav'
 import { isGuestRoom } from '../lib/session'
 
@@ -47,11 +49,15 @@ export function Login() {
   return (
     <main className="mx-auto flex min-h-screen max-w-sm flex-col justify-center px-4 py-10">
       <Card>
-        <div className="flex items-center gap-2">
-          <img src={NAV_TEXT.logoSrc} alt="" aria-hidden="true" width={28} height={28} className="size-7 shrink-0" />
+        <div className="flex items-center gap-2.5">
+          <BrandLogo size={36} className="size-9" />
           <div>
-            <p className="text-[15px] leading-tight font-bold text-ink">{NAV_TEXT.brand}</p>
-            <p className="text-[13px] leading-tight text-muted">{NAV_TEXT.tagline}</p>
+            <p className="text-[20px] leading-tight text-ink">
+              <Wordmark />
+            </p>
+            <p className="mt-0.5 text-[13px] leading-snug text-muted">
+              {BRAND.nameKo} · {NAV_TEXT.tagline}
+            </p>
           </div>
         </div>
         <h1 className="mt-4 text-[20px] font-bold text-ink">{AUTH_TEXT.loginTitle}</h1>

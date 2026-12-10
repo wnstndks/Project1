@@ -5,7 +5,7 @@
 #   .\scripts\precommit.ps1 -SkipBackend    백엔드 단계(pytest·ruff·shifted_clock) 건너뜀
 #   .\scripts\precommit.ps1 -SkipFrontend   프론트 단계(tsc·vitest·oxlint·build·gen:api) 건너뜀
 #   .\scripts\precommit.ps1 -Screens        화면 자동 점검도 돌림(5173 개발 서버가 떠 있어야 함)
-# 순서: 1 저장소 위생 → 2 실제 보유 티커·비밀 형태 → 3 백엔드 → 4 프론트 → 5 화면(-Screens).
+# 순서: 1 저장소 위생(금지 파일·루트의 새 파일·docs/dev/ISSUES.md 절 구조) → 2 실제 보유 티커·비밀 형태 → 3 백엔드 → 4 프론트 → 5 화면(-Screens).
 # 검사 로직(1·2단계)은 backend/scripts/precommit_scan.py(표준 라이브러리만)에 있다. 걸린 곳은
 # 파일:줄만 찍고 티커·비밀 글자는 찍지 않는다. 실제 장부는 읽기 전용으로만 연다.
 # 로그·화면 캡처는 저장소 밖(시스템 임시 폴더)에만 쓴다. 저장소 파일은 gen:api가 스키마를 다시
@@ -145,7 +145,7 @@ if ($SkipFrontend) {
     Add-Skipped '4 프론트' '-SkipFrontend'
 } else {
     Invoke-Step -Step '4a tsc -b' -Dir $frontend -LogName 'tsc.log' -CommandLine 'npx tsc -b' `
-        -Key { param($l) $n = @($l | Where-Object { $_ -match 'error TS\d+' }).Count; "타입 오류 $n개" }
+        -Key { param($l) $n = @($l | Where-Object { $_ -match 'error TS\d+' }).Count; "타입 오류 ${n}개" }
     Invoke-Step -Step '4b vitest' -Dir $frontend -LogName 'vitest.log' -CommandLine 'npx vitest run' `
         -Key { param($l) Find-LastMatch $l '^\s*Tests\s+' }
     Invoke-Step -Step '4c oxlint' -Dir $frontend -LogName 'oxlint.log' -CommandLine 'npx oxlint' `

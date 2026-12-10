@@ -6,6 +6,7 @@ import { useAuthSession } from './api/hooks'
 import { BackLink, PrimaryNav, SearchBox } from './components/AppNav'
 import { GlossaryProvider } from './components/GlossaryProvider'
 import { SegmentedControl } from './components/ui'
+import { BrandLogo, Wordmark } from './components/Wordmark'
 import { AUTH_TEXT, loginPath } from './lib/auth'
 import { useCurrency } from './lib/currency'
 import { backLinkOf, CURRENCY_OPTIONS, footerOf, NAV_TEXT } from './lib/nav'
@@ -90,15 +91,16 @@ function Shell({ session }: { session: AuthSession | null }) {
           {AUTH_TEXT.demoBanner}
         </p>
       )}
-      <header className="border-b border-line bg-surface">
+      {/* The top bar is the page colour (mint breath, 2026-12-04): one surface with the page below. */}
+      <header className="border-b border-line bg-page">
         <div className="mx-auto flex max-w-2xl items-center gap-3 px-4 py-2 lg:max-w-6xl lg:gap-6 lg:py-3">
           <Link
             to="/"
-            className="inline-flex shrink-0 items-center gap-1.5 rounded-md text-[17px] font-bold whitespace-nowrap text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-md text-[17px] whitespace-nowrap text-ink focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
-            {/* The mark is decoration: the link's name stays the brand text alone. */}
-            <img src={NAV_TEXT.logoSrc} alt="" aria-hidden="true" width={22} height={22} className="size-[22px] shrink-0" />
-            {NAV_TEXT.brand}
+            {/* The mark is decoration: the link's name is the brand name alone ("Know Money"). */}
+            <BrandLogo size={22} className="size-[22px]" />
+            <Wordmark />
           </Link>
           <PrimaryNav pathname={pathname} />
           <SearchBox />

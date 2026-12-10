@@ -104,7 +104,7 @@ QUIZ = (
         "분산은 손실의 폭을 줄일 뿐 없애지 않습니다.",
     ),
     Question(
-        "이 앱의 코치 페이지가 보여 주는 것은?",
+        "이 앱의 배우기가 보여 주는 것은?",
         ("습관", "주문", "뉴스", "환율"),
         0,
         "앱 설명입니다.",
@@ -117,7 +117,7 @@ def make_sections(pad: int) -> tuple[Section, ...]:
     paragraphs = ("첫 단락입니다.",) + (("가" * pad,) if pad > 0 else ())
     fact = Section("사실", "fact", paragraphs)
     principle = Section("원칙", "principle", ("둘째 단락입니다.",))
-    app = Section("앱", "app", ("셋째 단락입니다.",), route="/coach")
+    app = Section("앱", "app", ("셋째 단락입니다.",), route="/learn")
     return (fact, principle, app)
 
 
@@ -537,8 +537,8 @@ def test_app_section_requires_route():
     with pytest.raises(ValueError):
         Section("앱", "app", ("이 앱에서는.",))
     with pytest.raises(ValueError):
-        Section("앱", "app", ("이 앱에서는.",), route="coach")
-    assert Section("앱", "app", ("이 앱에서는.",), route="/coach").route == "/coach"
+        Section("앱", "app", ("이 앱에서는.",), route="learn")
+    assert Section("앱", "app", ("이 앱에서는.",), route="/learn").route == "/learn"
 
 
 def test_tax_figure_needs_footnote_with_dated_note():
@@ -679,7 +679,8 @@ def test_past_crashes_app_section_points_at_the_card():
 
     lesson = LESSONS["past-booms-and-busts"]
     app_sections = [s for s in lesson.sections if s.kind == "app"]
-    assert [s.route for s in app_sections] == ["/my-standard"]
+    # The card moved from "내 기준" to "내 돈 자세히 › 흔들림" (plan N).
+    assert [s.route for s in app_sections] == ["/portfolio?tab=swing"]
     assert any(f"'{TITLE_KO}'" in t for t in app_sections[0].texts())
     assert any(TITLE_KO in q.prompt_ko for q in lesson.quiz)
 
@@ -716,8 +717,8 @@ def test_past_crashes_figures_are_cited_to_dated_sources():
 OLD_HABIT_LABELS = {
     "정한 규칙 어기기": "rule_breaking",
 }
-# Lessons quote a habit as "공부 페이지의 '<label>' 항목".
-HABIT_QUOTE_PATTERN = re.compile(r"공부 페이지의 '([^']+)' 항목")
+# Lessons quote a habit as "배우기의 '<label>' 항목" (the tab's name; "공부 페이지" is gone).
+HABIT_QUOTE_PATTERN = re.compile(r"배우기의 '([^']+)' 항목")
 
 
 @each_lesson
@@ -751,9 +752,9 @@ def test_stop_loss_lesson_quotes_the_current_rule_breaking_label():
 # Someone who never saved a standard (`GET /api/coach/presets` → `saved=false`) reads the same
 # lessons and term cards; the app checks them against the default standard ("보통"). Static
 # content cannot tell the two readers apart, so it never says the reader set anything: "내가
-# 정한", "내가 저장한", "내 정책", "내 규칙". The menu title "내 규칙 점검" is a screen name and
-# stays allowed.
-OWNED_STANDARD_RE = re.compile(r"내가 정한|내가 저장한|내 정책|내 규칙(?! 점검)")
+# 정한", "내가 저장한", "내 정책", "내 규칙". The menu title "내 규칙 점검" was the one exception;
+# that screen is gone (plan N, ISSUE-105), so the exception is gone too.
+OWNED_STANDARD_RE = re.compile(r"내가 정한|내가 저장한|내 정책|내 규칙")
 
 
 @each_lesson
@@ -772,18 +773,72 @@ def test_glossary_does_not_assume_the_reader_set_a_standard():
             assert not OWNED_STANDARD_RE.search(text), (term.id, text)
 
 
-def test_owned_standard_pattern_catches_each_phrase_and_allows_the_screen_name():
+def test_owned_standard_pattern_catches_each_phrase():
     for owned in (
         "내가 정한 규칙의 점검 결과",
         "내가 저장한 규칙을 점검합니다",
         "리밸런싱 표는 내 정책과 지금의 차이",
         "내 규칙을 저장하면",
         "내 규칙.",
+        "전체 화면의 '내 규칙 점검'에서 봅니다.",
     ):
         assert OWNED_STANDARD_RE.search(owned), owned
     for neutral in (
-        "전체 화면의 '내 규칙 점검'에서 봅니다.",
         "정해 둔 규칙(고르지 않았으면 기본 기준)의 점검 결과",
         "미리 정해 둔 손절선",
     ):
         assert not OWNED_STANDARD_RE.search(neutral), neutral
+
+
+# --- screens that were renamed or removed (plan N, ISSUE-105/106) ---------------------------------
+# A lesson or term card naming one of these sends the reader looking for a screen, a list or a
+# field that no longer exists, or uses a word with two meanings. Now: "내 돈 자세히" (탭: 성과·구성·
+# 흔들림·앞으로), home's "지금 확인할 것" (the one list of things to check), "배우기" (the tab),
+# "내 기준" (세부 조정·비중 맞추기), the asset page's "기준으로 보면" card and its "손절 시 손실"
+# row. "총 자산" (with a space) is home's name for today's value of what I hold and "투자원금" the
+# money put in; "총자산" (the coach's old name, cash included) and "투자금" (used for both) are
+# gone (the front end refuses them too, `frontend/src/lib/sourceWords.test.ts`).
+OLD_SCREEN_NAMES = (
+    "내 자산 자세히",
+    "이번 주 목록",
+    "이번 주 볼 것",
+    "공부 페이지",
+    "공부 화면",
+    "배우기 화면",
+    "코치 화면",
+    "코치 페이지",
+    "규칙 화면",
+    "규칙 페이지",
+    "내 규칙 점검",
+    "손절 시 손실액",
+    "총자산",
+    "투자금",
+    # Home's "지금까지" is the term card "지금까지 손익" (`total-pnl`); "총손익" names no screen.
+    "총손익",
+    "총 손익",
+)
+
+
+def old_screen_names_in(text: str) -> list[str]:
+    return [old for old in OLD_SCREEN_NAMES if old in text]
+
+
+@each_lesson
+def test_lessons_do_not_name_old_screens(lesson: Lesson):
+    for text in iter_strings(lesson):
+        assert old_screen_names_in(text) == [], text
+
+
+def test_old_screen_names_are_caught_and_current_names_are_not():
+    for old in OLD_SCREEN_NAMES:
+        assert old_screen_names_in(f"이 앱의 {old}에서 봅니다.") == [old], old
+    for current in (
+        "'내 돈 자세히' 구성 탭의 '김치 프리미엄' 카드",
+        "홈의 '지금 확인할 것'",
+        "배우기의 '한 곳에 몰림' 항목",
+        "종목 화면 '기준으로 보면' 카드의 '손절 시 손실'",
+        "총 자산(가진 종목의 지금 가치)",
+        "투자원금",
+        "이번 주 실적 발표가 있어요",
+    ):
+        assert old_screen_names_in(current) == [], current

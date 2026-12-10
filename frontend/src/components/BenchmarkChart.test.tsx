@@ -74,18 +74,20 @@ describe('BenchmarkChart', () => {
   it('lists my line and only the selected benchmarks in the legend, in order', () => {
     renderChart(['SPY'])
     const legend = screen.getByRole('list', { name: '범례' })
-    expect(legend).toHaveTextContent('내 자산')
+    // My line has home's name for the same figure (plan N principle 2).
+    expect(legend).toHaveTextContent('총 자산')
+    expect(legend).not.toHaveTextContent('내 자산')
     expect(legend).toHaveTextContent('SPY')
     expect(legend).toHaveTextContent('S&P 500 ETF')
     expect(legend).not.toHaveTextContent('ARKK')
+    // No amount in the legend: the last values are home's (ISSUE-104).
+    expect(legend.textContent).not.toMatch(/\$|원|만/)
   })
 
-  it('writes each line’s ticker and last value at its end, kept apart even when the lines end close', () => {
+  it('writes each line’s name, and no amount, at its end, kept apart even when the lines end close', () => {
     const { container } = renderChart(['SPY', 'ARKK'])
     const labels = Array.from(container.querySelectorAll('g[aria-hidden="true"] text'))
-    expect(labels.map((t) => t.textContent)).toEqual(
-      expect.arrayContaining(['내 자산 $1.2K', 'SPY $1K', 'ARKK $1K']),
-    )
+    expect(labels.map((t) => t.textContent)).toEqual(expect.arrayContaining(['총 자산', 'SPY', 'ARKK']))
     expect(labels).toHaveLength(3)
     // SPY (1020) and ARKK (1021) end a pixel apart; the labels are pushed to the minimum gap.
     const ys = labels.map((t) => Number(t.getAttribute('y'))).sort((a, b) => a - b)
@@ -93,9 +95,10 @@ describe('BenchmarkChart', () => {
     expect(ys[2] - ys[1]).toBeGreaterThanOrEqual(14)
   })
 
-  it('switches values to won without recomputing them', () => {
+  it('prints no last value outside the tooltip, in won too (ISSUE-104)', () => {
     const { container } = renderChart(['SPY'], 'KRW')
     const labels = Array.from(container.querySelectorAll('g[aria-hidden="true"] text')).map((t) => t.textContent)
-    expect(labels).toEqual(expect.arrayContaining(['내 자산 160만', 'SPY 142만']))
+    expect(labels).toEqual(expect.arrayContaining(['총 자산', 'SPY']))
+    for (const l of labels) expect(l).not.toMatch(/\d/)
   })
 })

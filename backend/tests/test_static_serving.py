@@ -26,7 +26,7 @@ from app.security.policy import DEFAULT_CONTENT_SECURITY_POLICY
 from app.services.market_data import QuoteCache
 
 INDEX_HTML = (
-    '<!doctype html><html lang="ko"><head><title>Fondly</title>'
+    '<!doctype html><html lang="ko"><head><title>Know Money</title>'
     '<script src="/theme-init.js"></script>'
     '<script type="module" src="/assets/index-AbCd1234.js"></script>'
     '<link rel="stylesheet" href="/assets/index-Xy_Z-987.css"></head>'
@@ -501,7 +501,7 @@ def test_the_demo_ticker_guard_still_guards_the_api_next_to_the_frontend(db, pro
 def test_the_app_icons_and_manifest_are_files_with_their_types(site, dist, name, media_type):
     """What frontend/public adds for the app's name and icons (the tab icon, the phone's home
     screen icon, the install manifest) is served as itself, never as the page."""
-    body = b'{"name": "Fondly"}' if name.endswith(".webmanifest") else b"\x89PNG\r\n\x1a\n"
+    body = b'{"name": "Know Money"}' if name.endswith(".webmanifest") else b"\x89PNG\r\n\x1a\n"
     (dist / name).write_bytes(body)
     res = site.get(f"/{name}")
     assert res.status_code == 200, name

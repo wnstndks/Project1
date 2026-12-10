@@ -143,7 +143,7 @@
   - `app/strategy/` 구조: signals, s1, risk, execution, paper, backtest, baselines, evaluation, assess.
 
 ## 직접 실행해야 하는 일
-- [ ] 앱 이름 "Fondly" 상표 확인 (2026-12-03 결정) — 다른 사람에게 공개·판매하기 전에 특허청 KIPRIS(kipris.or.kr)와 해외(미국 USPTO 등)에서 같은·비슷한 이름이 금융·앱 분류(제9·36류)에 등록돼 있는지 직접 확인한다. 도메인·앱스토어 이름도 함께 본다.
+- [ ] 앱 이름 "Know Money(노머니)" 상표 확인 (2026-12-03 작업 이름으로 결정, Fondly에서 바꿈) — 다른 사람에게 공개·판매하기 전에 **변리사 확인**. 이유: AIG가 금융(보험) 분류에 "WE KNOW MONEY" 상표를 갖고 있고, 영국에 "Know Your Money"(NerdWallet 인수)가 있었다. 특허청 KIPRIS(kipris.or.kr)·미국 USPTO에서 제9류(앱)·36류(금융)·41류(교육)를 본다. knowmoney.com은 이미 등록돼 있어 다른 도메인(.app 등)을 확인한다. 안 되면 같은 결의 후보 Know Rush(노러시)·Know Worries(노워리즈)가 있다(조사 메모: 세션 스크래치 `naming/notes.txt`).
 - [ ] (필요할 때) 사진 읽기 켜기 — 가져오기 화면이 "사진 읽기가 아직 준비되지 않았어요"라고 할 때 (2026-12-03, ISSUE-087)
   - 화면은 누구에게나 쉬운 한 문장만 보이므로 설정 방법은 여기에 둔다.
   - 어느 방식으로 읽는지는 `backend/.env`의 사진 읽기 방식 설정이 정한다(설정 이름과 값은 `backend/.env.example`에 적혀 있다). 서버 로그(`backend/.dev-backend.log`)에 준비되지 않은 이유가 남는다.

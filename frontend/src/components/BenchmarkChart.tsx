@@ -17,7 +17,9 @@ import {
   benchmarkLabel,
   benchmarkStyle,
   buildBenchmarkRows,
+  dateTicks,
   lastValues,
+  MINE_LABEL,
   MINE_STYLE,
   spreadLabels,
   type BenchmarkRow,
@@ -27,32 +29,38 @@ import { Swatch } from './ui'
 
 type SeriesSpec = { key: string; label: string; color: string; dash?: string }
 
-/** Room on the right for the value written at the end of each line. */
-const LABEL_MARGIN = 72
+/**
+ * Room on the right for the name written at the end of each line ("총 자산" at 11px, about 40px).
+ * No amount there: the last values are home's total and its S&P500 line (plan N: one place each,
+ * ISSUE-104), so the chart writes names only and the amounts live in the tooltip.
+ */
+const LABEL_MARGIN = 56
 const LABEL_GAP = 14
 
 /**
  * My portfolio value (filled area) beside each selected benchmark bought and sold with the same
  * won flows on the same days. Every line is identified three ways: color, dash pattern and the
- * ticker + last value written at its end, so none relies on color alone. No Y axis: the end labels
- * and tooltip carry the numbers.
+ * name written at its end, so none relies on color alone. No Y axis and no amount at the line ends:
+ * the tooltip carries the numbers of the day pointed at.
  */
 export function BenchmarkChart({ data, selected }: { data: Benchmark; selected: string[] }) {
-  const { pick, format, compact } = useMoney()
+  const { pick, format } = useMoney()
   const shown = data.benchmarks.filter((b) => selected.includes(b.symbol))
   const rows = buildBenchmarkRows(data.mine, shown, pick)
   const series: SeriesSpec[] = [
-    { key: 'mine', label: '내 자산', color: `var(${MINE_STYLE.cssVar})` },
+    { key: 'mine', label: MINE_LABEL, color: `var(${MINE_STYLE.cssVar})` },
     ...shown.map((b) => {
       const s = benchmarkStyle(b.symbol)
       return { key: b.symbol, label: benchmarkLabel(b.symbol), color: `var(${s.cssVar})`, dash: s.dash }
     }),
   ]
   const names = new Map(data.benchmarks.map((b) => [b.symbol, b.name_ko]))
+  // One label per day or month, never the same one twice (ISSUE-100).
+  const axis = dateTicks(rows.map((r) => r.date))
 
   return (
     <div>
-      <ul className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-ink-2" aria-label="범례">
+      <ul className="mb-2 flex flex-wrap gap-x-4 gap-y-1 text-[13px] text-ink-2" aria-label="범례">
         {series.map((s) => (
           <li key={s.key} className="flex items-center gap-1.5">
             <Swatch color={s.color} dashed={s.dash !== undefined} />
@@ -69,8 +77,9 @@ export function BenchmarkChart({ data, selected }: { data: Benchmark; selected: 
               tickLine={false}
               axisLine={false}
               tick={{ fill: 'var(--muted)', fontSize: 11 }}
-              tickFormatter={(d: string) => d.slice(2, 7).replace('-', '.')}
-              minTickGap={40}
+              ticks={axis.ticks}
+              interval={0}
+              tickFormatter={axis.label}
             />
             <YAxis hide domain={['auto', 'auto']} />
             <Tooltip
@@ -102,7 +111,7 @@ export function BenchmarkChart({ data, selected }: { data: Benchmark; selected: 
                 isAnimationActive={false}
               />
             ))}
-            <EndLabels rows={rows} series={series} format={compact} />
+            <EndLabels rows={rows} series={series} />
           </ComposedChart>
         </ResponsiveContainer>
       </div>
@@ -111,10 +120,10 @@ export function BenchmarkChart({ data, selected }: { data: Benchmark; selected: 
 }
 
 /**
- * Ticker and last value at the end of each line, nudged apart so they never overlap. Rendered
+ * The line's name at its end, nudged apart so they never overlap; no amount (ISSUE-104). Rendered
  * inside the chart so it can use the axis scales; the chart's right margin leaves it room.
  */
-function EndLabels({ rows, series, format }: { rows: BenchmarkRow[]; series: SeriesSpec[]; format: (v: number) => string }) {
+function EndLabels({ rows, series }: { rows: BenchmarkRow[]; series: SeriesSpec[] }) {
   const xScale = useXAxisScale()
   const yScale = useYAxisScale()
   const plot = usePlotArea()
@@ -135,11 +144,8 @@ function EndLabels({ rows, series, format }: { rows: BenchmarkRow[]; series: Ser
       {placed.map((l) => {
         const s = series.find((x) => x.key === l.key)
         return (
-          <text key={l.key} x={l.x + 6} y={l.y} dominantBaseline="middle" fontSize={11} fill="var(--ink-2)">
-            <tspan fill={s?.color} fontWeight={600}>
-              {s?.label}
-            </tspan>{' '}
-            {format(l.value)}
+          <text key={l.key} x={l.x + 6} y={l.y} dominantBaseline="middle" fontSize={11} fill={s?.color} fontWeight={600}>
+            {s?.label}
           </text>
         )
       })}

@@ -434,6 +434,7 @@ def check(symbol: str, status: str = "hold", **over) -> dict:
         "cut_distance_pct": -20.0,
         "add_distance_pct": None,
         "weight_room_pt": 10.0,
+        "weight_pct": 10.0,
     }
     row.update(over)
     return row
@@ -476,12 +477,15 @@ def test_build_watch_orders_by_severity_date_symbol_and_applies_the_boundaries()
     assert all(isinstance(i, WatchItem) for i in items)
     near_cut = items[2]
     assert near_cut.symbol == "AAA" and near_cut.title_ko == "AAA 손절선까지 5.0%"
-    assert near_cut.severity == "soon" and near_cut.route == "/rules"
+    # The rules page is gone (plan N): a holding's item opens its asset page.
+    assert near_cut.severity == "soon" and near_cut.route == "/assets/AAA"
+    assert items[4].route == "/assets/AAA"
     assert items[3].title_ko == "BBB 추가 매수 가격까지 2.0%"
     earnings = items[4]
     assert earnings.date == d + timedelta(days=2) and earnings.estimated is True
     assert earnings.lesson_id == "earnings-week" and earnings.symbol == "AAA"
-    assert items[5].title_ko == "AAA 한 종목 최대 비중까지 1.5%포인트"
+    # The weight beside the cap (default weight 10.0 + room 1.5), never "%포인트" (ISSUE-100).
+    assert items[5].title_ko == "AAA 비중 10.0% · 한 종목 최대 비중 11.5%"
     assert items[5].severity == "setup"
     assert items[6].date == d + timedelta(days=5) and items[6].route is None
     assert items[1].title_ko == "확인이 필요한 배당·액면분할 2건"
@@ -519,6 +523,10 @@ def test_build_watch_names_stop_by_below_stop_and_coins_by_their_short_name():
     assert stale.detail_ko.startswith("DDD, EEE ·")
     for i in items:
         assert "-USD" not in i.title_ko + i.detail_ko and "KRW-" not in i.title_ko + i.detail_ko
+    # The link keeps the full ticker: the asset page of that holding (plan N).
+    routes = {(i.kind, i.symbol): i.route for i in items}
+    assert routes[("rule_near_cut", "BBB-USD")] == "/assets/BBB-USD"
+    assert routes[("rule_triggered", "AAA")] == "/assets/AAA"
 
 
 def test_build_watch_reuses_the_rule_label_and_skips_near_items_for_a_fired_rule():
@@ -558,7 +566,8 @@ def test_build_watch_reuses_the_rule_label_and_skips_near_items_for_a_fired_rule
     assert "cash_stale" not in {i.kind for i in items}
     stale_cash = empty_watch(cash_stale=True)
     assert [i.kind for i in stale_cash] == ["cash_stale"]
-    assert stale_cash[0].severity == "setup" and stale_cash[0].route == "/coach"
+    # Cash is written in "내 기준" (plan N; the coach page is gone).
+    assert stale_cash[0].severity == "setup" and stale_cash[0].route == "/my-standard"
     assert "자산군" not in stale_cash[0].title_ko + stale_cash[0].detail_ko
 
 
@@ -571,10 +580,11 @@ def test_build_watch_never_calls_a_weight_over_its_cap_near():
         days=7,
         events=[],
         checks=[
-            check("AAA", weight_room_pt=0.0, over_cap_pt=3.04),
+            check("AAA", weight_room_pt=0.0, over_cap_pt=3.04, weight_pct=23.04),
             check("BBB", weight_room_pt=0.0, over_cap_pt=0.0),
             check("CCC", weight_room_pt=0.0),  # an older row without `over_cap_pt`
-            check("DDD", weight_room_pt=1.2, over_cap_pt=0.0),
+            check("DDD", weight_room_pt=1.2, over_cap_pt=0.0, weight_pct=18.8),
+            check("EEE", weight_room_pt=1.2, over_cap_pt=0.0, weight_pct=None),  # no weight
         ],
         closures=[],
         pending_actions=0,
@@ -589,15 +599,19 @@ def test_build_watch_never_calls_a_weight_over_its_cap_near():
     over = by_symbol["AAA"]
     assert over.kind == "rule_triggered" and over.severity == "soon"
     assert over.title_ko == "AAA 한 종목 최대 비중 넘음"
-    assert over.detail_ko.startswith("최대 비중보다 3.0%포인트 많아요")
-    assert over.route == "/rules" and over.lesson_id == "position-sizing"
+    # The weight beside the cap, never a gap in "%포인트" (ISSUE-100).
+    assert over.detail_ko.startswith("지금 비중 23.0%예요. 최대 비중 20%보다 많아요. ")
+    assert "포인트" not in over.title_ko + over.detail_ko
+    assert over.route == "/my-standard" and over.lesson_id == "position-sizing"
+    assert by_symbol["DDD"].route == "/assets/DDD"
     assert "근접" not in over.title_ko + over.detail_ko and "까지" not in over.title_ko
     for sym in ("BBB", "CCC"):
         at = by_symbol[sym]
         assert at.kind == "near_cap" and at.title_ko == f"{sym} 한 종목 최대 비중에 닿았어요"
         assert "0.0" not in at.title_ko
-    assert by_symbol["DDD"].title_ko == "DDD 한 종목 최대 비중까지 1.2%포인트"
-    assert len(items) == 4
+    assert by_symbol["DDD"].title_ko == "DDD 비중 18.8% · 한 종목 최대 비중 20%"
+    assert by_symbol["EEE"].title_ko == "EEE 한 종목 최대 비중에 가까워요"
+    assert len(items) == 5
     with pytest.raises(ValueError):
         empty_watch(checks=[check("AAA", over_cap_pt="3")])
 
@@ -695,3 +709,28 @@ def test_week_says_whether_a_standard_was_saved(client):
     body = client.get("/api/learn/week").json()
     assert body["standard_saved"] is True
     assert client.get("/api/coach/presets").json()["saved"] is True
+
+
+@pytest.mark.parametrize(
+    "name", ["policy not json", "policy a list", "cash not json", "cash negative"]
+)
+def test_a_broken_stored_policy_row_never_fails_the_learn_page(client, db, name):
+    """ISSUE-092: a stored policy or cash row that cannot be read is a Korean 422 that says
+    where to fix it (or a 200), never a 500, and saving the policy form repairs it."""
+    from app.services.coach import STORED_CASH_INVALID_KO, STORED_POLICY_INVALID_KO
+
+    from .test_coach_api import BROKEN_ROWS, assert_plain_refusal, break_row
+
+    seed_mixed(client)
+    put_policy(client, cash={"krw": "100000", "usd": "0", "as_of": TODAY.isoformat()})
+    column, change = BROKEN_ROWS[name]
+    break_row(db, column, change)
+    expected = STORED_POLICY_INVALID_KO if column == "policy_json" else STORED_CASH_INVALID_KO
+    for path in ("/api/learn/skills", "/api/learn/week"):
+        res = client.get(path)
+        assert res.status_code < 500, (path, res.text)
+        if res.status_code != 200:
+            assert assert_plain_refusal(res) == expected, path
+    put_policy(client)
+    for path in ("/api/learn/skills", "/api/learn/week"):
+        assert client.get(path).status_code == 200, path

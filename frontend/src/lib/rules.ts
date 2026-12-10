@@ -6,12 +6,10 @@
  * from `/api/rules/check` as they are. This module only turns them into sentences and turns the
  * settings form into the request body.
  */
-import type { RuleCheck, RuleCheckAll, RuleSettings, RuleSettingsInput } from '../api/client'
+import type { RuleCheck, RuleSettings, RuleSettingsInput } from '../api/client'
 import { isReadableKorean } from './errorText'
 import { formatKrw, formatPct, formatUsd } from './format'
-import { defaultStandardName, type StandardState, UNKNOWN_STANDARD } from './standard'
-
-export type RuleStatus = 'cut' | 'add' | 'hold'
+import { defaultStandardName, type StandardState } from './standard'
 
 /**
  * The trigger the backend raises when the price is at or under the average-cost stop line
@@ -122,26 +120,6 @@ export function reviewGroups(checks: RuleChipInput[]): ReviewGroup[] {
   })
 }
 
-/** `손절선 아래 3종목`: one group as the screens write it. */
-export function reviewGroupPhrase(group: Pick<ReviewGroup, 'label' | 'count'>): string {
-  return `${group.label} ${group.count}종목`
-}
-
-/**
- * `total_risk_pct_equity` as a sentence. The backend takes, for each holding,
- * max(price − stop price, 0) × quantity (`risk_amount`, strategy/rules.py) and adds up the
- * shares of equity (services/rules.py): what would still be lost between today's price and each
- * stop. A holding already at or under its stop adds nothing, so this is the further loss from
- * here, not the loss since purchase; the sentence says "더" so it is not read as a total.
- */
-export function stopDistancePhrase(pct: number): string {
-  return `손절선까지 다 내리면 총자산의 ${pct.toFixed(1)}%를 더 잃어요`
-}
-
-/** The long form of what `stopDistancePhrase` counts, for where there is room (the rules page). */
-export const STOP_DISTANCE_NOTE_KO =
-  '지금 가격에서 각 종목의 손절선까지 내려갈 때의 손실만 더한 값이에요. 이미 손절선 아래인 종목은 0으로 셉니다.'
-
 /** The names of the two stop levels on a holding: the stop line, and the one from the recent high. */
 export const STOP_LINE_KO = '손절선'
 /** Named after the chip's "고점에서 내려옴" so the card has one name for it. */
@@ -218,9 +196,9 @@ export function probPhrase(
 
 /**
  * The room under the one-stock cap in words: the backend's own sentence (`weight_room_ko`,
- * `strategy/rules.weight_room_ko`), which says how far over the cap a holding is
- * ("최대 비중보다 3.0%포인트 많아요") rather than "0.0%포인트". Nothing is worded here from the
- * numbers; undefined when the backend has none.
+ * `strategy/rules.weight_room_ko`): the weight and the cap side by side ("지금 비중 23.0%예요.
+ * 최대 비중 20%보다 많아요"). Nothing is worded here from the numbers; undefined when the backend
+ * has none.
  */
 export function weightRoomPhrase(check: { weight_room_ko?: string | null }): string | undefined {
   return check.weight_room_ko?.trim() || undefined
@@ -257,13 +235,12 @@ export function offHighInProfit(check: Pick<RuleCheck, 'below_stop' | 'cut_dista
 }
 
 /**
- * Which of the two stop levels the backend uses: `levels.cut_price` is the higher of the stop
- * line (평균단가 기준) and the one from the recent high (`strategy/rules.py`), so the one equal to it
- * is in use. A tie is the stop line. Nothing is recomputed: it only names the server's choice.
+ * The range-forecast line under the rule card is folded, with this said first, while the
+ * forecast has no edge (CLAUDE.md: without an edge a forecast figure is not put forward; ISSUE-100:
+ * "아주 높은 편" beside "예측 우위 없음" on the same page).
  */
-export function stopInUse(levels: Pick<RuleCheck['levels'], 'cut_price' | 'cut_loss_price' | 'trailing_stop_price'>): 'cost' | 'high' {
-  return levels.trailing_stop_price > levels.cut_loss_price && levels.cut_price === levels.trailing_stop_price ? 'high' : 'cost'
-}
+export const PROB_FOLD_KO = '예측으로 본 손절선 가능성 (참고만)'
+export const PROB_NO_EDGE_KO = '이 종목의 예측은 아직 못 미더워요(우위 없음). 참고로만 보세요.'
 
 /** `추가 매수 보류: 종목 비중 상한, 킬스위치 발동 중` or nothing. */
 export function blockedPhrase(labels: string[]): string | undefined {
@@ -278,7 +255,8 @@ export function blockedPhrase(labels: string[]): string | undefined {
 export function rulesRowCaption(std: StandardState): string {
   if (std.saved === true) return '내가 정한 규칙의 점검 결과예요'
   if (std.saved === false) return `${defaultStandardName(std)}으로 점검한 결과예요`
-  return '규칙 점검 결과예요'
+  // "기준", the name of the screen these limits live on ("내 기준"); the rules screen is gone (ISSUE-105).
+  return '기준으로 점검한 결과예요'
 }
 
 /** The chip's hover text, by the same rule: what it is, whose rules, and that it is not a forecast. */
@@ -286,41 +264,14 @@ export function ruleChipTitle(std: StandardState): string {
   return `${rulesRowCaption(std)}. 예측이 아닙니다.`
 }
 
-export type RulesAttention = {
-  name: string
-  count: number
-  unit: string
-  caption: string
-  note?: string
-  /** True only when a holding is past the stop line: the row is amber then, neutral otherwise. */
-  warn: boolean
-}
-
 /**
- * The parts of the home row "지금 확인할 것 › 규칙", from `reviewGroups`. It leads with the most
- * pressing group: `손절선 아래` · `3종목` (past the stop line, amber), else the largest trend group
- * (`60일 평균 아래` · `5종목`, neutral), else `더 살지 볼 때` · `1종목` (neutral). Every other group is
- * named in the caption line, in the chips' own words, before the fixed caption
- * (`60일 평균 아래 5종목 · 고점에서 내려옴 1종목 · 내가 정한 규칙의 점검 결과예요`), and the backend's
- * `total_risk_pct_equity` follows as a sentence. Undefined while loading and when nothing is
- * under review, so the row is not drawn.
+ * The asset page card's title (plan N: "내 기준으로 보면"). "내" only once the user chose a standard
+ * (D-040): `내 기준으로 보면` / `기본 기준(보통)으로 보면` / `기준으로 보면` while unknown.
  */
-export function rulesAttention(
-  data: { checks: RuleChipInput[]; total_risk_pct_equity?: RuleCheckAll['total_risk_pct_equity'] } | undefined,
-  std: StandardState = UNKNOWN_STANDARD,
-): RulesAttention | undefined {
-  if (!data) return undefined
-  const [lead, ...others] = reviewGroups(data.checks)
-  if (!lead) return undefined
-  const total = data.total_risk_pct_equity
-  return {
-    name: lead.label,
-    count: lead.count,
-    unit: '종목',
-    warn: lead.kind === 'stop',
-    caption: [...others.map(reviewGroupPhrase), rulesRowCaption(std)].join(' · '),
-    note: typeof total === 'number' ? stopDistancePhrase(total) : undefined,
-  }
+export function ruleCardTitle(std: StandardState): string {
+  if (std.saved === true) return '내 기준으로 보면'
+  if (std.saved === false) return `${defaultStandardName(std)}으로 보면`
+  return '기준으로 보면'
 }
 
 const RULES_FOOTNOTE_REST_KO =
@@ -339,11 +290,10 @@ export function rulesFootnote(std: StandardState): string {
       ? '내가 정한 규칙의 결과예요.'
       : std.saved === false
         ? `${defaultStandardName(std)}으로 점검한 결과예요.`
-        : '정해 둔 손절·추매 규칙의 결과예요.'
-  return `규칙 점검은 예측이 아니라 ${whose} ${RULES_FOOTNOTE_REST_KO}`
+        : '정해 둔 손절·추가 매수 기준의 결과예요.'
+  return `이 카드는 예측이 아니라 ${whose} ${RULES_FOOTNOTE_REST_KO}`
 }
 
-export const PRICE_BASIS_KO = '손절·추매가는 현재가, 이동평균 조건은 확정 종가 기준입니다.'
 
 // --- settings form -----------------------------------------------------------------------------
 
@@ -363,33 +313,40 @@ export type CryptoForm = Record<CryptoKey, string>
 export type SymbolForm = Record<SymbolPctKey, string> & { add_max_steps: string }
 export type RuleForm = { global: GlobalForm; crypto: CryptoForm; targets: Record<string, SymbolForm> }
 
+/**
+ * The field names of "내 기준 › 세부 조정" (plan N), in the app's plain names (평균단가 · 손절선 ·
+ * 비중 · 고점 대비 하락): no "추매", "%p" or setting names. They also name the form's own refusals.
+ */
 export const GLOBAL_LABELS: Record<GlobalPctKey | GlobalIntKey | 'add_requires_above_ma_short', string> = {
-  cut_loss_pct: '손절선 (평균단가 대비 −%)',
+  cut_loss_pct: '손절선 (평균단가보다 −%)',
   // The day counts apply to coins too, which trade every day: "거래일" alone would be wrong for them.
   trailing_lookback_days: '고점을 찾는 기간 (주식은 거래일, 코인은 일)',
-  trailing_drop_pct: '고점 대비 하락 손절선 (고점 대비 −%)',
-  below_ma_days: '장기선 아래 연속 날 수 (주식은 거래일, 코인은 일)',
-  ma_long: '장기 이동평균 (주식은 거래일, 코인은 일)',
-  ma_short: '단기 이동평균 (주식은 거래일, 코인은 일)',
-  add_step_pct: '추매 단계 (평균단가 대비 −%마다)',
-  add_max_steps: '추매 최대 횟수',
-  add_requires_above_ma_short: '추매는 단기선 위에서만',
-  target_weight_gap_pt: '목표 비중 미달 (−%p 이하)',
-  max_risk_pct: '포지션 리스크 한도 (손절 시 손실, 총자산 %)',
+  trailing_drop_pct: '고점 대비 하락 손절선 (고점보다 −%)',
+  // The asset page names these "20일 평균 가격" / "60일 평균 가격" (`maPriceKo`): the same words here
+  // (ISSUE-099), with the number they set.
+  below_ma_days: '긴 평균 가격 아래로 이어진 날 수 (주식은 거래일, 코인은 일)',
+  ma_long: '긴 평균 가격의 날 수 (60이면 60일 평균 가격, 주식은 거래일·코인은 일)',
+  ma_short: '짧은 평균 가격의 날 수 (20이면 20일 평균 가격, 주식은 거래일·코인은 일)',
+  add_step_pct: '추가 매수 간격 (평균단가보다 −%마다)',
+  add_max_steps: '추가 매수 최대 횟수',
+  add_requires_above_ma_short: '짧은 평균 가격 위에 있을 때만 추가 매수를 알려 주기',
+  // A gap between two weights: "목표 20%, 지금 15%면 5" (no "%포인트" on the easy screens, ISSUE-100).
+  target_weight_gap_pt: '목표 비중보다 모자란 정도 (목표 20%·지금 15%면 5)',
+  max_risk_pct: '한 종목 손절선까지 손실 한도 (전체의 %)',
 }
 
 export const CRYPTO_LABELS: Record<CryptoKey, string> = {
-  cut_loss_pct: '손절선 −%',
-  trailing_drop_pct: '고점 대비 하락 −%',
-  add_step_pct: '추매 단계 −%',
+  cut_loss_pct: '코인 손절선 (평균단가보다 −%)',
+  trailing_drop_pct: '코인 고점 대비 하락 (고점보다 −%)',
+  add_step_pct: '코인 추가 매수 간격 (−%마다)',
 }
 
 export const SYMBOL_LABELS: Record<SymbolPctKey | 'add_max_steps', string> = {
-  target_weight_pct: '목표 비중 %',
-  cut_loss_pct: '손절선 −%',
-  trailing_drop_pct: '고점 대비 하락 −%',
-  add_step_pct: '추매 단계 −%',
-  add_max_steps: '최대 횟수',
+  target_weight_pct: '목표 비중 (%)',
+  cut_loss_pct: '손절선 (−%)',
+  trailing_drop_pct: '고점 대비 하락 (−%)',
+  add_step_pct: '추가 매수 간격 (−%)',
+  add_max_steps: '추가 매수 최대 횟수',
 }
 
 const str = (v: number | null | undefined) => (v === null || v === undefined ? '' : String(v))

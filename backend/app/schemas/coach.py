@@ -90,6 +90,12 @@ class PolicyOut(BaseModel):
     cash_stale: bool
     # False while no row is stored: the screen shows the defaults and says so.
     policy_set: bool
+    # The stored row could not be read (not JSON, not an object, or values the engine refuses):
+    # `policy` holds the defaults (and `cash` is None for an unreadable cash record) so the form
+    # can be drawn and saving it replaces the row (ISSUE-092). `stored_invalid_ko` says so in
+    # one plain sentence; None while the row is readable.
+    stored_invalid: bool = False
+    stored_invalid_ko: str | None = None
 
 
 # --- diagnosis ---------------------------------------------------------------------------------
@@ -326,7 +332,11 @@ class RebalanceOut(BaseModel):
     equity_krw: float
     cash_known: bool
     band_pt: float
+    # Over the classes held (D-042 4): a stock or crypto class nobody holds is null and its
+    # target is shared out over the held ones (cash too when recorded).
     class_targets: dict[str, float | None]
+    # What a held class cannot place (all its holdings carry an explicit target of 0); stays
+    # cash. No longer the target of a class nobody holds (that one is shared out instead).
     unallocated_pct: float
     targets: list[TargetOut]
     orders: list[RebalanceOrderOut]
@@ -463,7 +473,9 @@ class PretradeItemOut(BaseModel):
 
     code: str  # position_cap | crypto_cap | class_drift | total_risk | below_stop | cash
     # `below_stop` appears only when the held symbol is already under its stop line before the
-    # buy: value and limit are null and `detail_ko` is the whole sentence (with won prices).
+    # buy: status "over" before and after (ISSUE-097), value and limit null, `detail_ko` the
+    # whole sentence (with won prices). `total_risk` is never "ok" while a held symbol is under
+    # its stop line: "unknown" (value null) unless the rest alone is over the limit.
     # The symbol of `position_cap` and `below_stop`, the asset class of `class_drift`; rows
     # are keyed by code + subject because `class_drift` appears once per class.
     subject: str | None
@@ -495,6 +507,9 @@ class ClassAfterOut(BaseModel):
     target_pct: float | None
     drift_pt: float | None
     within_band: bool | None
+    # The target today's book is judged against (the classes held before the buy; null for a
+    # class the buy adds). `target_pct` is the one after the buy (D-042 4).
+    target_before_pct: float | None = None
 
 
 class PretradeCountsOut(BaseModel):
@@ -533,6 +548,14 @@ class PresetsOut(BaseModel):
     # What "견딜 수 있는 하락" means, one plain sentence (`DRAWDOWN_TOLERANCE_EXPLAIN_KO`), so
     # the "내 기준" screen and the policy form say the same thing.
     drawdown_tolerance_explain_ko: str
+    # The stored policy could not be read: `current` is None and the three choices are drawn so
+    # choosing one replaces the row (ISSUE-092). The sentence is None while the row is readable.
+    stored_invalid: bool = False
+    stored_invalid_ko: str | None = None
+    # The stored cash record could not be read (ISSUE-092). Choosing a preset keeps the cash
+    # column, so this stays true until the "세부 조정" cash form is saved; the sentence says so.
+    stored_cash_invalid: bool = False
+    stored_cash_invalid_ko: str | None = None
 
 
 class PresetIn(BaseModel):
@@ -593,9 +616,16 @@ class PretradeOut(BaseModel):
     # of it after this buy. A negative `room_after_krw` is how much this buy exceeds that
     # largest buy; it is NOT the won above the cap after the buy (new money grows the
     # equity too). The `position_cap` line's `detail_ko` says it in words. None: the cap is
-    # 100% and never binds.
+    # 100% and never binds, or the room is withheld (`room_withheld`).
     room_krw: float | None
     room_after_krw: float | None
+    # Why the room is not given although the cap would bind (ISSUE-097): "below_stop" (the
+    # symbol is already under its stop line), "rebalance_reduce" (the rebalance of the same
+    # standard reduces it), "class_over" (its asset class is above its target, outside the
+    # band), "crypto_over_cap" (a coin, with coins as a whole over their cap). The screen
+    # shows `room_withheld_ko` (one sentence) where it would show the room. None otherwise.
+    room_withheld: Literal["below_stop", "rebalance_reduce", "class_over", "crypto_over_cap"] | None
+    room_withheld_ko: str | None
     crypto_before_pct: float
     crypto_after_pct: float
     crypto_cap_pct: float

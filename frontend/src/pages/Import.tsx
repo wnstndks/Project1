@@ -25,7 +25,7 @@ import {
 } from '../lib/importDates'
 import { IMPORT_TEXT } from '../lib/importPage'
 import { useDemoMode, useGuestRoom } from '../lib/session'
-import { WELCOME_PATH } from '../lib/welcome'
+import { IMPORTED_STATE_KEY } from '../lib/home'
 
 const MAX_FILES = 5
 
@@ -205,8 +205,9 @@ export function Import() {
           setRows((rs) => rs.filter((r) => !selected.includes(r)))
           setCreated(res.created)
           clearFiles()
-          // Straight to the summary of what was just put in, instead of staying on this form.
-          navigate(WELCOME_PATH)
+          // Straight home (plan N): the value history drawn from what was just put in, with a
+          // one-time note above it saying the line follows the buy dates picked here.
+          navigate('/', { state: { [IMPORTED_STATE_KEY]: true } })
         },
       },
     )
@@ -469,7 +470,8 @@ function ManualEntry({ onAdd }: { onAdd: (rows: ImportPreviewRow[]) => void }) {
             >
               <option value="">선택</option>
               {crypto.data?.map((c) => (
-                <option key={c.symbol} value={c.symbol}>
+                // An option holds text only: the whole option is marked as carrying a company name.
+                <option key={c.symbol} value={c.symbol} data-company-name="">
                   {displaySymbol(c.symbol)} · {c.name}
                 </option>
               ))}
@@ -611,7 +613,9 @@ function ReviewRow({ row: r, onChange }: { row: EditableRow; onChange: (patch: P
           className="mt-1 size-4 shrink-0"
         />
         <span className="min-w-0">
-          <span className="block text-[15px] font-semibold break-words text-ink">{r.name}</span>
+          <span className="block text-[15px] font-semibold break-words text-ink" data-company-name="">
+            {r.name}
+          </span>
           <span className="block text-[13px] text-ink-2">
             {r.asset_type === 'crypto' ? '코인' : '주식'}
             {r.source.origin === 'manual' && ' · 직접 입력'}

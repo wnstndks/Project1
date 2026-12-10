@@ -1,10 +1,14 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <title>Fondly</title>
-  <!-- Apricot tile with a chocolate "f" (fond + fund). The tile has its own background so the
-       icon reads on light and dark browser tabs alike; same artwork as the PNG icons. -->
-  <rect width="64" height="64" rx="15" fill="#FFB38A"/>
-  <g fill="none" stroke="#5A2A1A" stroke-linecap="round" stroke-linejoin="round">
-    <path d="M29 52V25c0-7.2 4.3-11 10.5-11 2.6 0 4.8.6 6.5 1.7" stroke-width="8"/>
-    <path d="M19.5 31.5H39.5" stroke-width="7.5"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="88" height="88" viewBox="0 0 88 88">
+  <title>Know Money</title>
+  <!-- A coin wearing glasses ("money that studies"). Drawn simple on purpose: this file is the
+       16px tab icon and the small mark beside the name, so only the coin and big glasses stay.
+       The larger PNG icons carry the full drawing (dotted rim, mint smile). -->
+  <circle cx="44" cy="44" r="43" fill="#0E6B5C"/>
+  <g stroke="#1D1B24" stroke-width="7">
+    <circle cx="27" cy="43" r="14" fill="#FBF7F0"/>
+    <circle cx="61" cy="43" r="14" fill="#FBF7F0"/>
+    <path d="M40 43h8" stroke-linecap="round"/>
   </g>
+  <circle cx="30" cy="45" r="5" fill="#1D1B24"/>
+  <circle cx="64" cy="45" r="5" fill="#1D1B24"/>
 </svg>

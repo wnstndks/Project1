@@ -15,19 +15,28 @@
 //      ("Unknown symbol", "Failed to fetch", …), or a negative figure written with the ASCII hyphen
 //      ("-4,749,897원"; a hyphen after a letter or digit, as in "KRW-BTC" or a date, does not count,
 //      ISSUE-085), or a provider, model or library name ("Anthropic", "Ollama", "LightGBM"; the
-//      credit "Yahoo Finance" is allowed) or a file path or setting file ("backend/.env",
+//      credit "Yahoo Finance" is allowed; text written by others and shown as it is, a fund's
+//      company names `data-company-name` and news headlines `data-external-text`, is not counted)
+//      or a file path or setting file ("backend/.env",
 //      ".env.example", ISSUE-087). Read from the rendered page, not the source, so a sentence split
 //      over JSX lines or a server message shown as sent is caught too.
+//   6. the same named figure twice on one screen (plan N, "숫자 하나는 한 곳에"): a figure block
+//      marks its number with data-figure="<name>" (총 자산, 투자원금, 평균단가, 현재가, 평가금액,
+//      손익; a name from the code, never from the ledger). More than one visible element with the
+//      same name fails. Rows of a list are not marked (a list repeats its columns by design); a
+//      deliberate repeat is marked data-figure-echo and not counted (the asset page's 현재가 beside
+//      the average cost, under the headline price).
 // It exits non-zero when a number is cut, something sticks out of its card, a page scrolls
-// sideways, marked rows differ, or check 5 finds anything. Text that is cut with every digit still
-// showing is listed and counted but does not fail.
+// sideways, marked rows differ, or check 5 or 6 finds anything. Text that is cut with every digit
+// still showing is listed and counted but does not fail.
 //
 // Usage:
 //   node scripts/screen-check.mjs [outDir] [--base http://localhost:5173] [--widths 390,640,770,1024]
-//        [--paths /,/rules] [--wait 15000] [--dark] [--usd] [--no-shots] [--scale 1] [--slice 1500]
+//        [--paths /,/review] [--wait 15000] [--dark] [--usd] [--no-shots] [--scale 1] [--slice 1500]
 //   (--slice N saves a page taller than N pixels as numbered pieces instead of one long picture)
-//   npm run check:screens            (all sixteen routes, and "사기 전 확인" once more with a result
-//                                     on screen, at 390, 640, 770 and 1024, then the synthetic page
+//   npm run check:screens            (all fourteen routes, "사기 전 확인" once more with a result on
+//                                     screen and the other three tabs of "내 돈 자세히", at 390, 640,
+//                                     770 and 1024, then the synthetic page
 //                                     /layout-check.html at 360, 390 and 430)
 //
 // /layout-check.html is a development-only page that draws the holdings list with made-up rows
@@ -55,17 +64,21 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const PRETRADE_FILLED = '/pretrade?symbol=:symbol&amount=1000000'
 
 /**
- * The sixteen routes of `src/main.tsx` (the login page sits outside the shell and is not listed),
- * and one of them a second time in its filled-in state.
+ * The fourteen routes of `src/main.tsx` that draw a page (the login page sits outside the shell;
+ * `/welcome` only redirects home, and `/rules` and `/coach` only redirect to `/my-standard`, since
+ * plan N), one of them a second time in its filled-in
+ * state, and "내 돈 자세히" once per tab (plan N: 성과 is the bare `/portfolio`, then 구성 · 흔들림 ·
+ * 앞으로 by their address).
  */
 const ROUTES = [
   '/',
-  '/welcome',
   '/my-standard',
   '/portfolio',
+  '/portfolio?tab=composition',
+  '/portfolio?tab=swing',
+  '/portfolio?tab=future',
   '/menu',
-  '/rules',
-  '/coach',
+  '/review',
   '/pretrade',
   PRETRADE_FILLED,
   '/learn',
@@ -268,12 +281,31 @@ const SOURCE_NAMES = [
   'OpenFIGI',
   'Upbit',
   'Yahoo(?!\\s*Finance)',
+  // ISSUE-095: more model, library and service names.
+  'GPT',
+  'Llama',
+  'Mistral',
+  'Hugging\\s*Face',
+  'pypdf',
+  'Cloudflare',
+  'LGBM',
 ]
 /**
- * File paths and setting-file names (ISSUE-087): "backend/.env", ".env.example", "statement_import.py",
- * "C:\\…". Regex sources, compiled on the page; only the count leaves it.
+ * File paths and setting-file names (ISSUE-087, ISSUE-095): "backend/.env", ".env.example",
+ * "statement_import.py", "dev-backend.ps1", "asset_manager.db", "alembic.ini", "server.log",
+ * "C:\\…", "C:/…", "/home/…", "/Users/…", "%USERPROFILE%". Regex sources, compiled on the page;
+ * only the count leaves it.
  */
-const FILE_PATH_PATTERNS = ['\\.env\\b', '\\b(?:backend|frontend|app|src|scripts)/', '\\b[\\w-]+\\.(?:py|ts|tsx|mjs|json|toml)\\b', '\\b[A-Za-z]:\\\\']
+const FILE_PATH_PATTERNS = [
+  '\\.env\\b',
+  '\\b(?:backend|frontend|app|src|scripts)/',
+  '\\b[\\w-]+\\.(?:py|ts|tsx|mjs|json|toml|ps1|db|ini|log)\\b',
+  '\\b[A-Za-z]:[\\\\/]',
+  '/(?:home|Users)/',
+  '%[A-Z_]+%',
+]
+/** Attributes whose words reach the reader too (a placeholder, a typed value, a tooltip, a spoken name). */
+const READ_ATTRIBUTES = ['placeholder', 'value', 'title', 'aria-label', 'alt']
 
 /**
  * The probe. It returns numbers, tag names and class names only (never text), so nothing from
@@ -422,26 +454,53 @@ const PROBE = `(() => {
   // A negative figure written with the ASCII hyphen ("-4,749,897원") instead of the real minus
   // (ISSUE-085). Not after a letter or digit, so "KRW-BTC" and the date "2026-11-30" do not count.
   const asciiMinus = (whole.match(/(?<![A-Za-z0-9])-\\d/g) || []).length
-  // Provider/model names and file paths (ISSUE-087). Only the names from the fixed list (not the
-  // page's text) and the path count leave the page.
-  // A company a fund holds ("ANTHROPIC PBC") is data, not the app naming its provider: elements
-  // marked data-company-name are left out of this count only.
-  const withoutCompanies = document.body.cloneNode(true)
-  for (const el of withoutCompanies.querySelectorAll('[data-company-name]')) el.remove()
-  const ours = withoutCompanies.textContent
+  // Provider/model names and file paths (ISSUE-087, ISSUE-095). Only the names from the fixed list
+  // (not the page's text) and the path count leave the page.
+  // Text written by others that the app shows as it is, is data, not the app naming its provider
+  // or a path of its own (ISSUE-091): a company a fund holds ("ANTHROPIC PBC",
+  // data-company-name), a company's own description, a news headline and its outlet, a House
+  // member's name (data-external-text). Those elements, attributes included, are left out of these
+  // two counts only.
+  const DATA_TEXT = '[data-company-name], [data-external-text]'
+  const withoutData = document.body.cloneNode(true)
+  for (const el of withoutData.querySelectorAll(DATA_TEXT)) el.remove()
+  // The words a reader meets outside the text too (ISSUE-095): a placeholder, a typed or preset
+  // value, a tooltip, a spoken name, an image's alternative text. Read from the live page (a
+  // typed value is a property, not in a clone).
+  const attrWords = []
+  for (const el of document.body.querySelectorAll('*')) {
+    if (el.closest(DATA_TEXT)) continue
+    for (const a of ${JSON.stringify(READ_ATTRIBUTES)}) {
+      const v = a === 'value' && 'value' in el && typeof el.value === 'string' ? el.value : el.getAttribute(a)
+      if (v) attrWords.push(v)
+    }
+  }
+  const ours = withoutData.textContent + '\\n' + attrWords.join('\\n')
   const sourceNames = []
   let sourceNameCount = 0
   for (const name of ${JSON.stringify(SOURCE_NAMES)}) {
     const n = (ours.match(new RegExp('(?<![A-Za-z])' + name + '(?![A-Za-z])', 'gi')) || []).length
     if (n) {
-      sourceNames.push(name.replace(/\\(.*$/, ''))
+      sourceNames.push(name.replace(/\\(.*$/, '').replace(/\\\\s\\*/, ' '))
       sourceNameCount += n
     }
   }
   const filePaths = ${JSON.stringify(FILE_PATH_PATTERNS)}.reduce(
-    (n, p) => n + (whole.match(new RegExp(p, 'g')) || []).length,
+    (n, p) => n + (ours.match(new RegExp(p, 'g')) || []).length,
     0,
   )
+
+  // 6. The same named figure twice on one screen. Names come from the code (data-figure), so they
+  //    may leave the page; the figures themselves do not.
+  const figureCounts = {}
+  for (const el of document.querySelectorAll('[data-figure]:not([data-figure-echo])')) {
+    if (!visible(el) || el.closest('.sr-only')) continue
+    const name = el.getAttribute('data-figure')
+    figureCounts[name] = (figureCounts[name] || 0) + 1
+  }
+  const repeatedFigures = Object.entries(figureCounts)
+    .filter(([, n]) => n > 1)
+    .map(([name, n]) => name + ' x' + n)
 
   return JSON.stringify({
     width: iw,
@@ -459,6 +518,7 @@ const PROBE = `(() => {
     sourceNames,
     sourceNameCount,
     filePaths,
+    repeatedFigures,
   })
 })()`
 
@@ -592,6 +652,7 @@ async function main() {
           probe.asciiMinus ? `ASCII MINUS x${probe.asciiMinus} (hyphen before a digit)` : '',
           probe.sourceNameCount ? `PROVIDER OR MODEL NAME x${probe.sourceNameCount} (${probe.sourceNames.join(' | ')})` : '',
           probe.filePaths ? `FILE PATH x${probe.filePaths}` : '',
+          probe.repeatedFigures.length ? `SAME FIGURE TWICE (${probe.repeatedFigures.join(' | ')})` : '',
         ].filter(Boolean)
         console.log(
           `${route.padEnd(18)} @${String(width).padEnd(5)} height ${String(probe.height).padStart(6)}  sideways ${probe.pageOverflow > 1 ? probe.pageOverflow : 0}` +
@@ -634,6 +695,7 @@ async function main() {
     asciiMinus: checked.reduce((n, r) => n + (r.asciiMinus ?? 0), 0),
     sourceNames: checked.reduce((n, r) => n + (r.sourceNameCount ?? 0), 0),
     filePaths: checked.reduce((n, r) => n + (r.filePaths ?? 0), 0),
+    repeatedFigures: checked.filter((r) => (r.repeatedFigures ?? []).length > 0).length,
     stillLoading: checked.filter((r) => !r.settled).length,
   }
   writeFileSync(join(outDir, 'report.json'), JSON.stringify({ base: opts.base, jobs: opts.jobs, totals, pages: report }, null, 1))
@@ -651,19 +713,20 @@ async function main() {
       `uneven rows ${totals.unevenRows}, rows too wide ${totals.rowSpill}, ` +
       `pages with a second notice ${totals.extraNotices}, setting names ${totals.settingNames}, pages with raw errors ${totals.rawErrors}, ` +
       `ascii minus ${totals.asciiMinus}, provider or model names ${totals.sourceNames}, file paths ${totals.filePaths}, ` +
+      `pages with a figure twice ${totals.repeatedFigures}, ` +
       `other text cut ${totals.textCut - totals.numbersCut}${totals.stillLoading ? `, still loading ${totals.stillLoading}` : ''}`,
   )
   console.log(`Captures and report.json: ${outDir}`)
   const failed =
     totals.sideways + totals.numbersCut + totals.outOfCard + totals.unevenRows + totals.rowSpill +
       totals.extraNotices + totals.settingNames + totals.rawErrors + totals.asciiMinus +
-      totals.sourceNames + totals.filePaths >
+      totals.sourceNames + totals.filePaths + totals.repeatedFigures >
     0
   console.log(
     failed
       ? 'FAILED: a number is cut, something sticks out of its card, a page scrolls sideways, rows that should match do not, ' +
           'or a page shows a second "not advice" notice, a setting name, raw error text, a negative figure with an ASCII hyphen, ' +
-          'a provider or model name, or a file path.'
+          'a provider or model name, a file path, or the same named figure twice.'
       : 'OK',
   )
   return failed ? 1 : 0

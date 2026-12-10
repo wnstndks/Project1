@@ -38,7 +38,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings = get_settings()
     production = settings.env == "production"
     app = FastAPI(
-        title="Fondly API",
+        title="Know Money API",
         version="0.1.0",
         # A public instance does not publish its API schema.
         docs_url=None if production else "/docs",

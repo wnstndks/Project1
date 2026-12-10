@@ -120,6 +120,10 @@ class RuleTriggerOut(BaseModel):
     label_ko: str
     detail: str
     kind: str  # cut | add | info
+    # `below_ma` only: the run of daily closes under the long average so far and the run the
+    # rule waits for, in the symbol's daily-close unit ("거래일" for a stock, "일" for a coin).
+    run_days: int | None = None
+    need_days: int | None = None
 
 
 class RuleLevelsOut(BaseModel):
@@ -187,8 +191,9 @@ class RuleCheckOut(BaseModel):
     weight_room_pt: float | None
     # How far the weight is above its cap, in percentage points (0 when at or under it).
     over_cap_pt: float = 0.0
-    # Both in words (`strategy/rules.weight_room_ko`): "최대 비중까지 N%포인트 남았어요",
-    # "최대 비중보다 N%포인트 많아요" or "최대 비중에 딱 닿아 있어요"; None when unknown.
+    # Both in words, the weight beside the cap (`strategy/rules.weight_room_ko`, ISSUE-100):
+    # "지금 비중 12.5%예요. 최대 비중은 20%예요", "지금 비중 23.0%예요. 최대 비중 20%보다
+    # 많아요" or "최대 비중에 딱 닿아 있어요"; None when unknown.
     weight_room_ko: str | None = None
     # True when the price is at or under the one stop line (`levels.cut_price`, whichever basis
     # set it) and below the average cost. The amber "손절선 아래" chip and every count of it

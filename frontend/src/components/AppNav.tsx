@@ -109,7 +109,7 @@ export function SearchBox() {
         autoCapitalize="characters"
         autoComplete="off"
         spellCheck={false}
-        className="w-44 max-w-full rounded-full border border-line bg-page py-2 pr-3 pl-9 text-base outline-none placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-accent-soft lg:w-52 lg:py-1.5 lg:text-sm"
+        className="w-44 max-w-full rounded-full border border-line bg-surface py-2 pr-3 pl-9 text-base outline-none placeholder:text-muted focus:border-accent focus:ring-2 focus:ring-accent-soft lg:w-52 lg:py-1.5 lg:text-sm"
       />
     </form>
   )

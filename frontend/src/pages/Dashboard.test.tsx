@@ -2,18 +2,19 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { Holding, Summary } from '../api/client'
+import type { HistoryPoint, Holding, Summary } from '../api/client'
 import { ApiError } from '../api/errors'
 import { CurrencyProvider } from '../lib/currency'
 import { ERROR_TEXT } from '../lib/errorText'
-import { isoDate } from '../lib/format'
-import { HOLDINGS_TEXT } from '../lib/home'
+import { daysAgo, isoDate } from '../lib/format'
+import { HOLDINGS_TEXT, IMPORTED_NOTE_STORAGE, IMPORTED_NOTE_TEXT, IMPORTED_STATE_KEY } from '../lib/home'
 import { BANNED_WORDS_RE, GRADE_WORDS_RE } from '../lib/learn'
+import { GlossaryContext, type TermCard } from '../lib/terms'
 import { ownStandardClaims } from '../testing/ownStandardWords'
 import { Dashboard } from './Dashboard'
 
 type Q = { data?: unknown; error?: unknown }
-const state: Record<'summary' | 'holdings' | 'sparklines' | 'actions' | 'rules' | 'diagnosis' | 'week' | 'benchmark', Q> = {
+const state: Record<'summary' | 'holdings' | 'sparklines' | 'actions' | 'rules' | 'diagnosis' | 'week' | 'benchmark' | 'history', Q> = {
   summary: {},
   holdings: {},
   sparklines: {},
@@ -22,7 +23,10 @@ const state: Record<'summary' | 'holdings' | 'sparklines' | 'actions' | 'rules' 
   diagnosis: {},
   week: {},
   benchmark: {},
+  history: {},
 }
+/** The starts the hero's value history asked for (undefined = the full history). */
+const historyStarts: (string | undefined)[] = []
 
 /** How often the page asked for the held symbols' forecasts, and what that request answers. */
 const heldForecasts: { calls: number; result: Q } = { calls: 0, result: {} }
@@ -31,10 +35,15 @@ const benchmarkCalls: string[][] = []
 /** `GET /api/coach/presets`' `saved` (D-040): saved unless a test says otherwise. */
 const standardState: { value: { saved: boolean | null; defaultLabel: string } } = { value: { saved: true, defaultLabel: '보통' } }
 
-// Only the hooks the short home may use. A hook that is not here (history, the portfolio
-// forecast, kimchi, gurus, held fundamentals, the study hooks) would throw if the page still asked
-// for it. The kinds (one request for the holdings' badges) answer nothing here.
+// Only the hooks the short home may use. A hook that is not here (the portfolio forecast, kimchi,
+// gurus, held fundamentals, the study hooks) would throw if the page still asked for it. The kinds
+// (one request for the holdings' badges) answer nothing here. The value history is on home since
+// plan N (its one place in the app).
 vi.mock('../api/hooks', () => ({
+  usePortfolioHistory: (start?: string) => {
+    historyStarts.push(start)
+    return state.history
+  },
   useHeldForecasts: () => {
     heldForecasts.calls += 1
     return heldForecasts.result
@@ -46,6 +55,8 @@ vi.mock('../api/hooks', () => ({
   useRuleCheck: () => state.rules,
   useCoachDiagnosis: () => state.diagnosis,
   useLearnWeek: () => state.week,
+  // The lesson titles name the lesson links of "지금 확인할 것" (ISSUE-098); none here.
+  useLessons: () => ({}),
   useAssetKinds: () => ({}),
   useStandardState: () => standardState.value,
   useBenchmark: (symbols: string[]) => {
@@ -53,6 +64,20 @@ vi.mock('../api/hooks', () => ({
     return state.benchmark
   },
 }))
+
+// The chart itself (recharts) has nothing to measure in jsdom: a stand-in that shows how many points it got.
+vi.mock('../components/ValueHistoryChart', () => ({
+  ValueHistoryChart: ({ points }: { points: HistoryPoint[] }) => <div data-testid="history-chart">{points.length}</div>,
+  HistoryEmpty: ({ days }: { days: number }) => <p data-testid="history-empty">{days}</p>,
+}))
+
+const point = (date: string): HistoryPoint => ({
+  date,
+  market_value: 1000,
+  market_value_krw: 1_400_000,
+  cost_basis: 900,
+  cost_basis_krw: 1_260_000,
+})
 
 // Synthetic figures and tickers only.
 const summary = (over: Partial<Summary> = {}): Summary => ({
@@ -140,13 +165,15 @@ const loaded = () => {
   state.diagnosis = { data: { empty: true } }
   state.week = { data: { items: [] } }
   state.benchmark = { data: benchmark }
+  // 20 days of value history.
+  state.history = { data: [point(daysAgo(20)), point(daysAgo(1))] }
 }
 
-function renderHome(currency: 'KRW' | 'USD' = 'KRW') {
+function renderHome(currency: 'KRW' | 'USD' = 'KRW', entry: string | { pathname: string; state: unknown } = '/') {
   localStorage.setItem('asset-manager.currency', currency)
   return render(
     <CurrencyProvider>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[entry]}>
         <Dashboard />
       </MemoryRouter>
     </CurrencyProvider>,
@@ -161,6 +188,7 @@ describe('Dashboard (home)', () => {
     heldForecasts.calls = 0
     heldForecasts.result = {}
     benchmarkCalls.length = 0
+    historyStarts.length = 0
   })
   afterEach(() => {
     cleanup()
@@ -177,15 +205,61 @@ describe('Dashboard (home)', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('서버 오류')
   })
 
-  it('is short: the total, what to check now and the holdings, and nothing else', () => {
+  it('is short: the total with its value history, what to check now and the holdings, and nothing else', () => {
     loaded()
     renderHome()
     expect(screen.getAllByRole('heading', { level: 1 }).map((h) => h.textContent)).toEqual(['총 자산'])
-    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['지금 확인할 것', '보유 종목'])
-    for (const gone of ['자산 추이', '앞으로의 예상 자산', '자산군 비중', '김치 프리미엄', '유명 투자자와 비교', '손익 구성 자세히']) {
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['자산 추이', '지금 확인할 것', '보유 종목'])
+    // The value history is inside the hero card.
+    expect(within(hero()).getByRole('heading', { level: 2, name: '자산 추이' })).toBeInTheDocument()
+    for (const gone of ['앞으로의 예상 자산', '자산군 비중', '김치 프리미엄', '유명 투자자와 비교', '손익 구성 자세히']) {
       expect(screen.queryByText(gone)).toBeNull()
     }
     expect(document.querySelector('details')).toBeNull()
+  })
+
+  it('charts the value history on the shortest of 1개월 · 3개월 · 1년 · 전체 that covers it', () => {
+    loaded()
+    renderHome()
+    expect(within(hero()).getByTestId('history-chart')).toHaveTextContent('2')
+    const ranges = within(hero()).getByRole('radiogroup', { name: '기간' })
+    expect(within(ranges).getAllByRole('radio').map((r) => r.textContent)).toEqual(['1개월', '3개월', '1년', '전체'])
+    // 20 days of history: the one-month range covers it.
+    expect(within(ranges).getByRole('radio', { name: '1개월' })).toBeChecked()
+    expect(historyStarts).toContain(undefined)
+    expect(historyStarts).toContain(daysAgo(30))
+    expect(within(hero()).getByText('시세 × 보유 수량 기준이며, 받은 배당은 포함하지 않아요.')).toBeInTheDocument()
+    // Three months of history opens on three months.
+    cleanup()
+    state.history = { data: [point(daysAgo(80)), point(daysAgo(1))] }
+    renderHome()
+    expect(within(hero()).getByRole('radio', { name: '3개월' })).toBeChecked()
+  })
+
+  it('draws a short history as it is, says why there is no line with one day, and shows a failure', () => {
+    loaded()
+    // Two days: drawn (short as it is).
+    state.history = { data: [point(daysAgo(1)), point(isoDate(new Date()))] }
+    renderHome()
+    expect(within(hero()).getByTestId('history-chart')).toHaveTextContent('2')
+    cleanup()
+    // One day (an import answered "모름(오늘)"): nothing to draw a line through.
+    state.history = { data: [point(isoDate(new Date()))] }
+    renderHome()
+    expect(within(hero()).getByTestId('history-empty')).toHaveTextContent('1')
+    expect(screen.queryByTestId('history-chart')).toBeNull()
+    cleanup()
+    state.history = { error: new Error('추이 오류') }
+    renderHome()
+    expect(within(hero()).getByRole('alert')).toHaveTextContent('추이 오류')
+  })
+
+  it('marks each named figure of the hero once, for the screen check', () => {
+    loaded()
+    renderHome()
+    for (const name of ['총 자산', '손익', '투자원금']) {
+      expect(document.querySelectorAll(`[data-figure="${name}"]`), name).toHaveLength(1)
+    }
   })
 
   it('puts the total on a card with one P&L line, coloured with an arrow', () => {
@@ -256,17 +330,17 @@ describe('Dashboard (home)', () => {
     expect(screen.queryByTestId('hero-sp500')).toBeNull()
   })
 
-  it('offers one primary action and a quieter one, and the way to the details', () => {
+  it('offers the photo import as the primary action, adding a trade as the quieter one, and the way to the details', () => {
     loaded()
     renderHome()
+    const bring = screen.getByRole('link', { name: '사진으로 가져오기' })
+    expect(bring).toHaveAttribute('href', '/import')
+    expect(bring).toHaveClass('bg-ink', 'text-surface')
     const add = screen.getByRole('link', { name: '거래 추가' })
     expect(add).toHaveAttribute('href', '/transactions')
-    expect(add).toHaveClass('bg-ink', 'text-surface')
-    const bring = screen.getByRole('link', { name: '가져오기' })
-    expect(bring).toHaveAttribute('href', '/import')
-    expect(bring).toHaveClass('bg-fill', 'text-ink')
+    expect(add).toHaveClass('bg-fill', 'text-ink')
     expect(screen.queryByRole('button', { name: /거래 추가|가져오기/ })).toBeNull()
-    const detail = screen.getByRole('link', { name: '내 자산 자세히' })
+    const detail = screen.getByRole('link', { name: '내 돈 자세히' })
     expect(detail).toHaveAttribute('href', '/portfolio')
     expect(detail).toHaveTextContent('자세히')
   })
@@ -285,7 +359,7 @@ describe('Dashboard (home)', () => {
     state.actions = { data: [] }
     renderHome()
     expect(screen.queryByText('지금 확인할 것')).toBeNull()
-    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['보유 종목'])
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual(['자산 추이', '보유 종목'])
   })
 
   it('lists the holdings with a sort, and says so when the list fails or is empty', () => {
@@ -449,5 +523,101 @@ describe('Dashboard: before a standard was chosen, and when the provider is down
     state.summary = { error: new ApiError(404, "Unknown symbol 'KRW=X'") }
     renderHome()
     expect(screen.getByRole('alert')).not.toHaveTextContent('티커')
+  })
+})
+
+describe('Dashboard: the note after an import (plan N, "/welcome" folded into home)', () => {
+  const fromImport = { pathname: '/', state: { [IMPORTED_STATE_KEY]: true } }
+
+  beforeEach(() => {
+    for (const key of Object.keys(state) as (keyof typeof state)[]) state[key] = {}
+    loaded()
+  })
+  afterEach(() => {
+    cleanup()
+    localStorage.clear()
+  })
+
+  it('shows above the hero only when the import sent the reader here', () => {
+    renderHome('KRW', fromImport)
+    const note = screen.getByTestId('imported-note')
+    expect(note).toHaveTextContent(IMPORTED_NOTE_TEXT.text)
+    // Above the total card.
+    expect(note.compareDocumentPosition(hero()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    cleanup()
+    renderHome()
+    expect(screen.queryByTestId('imported-note')).toBeNull()
+  })
+
+  it('stays closed once closed, even after the next import', () => {
+    renderHome('KRW', fromImport)
+    fireEvent.click(screen.getByRole('button', { name: IMPORTED_NOTE_TEXT.closeLabel }))
+    expect(screen.queryByTestId('imported-note')).toBeNull()
+    expect(localStorage.getItem(IMPORTED_NOTE_STORAGE)).toBe('1')
+    cleanup()
+    // `renderHome` keeps the stored flag (only the currency is set).
+    renderHome('KRW', fromImport)
+    expect(screen.queryByTestId('imported-note')).toBeNull()
+  })
+
+  it('still shows, and closes for this visit, when the device storage refuses', () => {
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('blocked')
+    })
+    try {
+      render(
+        <MemoryRouter initialEntries={[fromImport]}>
+          <CurrencyProvider>
+            <Dashboard />
+          </CurrencyProvider>
+        </MemoryRouter>,
+      )
+      fireEvent.click(screen.getByRole('button', { name: IMPORTED_NOTE_TEXT.closeLabel }))
+      expect(screen.queryByTestId('imported-note')).toBeNull()
+    } finally {
+      get.mockRestore()
+      set.mockRestore()
+    }
+  })
+})
+
+describe('Dashboard: the hero words open their own cards (ISSUE-100)', () => {
+  afterEach(cleanup)
+
+  it('opens "지금까지 손익" from 지금까지 and "투자원금" from 투자원금', () => {
+    loaded()
+    // Synthetic copies of the server cards (`app/learn/glossary.py`).
+    const card = (id: string, name: string): TermCard => ({ id, name, short: '서버가 준 한 줄 뜻이에요.', exampleKind: null })
+    const cards = new Map([
+      ['total-pnl', card('total-pnl', '지금까지 손익')],
+      ['principal', card('principal', '투자원금')],
+    ])
+    localStorage.setItem('asset-manager.currency', 'KRW')
+    render(
+      <GlossaryContext.Provider value={{ cards }}>
+        <CurrencyProvider>
+          <MemoryRouter>
+            <Dashboard />
+          </MemoryRouter>
+        </CurrencyProvider>
+      </GlossaryContext.Provider>,
+    )
+    fireEvent.click(within(screen.getByTestId('hero-pnl')).getByRole('button', { name: /지금까지/ }))
+    expect(screen.getByRole('dialog', { name: '지금까지 손익' })).toBeInTheDocument()
+    cleanup()
+    render(
+      <GlossaryContext.Provider value={{ cards }}>
+        <CurrencyProvider>
+          <MemoryRouter>
+            <Dashboard />
+          </MemoryRouter>
+        </CurrencyProvider>
+      </GlossaryContext.Provider>,
+    )
+    fireEvent.click(within(screen.getByTestId('hero-cost')).getByRole('button', { name: /투자원금/ }))
+    expect(screen.getByRole('dialog', { name: '투자원금' })).toBeInTheDocument()
   })
 })

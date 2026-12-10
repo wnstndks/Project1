@@ -94,7 +94,10 @@ function Row({ item, scale }: { item: CoachContribution; scale: number }) {
       <div className="flex flex-wrap items-baseline justify-between gap-x-3">
         <span className="text-[15px] font-semibold text-ink">{displaySymbol(item.symbol)}</span>
         {/* The number is the true share, however far outside 0–100 it is. */}
-        <span className="num text-[13px] whitespace-nowrap text-ink-2">{sharePhrase(item)}</span>
+        {/* Today's weight here is an input of the share, so it repeats on purpose (ISSUE-104). */}
+        <span className="num text-[13px] whitespace-nowrap text-ink-2" data-figure="지금 비중" data-figure-echo="">
+          {sharePhrase(item)}
+        </span>
       </div>
       <div aria-hidden="true" className="relative mt-1.5 h-2 rounded-sm bg-fill">
         {/* Square at the baseline, rounded at the data end. The width is cut to the track: no bar

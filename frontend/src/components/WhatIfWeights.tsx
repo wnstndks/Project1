@@ -5,6 +5,7 @@ import { useWhatIf } from '../api/hooks'
 import { withoutAdviceLine } from '../lib/coach'
 import { displaySymbol } from '../lib/format'
 import {
+  NOW_WEIGHT_KO,
   WHAT_IF_DIRTY_KO,
   WHAT_IF_FIXED_KO,
   WHAT_IF_RECALC_KO,
@@ -37,7 +38,11 @@ import { Disclosure, ErrorBox, Skeleton } from './ui'
  * (nothing is stored, no order), so it stays on in the read-only demo. The figures come from
  * `/api/coach/what-if` as they are.
  */
-export function WhatIfWeights({ weights }: { weights: CoachDiagnosis['weights'] }) {
+export function WhatIfWeights({ weights, folded = true }: {
+  weights: CoachDiagnosis['weights']
+  /** False inside a fold of its own ("내 기준" › 비중을 바꿔 보면): no second fold with the same name. */
+  folded?: boolean
+}) {
   const symbols = weights.map((w) => w.symbol)
   const [form, setForm] = useState<WhatIfForm>(() => weightsToForm(weights))
   const [asked, setAsked] = useState<WhatIfInput | undefined>(undefined)
@@ -64,8 +69,8 @@ export function WhatIfWeights({ weights }: { weights: CoachDiagnosis['weights'] 
     }
   }
 
-  return (
-    <Disclosure summary={WHAT_IF_TITLE_KO}>
+  const body = (
+    <>
       <p className="text-[13px] leading-5 text-ink-2">{WHAT_IF_FIXED_KO}</p>
 
       <form onSubmit={submit} className="mt-3 space-y-3">
@@ -75,7 +80,10 @@ export function WhatIfWeights({ weights }: { weights: CoachDiagnosis['weights'] 
               <label className="flex items-center justify-between gap-3">
                 <span className="min-w-0 flex-1">
                   <span className="block text-[15px] font-semibold break-all text-ink">{displaySymbol(w.symbol)}</span>
-                  <span className="num block text-[13px] whitespace-nowrap text-ink-2">지금 {w.weight_pct.toFixed(1)}%</span>
+                  {/* Today's weight as the start of the form: an input, repeated on purpose (ISSUE-104). */}
+                  <span className="num block text-[13px] whitespace-nowrap text-ink-2" data-figure={NOW_WEIGHT_KO} data-figure-echo="">
+                    {NOW_WEIGHT_KO} {w.weight_pct.toFixed(1)}%
+                  </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
                   {/* `inputClass` is full-width: the box around it sets the width, so the input
@@ -145,8 +153,9 @@ export function WhatIfWeights({ weights }: { weights: CoachDiagnosis['weights'] 
           </>
         )}
       </div>
-    </Disclosure>
+    </>
   )
+  return folded ? <Disclosure summary={WHAT_IF_TITLE_KO}>{body}</Disclosure> : body
 }
 
 function Result({ r }: { r: WhatIf }) {

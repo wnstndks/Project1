@@ -38,7 +38,7 @@ from sqlalchemy.orm import Session
 from app.data.assets import FX_USDKRW, FX_USDKRW_FIRST
 from app.data.etf_catalog import etf_info
 from app.data.provider import MarketDataError
-from app.db.models import Currency, FundamentalsRow, PolicySettingsRow, RuleSettingsRow
+from app.db.models import Currency, FundamentalsRow
 from app.services.coach import CoachService
 from app.services.fundamentals import from_payload
 from app.services.market_data import MarketDataService, SymbolNotFoundError
@@ -200,8 +200,9 @@ class StressService:
 
     def _tolerance(self) -> tuple[float, bool, bool]:
         policy = self.coach.get_policy()
-        policy_set = self.db.get(PolicySettingsRow, 1) is not None
-        saved = policy_set or self.db.get(RuleSettingsRow, 1) is not None
+        # Ids only: a stored row whose JSON cannot be decoded must not fail the page (ISSUE-092).
+        policy_set = self.coach.policy_set()
+        saved = self.coach.standard_saved()
         return float(policy["drawdown_tolerance_pct"]), policy_set, saved
 
     def report(self) -> dict:

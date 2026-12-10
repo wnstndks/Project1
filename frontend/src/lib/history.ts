@@ -23,11 +23,20 @@ export function historySpanDays(points: HistoryPoint[], today = new Date()): num
 /** Below this many days the chart is replaced by a hint about trade dates. */
 export const MIN_HISTORY_DAYS = 7
 
-/** The shortest preset range that still shows every point (relative to today); `ALL` when none does. */
-export function shortestCoveringRange(points: HistoryPoint[]): RangeKey {
+/**
+ * The four ranges of the home value history (plan N): 1개월 · 3개월 · 1년 · 전체. A fresh import
+ * has a few weeks or months; longer presets would only repeat "전체".
+ */
+export const HOME_HISTORY_RANGES = RANGE_OPTIONS.filter((o) => ['1M', '3M', '1Y', 'ALL'].includes(o.value))
+
+/**
+ * The shortest preset range (of `options`, all by default) that still shows every point (relative
+ * to today); `ALL` when none does.
+ */
+export function shortestCoveringRange(points: HistoryPoint[], options: readonly { value: RangeKey }[] = RANGE_OPTIONS): RangeKey {
   if (points.length === 0) return 'ALL'
   const first = firstDate(points)
-  for (const option of RANGE_OPTIONS) {
+  for (const option of options) {
     const start = rangeStart(option.value)
     if (start === undefined || start <= first) return option.value
   }

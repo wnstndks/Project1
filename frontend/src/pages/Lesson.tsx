@@ -119,7 +119,8 @@ function LessonView({ lesson }: { lesson: LessonDetail }) {
           title={demo ? AUTH_TEXT.demoReadOnly : undefined}
           onClick={() => save.mutate({ read: !read })}
           className={`rounded-xl px-5 py-2.5 text-sm font-semibold disabled:opacity-60 ${
-            read ? 'bg-fill text-ink' : 'bg-accent text-white hover:opacity-90'
+            // text-surface, not white: on the dark theme's light teal only the dark card tone reads (7.4:1).
+            read ? 'bg-fill text-ink' : 'bg-accent text-surface hover:opacity-90'
           }`}
         >
           {save.isPending ? '저장 중…' : read ? '읽음 ✓' : '읽었어요'}

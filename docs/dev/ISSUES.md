@@ -510,8 +510,7 @@
 - 현상: 2026-11-05 세션 재시작 뒤 `pytest` 전체가 수집 단계에서 `ValueError: body is 1540 chars; must be 700-1500 (chasing-buys)`로 멈추고 서버도 뜨지 않음. 콘텐츠 작성자가 검토 지적을 반영하던 중 본문이 상한을 넘은 상태로 세션이 끊김.
 - 원인: `app/learn/catalog.py`가 import 시점에 모든 강의를 로드·검증하고(fail-closed), `deps.py`가 `LearnService`를 import하므로 강의 하나의 검증 실패가 앱 전체로 번짐. 의도된 설계(잘못된 콘텐츠를 조용히 내보내지 않음)이지만 작성 중에는 전체 테스트가 함께 멈춤.
 - 근거: 스택 트레이스 `app/deps.py:29 → app/services/learn.py:28 → app/learn/catalog.py:61 → content/chasing_buys.py:5 → model.py:312`.
-- 해결 1차(quant-researcher, 리드 결정 D-034 8): 본문 상한을 1,500 → 1,800자로 올림(두 페르소나가 요구한 구조 문장을 넣을 자리; 하한 700 유지, 읽기 시간 계산 동일)과 "저장 전에 `tests/test_learn_content.py`를 먼저 돌린다"는 절차. → **재발**: verifier 1차 검증(N-LEARN-1) 중 같은 날 두 번 더(글자수 2,644·2,025·1,871자 초과, 이어서 금지어) 앱 전체 import가 막혀 홈·거래·코치까지 모든 API가 죽었다. 절차만으로는 막히지 않음.
-- 해결 2차(리드 결정, quant-researcher `catalog.py` + app-engineer 서비스·화면): fail-closed의 범위를 앱 전체 → 강의 한 편으로 좁힘. `catalog._load()`가 모듈을 하나씩 import해 실패한 강의만 빼고 `LESSON_LOAD_ERRORS[id]`에 기록·로그하며, `GET /api/learn/lessons`가 `load_errors`와 단서를 내보내고 화면이 그 단서를 보여 준다. `tests/test_learn_content.py`는 `LESSON_LOAD_ERRORS == {}`를 단언하므로 CI는 여전히 한 편이라도 틀리면 실패한다(조용한 대체 아님).
+- 해결: 1차(quant-researcher, 리드 결정 D-034 8): 본문 상한을 1,500 → 1,800자로 올림(두 페르소나가 요구한 구조 문장을 넣을 자리; 하한 700 유지, 읽기 시간 계산 동일)과 "저장 전에 `tests/test_learn_content.py`를 먼저 돌린다"는 절차. → **재발**: verifier 1차 검증(N-LEARN-1) 중 같은 날 두 번 더(글자수 2,644·2,025·1,871자 초과, 이어서 금지어) 앱 전체 import가 막혀 홈·거래·코치까지 모든 API가 죽었다. 절차만으로는 막히지 않음. / 2차(리드 결정, quant-researcher `catalog.py` + app-engineer 서비스·화면): fail-closed의 범위를 앱 전체 → 강의 한 편으로 좁힘. `catalog._load()`가 모듈을 하나씩 import해 실패한 강의만 빼고 `LESSON_LOAD_ERRORS[id]`에 기록·로그하며, `GET /api/learn/lessons`가 `load_errors`와 단서를 내보내고 화면이 그 단서를 보여 준다. `tests/test_learn_content.py`는 `LESSON_LOAD_ERRORS == {}`를 단언하므로 CI는 여전히 한 편이라도 틀리면 실패한다(조용한 대체 아님).
 - 검증: `tests/test_learn_content.py` 189 passed(깨진 모듈·잘못된 export·미작성 id를 monkeypatch로 흉내 내 나머지가 살아남는 테스트 포함), verifier 2차 검증에서 재현 예정.
 
 ### [ISSUE-051] `test_portfolio_api.py::test_sparklines_read_closes_where_each_position_is_priced`가 2026-11-11부터 날짜만으로 실패함
@@ -764,32 +763,165 @@
 - 원인: `_text()`가 Call·Name(지역)·BinOp(%)를 None으로 돌려주고 그 호출을 조용히 건너뛴다(verifier 확인).
 - 근거: verifier 5회차 스크래치 `verify-L6/neg_error_messages.py`·`neg_error_messages.txt`.
 - 해결: app-engineer: 수집기를 새로 써서 `.format()`(상수·리터럴)·`%`·다른 `app` 모듈 상수·지역 변수(대입이 모두 글일 때)·모듈 도우미 함수(모든 `return`이 글일 때)·`IfExp`를 풀고, `__init__`에서 메시지를 만드는 클래스(`OversellError`·`PriceUnavailableError`)는 `super().__init__`에서 검사한다. 그래도 풀 수 없는 호출은 `UNRESOLVED_ALLOWED`(파일:함수 → 건수·이유)와 비교해 새로 생기면 실패, 목록에 있는데 사라져도 실패(지금 목록은 비어 있음). 마지막 미해결이던 `CoachService.what_if`의 `DomainError(str(exc))`는 엔진의 한국어 상수로 먼저 거르고 남은 거절은 로그 + `WHAT_IF_INVALID_KO`. 수집 메시지 94개(호출 87곳, 지난번 빠지던 15곳 포함). 새 시험 `test_no_refusal_is_skipped_silently`·`test_the_collector_reads_every_message_shape`. 반대 검사(스크래치 앱 사본에 영어를 `str(exc)`·지역 변수·`.format`·`%`·허용 목록 낡은 항목으로 넣음) 5종 모두 실패 확인(`app-fix6/neg_results.txt`). 남은 범위: `services/coach.py`가 엔진 예외 글을 붙이는 `{exc}` 7곳은 이 시험의 `{exc}` 검사 대상 파일 밖 → ISSUE-090.
-- 검증: 미확인.
+- 검증: verifier 6회차(2026-12-03, 8564b3f 사본 `verify-L7/neg086`) → **통과**. 고치지 않은 시험을 앱 사본에 영어 거절을 리터럴·f-string·`.format`·`%`·지역 변수·도우미 함수·`str(exc)`·`exc.args[0]`·새 서비스 파일·클래스 속성 메시지로 넣고 돌려 10종 모두 실패, 낡은 허용 목록 항목도 실패, 한국어 대조군 통과. 수집 메시지 101개·호출 90곳·미해결 5개(모두 허용 목록). 남은 빈틈(별칭 import, `exc` 아닌 예외 변수 이름, 검사 대상 밖 파일, 매개변수 자리표시자, 도우미에 넘긴 영어 인자, services·api 밖 DomainError) → ISSUE-094.
 
 ### [ISSUE-087] 가져오기 화면이 사진 읽기 키가 없을 때 공급자 이름·파일 경로를 보인다
 - 현상: 키 없는 임시 서버 `/import`(390)에 "사진을 읽을 Anthropic API 키가 아직 설정되지 않았어요. backend/.env 파일에 Anthropic API 키를 넣습니다(넣을 자리는 .env.example에 적혀 있어요). 백엔드 서버를 다시 시작합니다."가 나온다. `/api/imports/status`의 `problem`에도 같은 공급자 이름. be20329부터. 심각도 낮음.
 - 원인(가설): 주인 설정 안내로 만든 문장이라 "화면에 모델·공급자 이름·설정을 보이지 않는다"(D-040)의 예외로 남았고, 화면 점검의 이름 목록에 Anthropic이 없어 걸리지 않는다.
 - 근거: `frontend/src/pages/Import.tsx:538,560-563`, `backend/app/api/imports.py:36`, 스크래치 `verify-L6/int_pages_online.txt`.
 - 해결: 리드 결정 — 화면은 누구에게나 한 문장, 주인용 설정 방법은 TODO_FOR_ME. app-engineer: `/imports/status`의 `problem`이 읽기 방식과 상관없이 `READER_NOT_READY_KO` "사진 읽기가 아직 준비되지 않았어요. 직접 입력으로 넣어 주세요."(키 없음·로컬 프로그램 꺼짐·모델 없음의 이유는 로그로만), `/import`의 설정 단계 목록(`SetupNeeded`)을 지우고 `ReaderNotReady`(한 문장 + "직접 입력하기 ›" → `#manual`로 스크롤), 유료 사진 읽기 안내도 회사 이름 대신 "사진은 숫자를 읽기 위해 바깥 AI 서비스로 보내고, 이 앱에 저장하지 않아요."(키 이름 `readerClaude` → `readerOutside`). `screen-check.mjs`가 그려진 글자(접힌 곳 포함)에서 공급자·모델 이름(Anthropic·Claude·OpenAI·ChatGPT·Gemini·Ollama·qwen·GDELT·FinBERT·Finnhub·LightGBM·yfinance·OpenFIGI·Upbit, "Finance"가 뒤따르지 않는 Yahoo)과 파일 경로(`.env`·`backend/`·`*.py` 등·`C:\`)를 세어 1 이상이면 실패. 펀드 보유 회사 이름 칸(`/compare`의 "ANTHROPIC PBC" 같은 데이터)은 `data-company-name`으로 표시해 세지 않음. 반대 검사 neg.html(이름 5·경로 5 → exit 1)·clean.html(0 → exit 0). 시험 `test_imports.py` 끝(세 경우 모두 같은 한 문장), `Import.test.tsx`, `sourceWords.test.ts`(금지 이름에 Claude·Ollama·OpenAI 추가). 임시 서버(유료 읽기 키 비움 8041, 로컬 읽기 죽은 주소 8042)에서 `/import` 390·770 직접 확인.
-- 검증: 미확인.
+- 검증: verifier 6회차(2026-12-03, 8564b3f 사본) → **일부 실패**. 통과: 유료 읽기 키 비움(8031)·로컬 읽기 죽은 주소(8032) 둘 다 `problem`이 같은 한 문장, `/import` 390·770 같은 문장 + "직접 입력하기 ›", 이름·경로 세기 반대 검사(이름 1·경로 2 → exit 1, clean 페이지 0). 실패: 같은 이름 세기가 재무 카드 회사 소개(데이터)의 제품 이름을 세어 실제 장부로 돌린 관문이 실패(ISSUE-091). 못 세는 모양(입력칸 속성·일부 경로·이름) → ISSUE-095. status API 응답에는 `engine`·`model` 값이 남음(화면에는 안 보임).
 
 ### [ISSUE-088] 허용폭이 소수 7자리 이상이면 "N%포인트 넘게"가 실제 차이보다 크게 읽힌다
 - 현상: 허용폭 b=5.032922998279121, 실제 차이 d=5.032922999279121(over)에서 "목표 80.0%보다 5.032923%포인트 넘게 많아요"(실제 차이는 5.032923보다 작음). 무작위 240,591문장 중 103건, 모두 7자리 이상 허용폭. 심각도 아주 낮음.
 - 원인: `band_pt_ko`가 `:.6f`로 반올림해 허용폭 표기를 올리고, over 마지막 갈래가 그 표기를 "넘게"의 하한으로 쓴다(verifier 확인). API `rebalance_band_pt`는 임의 실수를 받는다.
 - 근거: `strategy/coach.py:341,405`, 스크래치 `verify-L6/fuzz082.txt`.
 - 해결: risk-engineer: `band_pt_ko`가 허용폭 표기를 "실제 허용폭에서 `PCT_TOL`(1e-9) 안이고 `band + EPS`(1e-12) 이하인 값 중 소수 자릿수가 가장 적은 것"(자릿수 0~9마다 반올림 → 내림 후보, Decimal 정밀도 80)으로 정한다. 그래서 허용 밖으로 판정된 차이는 언제나 표기보다 크고 "N 넘게"의 N ≤ 실제 차이, 사람이 넣은 값("2.55"·"0.00001"·"1.2345678")은 그대로, 10자리 이상은 9자리. 허용 밖 마지막 갈래에 안전장치(차이가 표기보다 크지 않으면 숫자 없이 "조금 많아요/적어요", 비유한 값 제외). 판정은 그대로. 예: "목표 80.0%보다 5.032922998%포인트 넘게 많아요". 시험 `test_coach.py` 끝 2개(이슈 예·7/8/10자리 경계·흔한 값 그대로, seed 20261203 무작위 4,000 허용폭 × 경계 차이 — 옛 코드로 둘 다 실패 확인). evaluation-engineer가 엔진을 보기 전에 정한 규칙 R0~R4(스크래치 `eval-fix6/RULES.txt`)로 `test_coach_math.py` 끝 `TestBandWordsWithManyDecimals` 7개(무작위 6,000건 포함): 옛 코드 R2 위반 299건 → 새 코드 0.
-- 검증: 미확인.
+- 검증: verifier 6회차(2026-12-03, 8564b3f 사본) → **통과**. 엔진을 보기 전에 정한 규칙 R1~R5(`verify-L7/RULES_088.txt`: 표기 허용폭과 실제 차이 ≤ 1e-9이고 실제+1e-12를 넘지 않음, "N 넘게"의 N ≤ 실제 차이, 허용 안 숫자 ≤ 표기, 방향·부호·하이픈 없음, 흔한 입력 그대로 표기)로 `fuzz088.py`(seed 20261206, 허용폭 소수 0~15자리 3,000개 × 경계 오프셋 24개 양방향 + 무작위 + 이웃 float) 270,847번 호출 → 위반 0, 파싱 실패 0. 흔한 값 0·5·10·2.5·2.55·1e-5·99.5·0.1·1.2345678·33.333333333이 그대로 표기.
 
 ### [ISSUE-089] 규칙 설정이 단기 이동평균 ≥ 장기 이동평균을 받아들인다
 - 현상: 임시 서버에서 `PUT /api/rules/settings`에 `ma_short=200, ma_long=20`을 넣으면 200으로 저장된다(verifier가 원복). 화면 이름("60일 평균 아래"·"20일선 위")과 실제 창이 어긋날 수 있다. 기존부터로 보임. 심각도 낮음.
 - 원인(가설): 스키마·서비스에 두 값의 순서 검사가 없다(`ma_short.*ma_long` 검색 0건).
 - 근거: 스크래치 `verify-L6/api422b.txt`.
 - 해결: risk-engineer: `strategy/rules.py`에 `MovingAverageOrderError(ValueError)`(scope·symbol·short·long·scope_ko)와 `check_moving_average_order`, `RuleSettings.__post_init__`에서 덮어쓴 뒤 값 기준(전역 → 코인 → 종목) `ma_short < ma_long`이 아니면(같아도) 거부 — `replace`·`from_config`·프리셋 경로 모두 같은 검사. 지금 이동평균은 전역 값뿐(`SymbolRule`·`AssetClassRule`에 필드 없음, 시험으로 단언)이라 층별 검사는 대비용. 시험 `test_rules.py` 끝 3개(옛 코드는 ImportError로 실패). 기본값·프리셋 3종 통과. 설정값 시작 검사(risk-engineer): `config.Settings`의 `model_validator`가 `AM_RULES_MA_SHORT ≥ AM_RULES_MA_LONG`이면 시작을 거부(메시지는 설정 이름만, 값은 찍지 않음, `hide_input_in_errors` 유지), 시험 `test_rules.py` 끝(60/60·200/20·61/60 거부, 기본값·59/60 통과, 오류 글에 값 없음), `test_rules`·`test_security`·`test_coach` 501 통과. app-engineer: `services/rules.py`가 `MovingAverageOrderError`를 잡아 422 `invalid_rule_settings` "짧은 이동평균 기간(200일)은 긴 이동평균 기간(20일)보다 짧아야 해요."(코인·종목 덮어쓰기면 "코인 규칙의 …"·"BTC 종목 규칙의 …"), `defaults()`도 `from_config`의 같은 예외를 500 대신 같은 422로(시작 검사를 빠져나간 경우의 두 번째 방어). 시험 `test_rules_api.py` 끝(200/20·60/60 PUT 422와 저장값 유지, 저장된 규칙 없이 기본값이 뒤집힌 상태에서 규칙·코치·배우기 API 7개가 500이 아님), `Rules.test.tsx`(422 문장이 화면 경고 상자에 그대로). 임시 8041에서 PUT 200/20 → 422 확인.
+- 검증: verifier 6회차(2026-12-03, 8564b3f 사본) → **통과**. `Settings`가 200/20·60/60·61/60·"abc" 거부·59/60 통과, 오류 글에 값 없음, uvicorn도 200/20으로는 시작 거부. 임시 8030 PUT 200/20·60/60·61/60 → 422 한국어 문장, 저장값 (20,60) 유지, 20/60은 200. 저장된 규칙을 지우고 기본값을 200/20으로 바꾼 상태에서 규칙·코치·배우기·포트폴리오 API 15개 + PUT 프리셋 → 500 없음(`verify-L7/api089.txt`·`flip089.txt`).
 
 ### [ISSUE-090] 코치 서비스가 엔진의 영어 검증 글을 사용자 문장에 붙인다
 - 현상: `services/coach.py`의 7곳(정책 적용 395·현금 기록 414·기준 적용 541·정책 저장 594·현금 저장 608·과거 수익률 단서 881·사기 전 확인 1221)이 `{exc}`로 엔진(`strategy/coach.py`) 예외 글을 붙인다. 엔진 `raise ValueError` 90곳은 대부분 영어라, 사용자가 고칠 수 있는 422는 화면이 서버 문장을 그대로 보이므로 정책 폼에 "정책이 잘못되었습니다: goal_krw must be positive" 같은 글이 보일 수 있다. ISSUE-083에서 남겨 둔 항목, app-engineer가 086 보고에서 다시 짚음. 심각도 중간.
 - 원인: 엔진 검증 문장이 영어이고, 오류 문장 시험의 `{exc}` 검사가 `services/coach.py`를 대상 파일에 넣지 않았다(확인됨).
 - 근거: `backend/app/services/coach.py:396,415,541,594,608,881,1222`, `strategy/coach.py:302-314,479-499,553-559`.
 - 해결: risk-engineer: `strategy/coach.py`에 `InputError(ValueError)`(`field`·`message_ko`, `str(exc) == message_ko`)와 `INPUT_FIELD_LABELS_KO`(필드 → 화면 라벨), 사용자 입력 검증 33종(Policy 11필드·CashRecord 3필드·프리셋·pretrade_check 입력·what_if_weights)을 한국어 "~요" 문장으로(예: "목표 금액에는 0보다 큰 금액을 적어 주세요", "주식·코인·현금 목표 비중의 합이 지금 90%예요. 합이 100이 되게 적어 주세요"). 내부 불변식은 영어 ValueError 그대로. 경계값 변화 없음(`test_coach.py` 끝 성질 시험, 554 통과). evaluation-engineer: `test_coach_math.py`의 영어 단언 28곳을 `InputError` + `field`로, HEAD 엔진을 읽어 잡은 거부 경계 시험 13개 추가(323 통과, 경계 변화 없음). app-engineer: `services/coach.py`의 `{exc}` 7곳 → `InputError`는 `message_ko` 그대로, 그 밖은 로그 + 원문 없는 상수(`STORED_POLICY_INVALID_KO` 등), `_dec`·`_date`의 영어 필드 이름·입력 원문 제거, 빈 종목은 "종목을 적어 주세요". 새 `api/validation.py`가 `/api/coach` 경로의 FastAPI 입력 검증 422(영어 목록)를 한국어 한 문장 `{"detail", "code": "invalid_input"}`으로(예: goal_krw −1 → "목표 금액에는 0 이상의 숫자를 적어 주세요"), 다른 경로는 기본 그대로. `api/coach.py` what-if 비중 원문 되풀이 제거. 시험: `test_error_messages.py`의 원문 금지 검사 대상에 `services/coach.py`(`test_refusal_pastes_no_exception_text`), 엔진 `InputError` 문장 전수 검사(`test_input_error_sentences_are_plain_korean`), `test_coach_api.py` 끝 19건(정책·현금·사기 전 확인·what-if·깨진 저장 행), `Coach.test.tsx`(422 문장이 그대로 보임). 반대 검사 2종 실패 확인(스크래치 `app-fix6/neg090`). 관련 백엔드 464 + 164 통과, 프론트 884 통과. 남김: 코치의 "~다"로 끝나는 옛 거절 문장 일부(원문·영어 없음).
+- 검증: verifier 6회차(2026-12-03~04, 8564b3f 사본, 임시 8030·5190) → **일부 실패**. 통과: 정책 PUT 28종·사기 전 확인 10종·what-if 10종·리뷰 2종·프리셋 1종에서 영어 필드 이름·snake_case·"Input should"·예외 이름 0, 입력 원문("abc"·"2026-13-45" 등) 되풀이 0, 다른 경로 422는 FastAPI 기본 그대로, 390 코치 정책 폼·사기 전 확인 경고 상자에 서버 문장 그대로, 값이 틀린 저장 행은 500 없이 한국어 422. 실패: JSON이 아닌 저장 정책·현금 행은 코치·배우기 API 8개가 500, 검증에 실패한 저장 정책은 화면에서 복구할 길이 없음(ISSUE-092). 진단 창 reason의 `WINDOW_ERROR_KO.format(error=exc)` 2곳이 엔진 영어 원문을 붙임(ISSUE-094). 문장 다듬기(ISSUE-096). "~다"로 끝나는 거절 7종은 남김대로.
+
+### [ISSUE-091] 화면 점검이 회사 소개(데이터)에 든 제품 이름을 공급자 이름으로 세어, 실제 장부로 돌린 관문이 실패한다
+- 현상: 8564b3f에서 `.\scripts\precommit.ps1 -Screens`(5173, 실제 장부)가 5단계에서 실패 — `/assets/:symbol` 4너비 모두 "PROVIDER OR MODEL NAME x1 (Gemini)". 재무 API의 영어 회사 소개에 제품 이름이 들어 있다. seed 임시 서버로는 0이라 087의 "71회 0건"이 이 경우를 보지 못했다. 심각도 중간(관문이 실제 데이터에서 늘 빨가면 실패를 무시하게 됨).
+- 원인: `screen-check.mjs`가 `data-company-name` 요소만 빼고 세는데, `FundamentalsCard`의 회사 소개 문단(영어 원문)에는 그 표시가 없다(verifier 확인).
+- 근거: 관문 로그 `%TEMP%/asset-manager-precommit-20261203-183846/screens/report.json`(`sourceNames:["Gemini"]`), `verify-L7/precommit_out.txt`·`sc_l7desc.txt`.
+- 해결: (app-ia, 2026-12-04) 외부 데이터 글에 붙이는 일반 표시 `data-external-text`를 만들어 `FundamentalsCard`의 회사 소개, `NewsCard`의 제목·매체, `CongressTrades`의 의원 이름·원문 링크에 달고, 회사 이름에는 기존 `data-company-name`을 달았다. `screen-check.mjs`는 두 표시가 붙은 요소의 글자와 속성 글자를 빼고 센다.
+- 검증: 작성자 확인 — 표시 없는 회사 소개 페이지(l7desc)는 이름 1로 여전히 걸리고, 표시를 단 페이지(l7datamarked, Gemini·Ollama·Claude·경로 포함)는 0. seed 사본 화면 점검 67회 0건. verifier 7회차(2026-12-04) → 일부 통과. 실제 장부 `-Screens` 관문 통과(공급자 이름 0), 표시 없는 회사 소개는 여전히 1로 걸리고 표시한 글은 0(`verify-L8\sc_neg*.txt`). 남음: 종목 화면 머리·재무 요약 부제·가져오기·거래 검색의 회사 이름에 표시가 없음(ISSUE-102).
+
+### [ISSUE-092] 저장된 정책·현금 행이 깨지면 코치·배우기가 500이거나, 고칠 화면이 없는 안내를 낸다
+- 현상(8564b3f 사본): (a) `policy_json`·`cash_json`이 JSON이 아니면 `/api/coach/policy`·`diagnosis`·`rebalance`·`presets`·`pretrade`·`stress`, `/api/learn/skills`·`week`가 모두 500. (b) 값이 틀린 저장 정책은 모든 코치 API가 422 "저장된 기준을 읽지 못했어요. 내 기준 화면에서 다시 골라 주세요."인데, 390 `/my-standard`는 그 한 줄만 그리고 기준 고르기 버튼이 없고 `/coach`도 정책 폼 없이 같은 문장만 세 번 — 화면으로 복구할 길이 없다. (c) 저장된 현금이 음수면 저장 행 문구 대신 "원화 현금에는 0 이상의 숫자를 적어 주세요"(사용자는 아무것도 적지 않음). 심각도 중간(검증 규칙을 나중에 조이면 예전 저장 행이 이 상태가 됨).
+- 원인(가설): JSON 칼럼 디코드 오류가 서비스의 `ValueError` 처리 밖에서 나고, GET policy·presets가 저장 행을 검증한 뒤에만 답해 폼을 그릴 기본값도 오지 않는다.
+- 근거: `verify-L7/broken090.py`·`broken090.txt`·`int_recover.txt`.
+- 해결: (app-fix8, 2026-12-04) 원인 확인 — JSON 칸 디코드가 ORM 읽기에서 나 서비스 밖이었다. `services/coach.py`가 정책 행을 글자로 읽어 직접 풀고(`_stored`·`_decode_json_object`), JSON 아님·객체 아님·검증 실패를 모두 "읽지 못한 행"으로 다룬다(원문은 로그만). `GET /api/coach/policy`(`policy_payload(recover=True)`)·`/presets`는 깨진 행이면 200 + 기본값 + `stored_invalid`·한국어 안내, 계산 API는 한국어 422 그대로. 저장(`PUT /preset`·`/policy`)은 칸 단위로 덮어써 깨진 행을 고친다(프리셋은 현금 칸 유지). `stress.py`·`standard_saved`는 id만 읽고, 용어 카드는 깨진 행이면 상한 줄만 뺀다. 화면: `/my-standard`는 안내 한 줄 + 세 기준 카드, `/coach`는 안내 + 기본값 폼(진단·리밸런싱·리뷰는 저장 전까지 숨김). 음수 현금은 `STORED_CASH_INVALID_KO`.
+- 검증: 작성자 확인 — 깨진 행 9종 × 코치 8경로 500 없음, 배우기 4종 × 2경로, 390·770에서 깨진 행 → 고르기/저장 → 다시 열기 정상(`scratchpad\app-fix8\caps\`). pytest 관련 911 passed, vitest 907, tsc·oxlint·build 0. 셸로 저장소에 쓴 호출 0건(리드 실행 기록 검사), 리드가 백엔드 재시작 뒤 openapi에 `stored_invalid` 확인. 남은 점: 저장 행이 있으면 깨진 상태에서도 코치 머리말이 "내가 정한 정책을…"이라 쓴다(내 기준 한 화면 작업에서 다룸; app-standard가 `useStandardState`로 고침). verifier 7회차 → 통과. 임시 8070에서 깨진 행 9종×15경로 500 없음, 422·안내 모두 한국어, 390 `/my-standard`에서 고르기·세부 조정 저장으로 복구, 다시 열어도 정상(`verify-L8\broken092.txt`·`int092\`). 남은 점(낮음): 현금만 깨지면 `presets.stored_invalid=false`라 첫 화면 안내가 없고 기준을 다시 골라도 현금 칸은 그대로(사기 전 확인·배우기는 "내 기준 화면에서 현금을 다시 적어 주세요"라 안내). 위 해결 줄의 `/coach` 화면 설명은 이제 넘김 화면이다(복구 화면은 `/my-standard`).
+
+### [ISSUE-093] 커밋 전 관문의 위생·누출 검사가 걸러야 할 것을 통과시킨다
+- 현상(스크래치 임시 git 저장소, 합성 티커): (a) 스테이지한 루트 새 파일 통과 (b) 스테이지된 새 파일·`git mv`한 파일 이름에 든 보유 티커 통과(추적 안 된 파일만 이름을 봄) (c) `*.db.bak`·`.db.backup`·`.db3`·`.sqlite-wal`·`.sqlite-journal`·`.env~`·`.env-local`·`prod.env`·`env.local` 통과(앞의 다섯과 `.env~`는 `.gitignore`에도 없음) (d) 비밀 형태 목록에 scrypt 해시·세션 비밀·터널 토큰·`sk-proj-`·Finnhub 키 줄·개인 도메인 이메일·`yahoo.co.kr` 없음 (e) 바이너리(캡처 PNG)·5MB 넘는 글 파일을 보지 않음 (f) seed 식별자의 밑줄 낱말이 허용 목록이 됨 (g) 요약 표에 tsc 오류 개수가 안 나옴(PowerShell이 `$n개`를 변수로 읽음). 심각도 중간(실제 장부 백업·티커가 커밋에 들어갈 수 있음).
+- 원인: `precommit_scan.py`의 `root_strays`·파일 이름 검사가 추적 안 된 파일만 보고, 금지 접미사·비밀 패턴 목록이 좁고, 단어 경계에서 `_`를 경계로 본다(verifier 확인).
+- 근거: `verify-L7/neg_scan.py`·`neg_scan.txt`, `scripts/precommit.ps1` 4a.
+- 해결: (eval-fix6, 2026-12-04) `backend/scripts/precommit_scan.py`를 다시 썼다. (a) 스테이지로 추가하거나 이름을 바꿔 루트로 옮긴 파일도 실패, (b) 파일 이름 검사가 추적 안 된 파일 + `git diff HEAD --diff-filter=AR`을 본다, (c) DB 확장자 뒤 `.`·`-`·`~`가 오는 사본과 `.env` 변형(`.env.example`만 예외)을 대소문자 무시로 금지, (d) scrypt 해시·`eyJ…` 토큰·`sk-proj-` 등·이름이 KEY/SECRET/TOKEN/PASSWORD/HASH로 끝나는 설정 값·허용 목록 밖 이메일을 비밀 형태로 추가, (e) 이미지·바이너리는 내용을 읽지 않고 "직접 확인" 경고로 알리며 글 파일은 크기 제한 없이 줄 단위로 읽는다, (f) seed 허용 목록을 찾을 때 `_`를 글자로 본다, (g) `precommit.ps1`의 `$n개`를 `${n}개`로 고치고 같은 모양을 막는 시험을 넣었다. 리드가 `.gitignore`에 같은 범위의 DB 사본·env 변형 이름을 넣었다. 일부러 남긴 것: PNG 속 티커 바이트(경고만, 리드가 경고 목록 파일을 직접 연다), URL 속 소문자 티커(대소문자를 무시하면 흔한 낱말과 겹쳐 관문이 늘 실패).
+- 검증: 작성자 확인 — `tests/test_precommit_scan.py` 75 passed, verifier 사본 `neg_scan.py` 32건 중 30건 걸림(남은 2건은 위의 의도된 것), 실제 작업 트리 관문 1·2단계 통과. 셸로 저장소에 쓴 호출 0건(리드 실행 기록 검사). verifier 7회차 → 통과(6회차 32건 중 30건, 남은 2건은 의도대로). 새 구멍 9건(스테이지 내용과 작업 트리가 다를 때, 고친 바이너리·UTF-16 경고 없음 등)은 ISSUE-103(`verify-L8\neg_scan8.txt`).
+
+### [ISSUE-094] 오류 문장 시험이 보지 않는 거절 모양이 남았고, 코치 진단 창 이유에 엔진 영어 원문이 붙는다
+- 현상(8564b3f 앱 사본 + 원본 시험): 영어 거절을 `DomainError as Refuse` 별칭, `except ValueError as problem: f"…{problem}"`, `{exc}` 검사 대상 밖 파일의 `f"…{exc}"`, 한국어 도우미에 영어 인자, 매개변수 자리표시자(`f"…{reason}"`), services·api 밖의 DomainError로 넣으면 시험 통과. 별도로 `services/coach.py:940·1025`의 `WINDOW_ERROR_KO.format(error=exc)`가 엔진 `_check_returns`의 영어 글을 진단 창 `reason`에 붙인다(거절이 아니라 시험이 보지 않음). 심각도 낮음(지금 사용자 문장에는 해당 없음, 진단 reason만).
+- 원인: 수집기가 이름으로만 거절 클래스를 찾고, `EXC_PLACEHOLDER`가 이름 4개만 보며, 원문 금지가 `EXC_CHECKED` 파일에만, 매개변수는 "0"으로 채우고, 범위가 services·api뿐(verifier 확인).
+- 근거: `verify-L7/neg086.txt`, 8564b3f `backend/app/services/coach.py:186,940,1025`.
+- 해결: (app-fix8, 2026-12-04) `tests/test_error_messages.py`: 범위를 `app/` 전체로, 별칭(`as X`·`X = DomainError`) 추적, 예외를 담은 자리표시자는 이름과 무관하게 `{exc}`로 보아 모든 파일에서 금지(예외는 `EXC_ALLOWED`, 지금 비어 있음), 도우미 인자를 실제로 읽음, 매개변수 자리표시자는 호출처 인자로 다시 읽고 풀리지 않는 것만 `PARAMS_ALLOWED`(6개, 라우트에서 받은 티커·id, 낡은 항목은 실패). `services/coach.py`의 `WINDOW_ERROR_KO.format(error=exc)` 두 곳을 지우고 경우별 문장(`WINDOW_NO_ROWS_KO`·`NON_FINITE_KO`·`WINDOW_FAILED_KO`)으로, `update_policy`의 영어 칸 이름 문장을 `POLICY_MISSING_KO`로 바꿨다.
+- 검증: 작성자 확인 — verifier neg086 17경우를 사본에 다시 넣어 17/17 기대대로(`scratchpad\app-fix8\neg094.txt`). verifier 7회차 → 통과. 현재 코드 사본에 25경우를 넣어 24경우 기대대로(놓친 1경우는 api의 `HTTPException` 영어 detail, 지금 쓰는 곳 0). 남은 점(낮음): `services/learn.py:689`가 `replay_trades`의 영어 ValueError를 배우기 단서에 붙임(`verify-L8\neg094.txt`).
+
+### [ISSUE-095] 화면 점검의 공급자 이름·경로 세기가 입력칸 글자와 일부 경로·이름을 보지 않는다
+- 현상(스크래치 HTML): `placeholder`·`value`·`title`·`aria-label`에 든 이름·`backend/.env` → 0, `.\scripts\dev-backend.ps1`·`asset_manager.db`·`C:/Users/…`·`/home/…`·`alembic.ini`·`server.log` → 0, GPT-4o·Llama·Mistral·Hugging Face·pypdf·Cloudflare → 0. 심각도 낮음(지금 화면에는 0건).
+- 원인: `textContent`만 읽고, 경로 패턴이 역슬래시 드라이브와 일부 확장자만 본다(verifier 확인).
+- 근거: `verify-L7/sc_l7attr.txt`·`sc_l7paths.txt`·`sc_l7names.txt`.
+- 해결: (app-ia, 2026-12-04) `screen-check.mjs`가 `placeholder`·입력칸의 실제 값·`title`·`aria-label`·`alt` 글자도 센다. 경로 패턴에 `.ps1`·`.db`·`.ini`·`.log`, `C:/`·`/home/`·`/Users/`·`%USERPROFILE%` 꼴을, 이름 목록에 GPT·Llama·Mistral·Hugging Face·pypdf·Cloudflare·LGBM을 더했다("Yahoo Finance"는 출처 표기라 허용 유지). 같은 화면에서 이름 붙은 숫자(`data-figure`)가 두 번 나오면 실패하는 칸도 새로 넣었다(계획 N "숫자 하나는 한 곳에").
+- 검증: 작성자 확인 — verifier 페이지 사본 l7attr 이름 4·경로 2, l7paths 경로 8, l7names 이름 7, l7pos 이름 1·경로 2, l7clean 0. verifier 7회차 → 통과. 속성 5종·textarea·option 글자를 셈. 남은 구멍(낮음): 요소 경계에서 붙은 글자, `.md`·`.yml`·`.sh`·`docs/`·`deploy/` 경로, 드라이브 없는 `\Users`, sklearn·PyTorch 등, 뒤에 글자가 붙은 이름(`verify-L8\sc_neg.txt`).
+
+### [ISSUE-096] 코치 입력 거절 문장의 다듬을 곳
+- 현상(임시 8030·5190): 깨진·배열 본문 → "입력한 값의 값을 다시 확인해 주세요"("값" 겹침), 사기 전 확인 API `amount_krw=1e300` → "…1e+11 이하의 숫자를…"(과학 표기; 화면은 클라이언트가 먼저 막음), 리뷰 `month=2026-13` → "달은 YYYY-MM 형식이어야 합니다 (2026-13)"(입력 되풀이·영문 형식), 사기 전 확인 금액 칸 아래 "990.00억원", 클라이언트 문장 "목표 금액 (만원): 0 이상의 숫자를 입력하세요"가 서버 문장과 모양이 다름. 심각도 아주 낮음.
+- 원인(가설): `validation.py`의 `GENERIC_KO`+`FALLBACK_LABEL_KO` 조합, `_bound`의 `{x:,.10g}`, 리뷰 라우트의 옛 문장.
+- 근거: `verify-L7/api090.txt`·`int_pretrade_click.txt`·`int_coach390.txt`.
+- 해결: (app-fix8, 2026-12-04) 가설 확인. `api/validation.py`: 이름 없는 칸은 `GENERIC_UNLABELLED_KO`("입력한 내용을 다시 확인해 주세요"), 원화 상한은 `won_ko`("1,000억원 이하로"), nan·inf는 "숫자를 적어 주세요", `_bound`는 과학 표기 없음, `month` 형식 오류는 서비스와 같은 `MONTH_FORMAT_KO`("달은 2026-01처럼 연도-월로 골라 주세요"); `_parse_month`의 `0000-05` 500도 막음. 화면: 금액 칸 아래 `amountReadKo`("990억원", "1억 2,345만 6,789원"), 코치 폼 클라이언트 문장을 서버 문장 모양으로(`plainLabel`·`FORM_*_KO`).
+- 검증: 작성자 확인 — API·화면 문장 전후 대조, `pretradePhrases.test.ts`·`coach.test.ts` 통과. verifier 7회차 → 통과. TestClient 17경우 모두 한국어 한 문장, 500 없음(`verify-L8\api096.txt`). 아주 낮음: what-if `weights_pct=1e999`가 옛 모양 "VOO: 비중은 … 숫자여야 합니다", 프리셋 이름 오류가 "기준의 값을 다시 확인해 주세요".
+
+### [ISSUE-097] 사기 전 확인이 이미 손절선 아래인 종목을 "기준 가까움"·"기준 안 0.0%"로 보이고, 같은 종목에 "더 넣을 수 있는 돈"을 앞세운다
+- 현상(페르소나 검수, 실제 앱 390px, 2026-12-04): 이미 손절선 아래인 종목을 더 사는 계산에서 (a) 그 줄의 칩이 "기준 가까움"이고 접기 안에만 있음, (b) "손절선 손실 한도"가 여러 종목이 손절선 아래인데 "기준 안 · 0.0%", (c) 머리 문장은 "항목이 있어요"인데 첫 화면에는 비중 1개만, 접기 이름은 "확인하지 못한 것 1개"인데 안에 기준 넘음 4개, (d) 같은 코인을 `/my-standard` 비중 맞추기는 "줄이기 약 100만원", `/pretrade`는 "기준 안에서 더 넣을 수 있는 돈 약 88만원", 종목 화면은 "손절선 아래" 칩 옆에 "다음 추가 매수 가격 · 이미 이하", (e) "지난 가격" 문단에서 1년 고점 대비 하락을 두 번 말하고 접기 안 손절선 줄이 위 문단을 되풀이. 심각도 높음(초보자가 "안전"으로 읽음).
+- 원인(가설): `coach.pretrade_check`의 `below_stop` 줄 상태가 warn이고 손절 합산이 이미 아래인 종목을 0으로 세며, `room_krw`가 종목 상한만 보고 자산군 목표·손절선 상태를 보지 않는다. 화면은 `status_from_buy`만 접기 밖에 둔다.
+- 근거: `scratchpad\persona-1\out\c-03-result-*.png`·`c-04-detail-*.png`, `persona-2\out\a-04-result-*.png`(실제 값이 찍혀 있어 밖으로 옮기지 않음).
+- 해결: (백엔드, risk-097, 2026-12-04) 가설 확인. `pretrade_check`: 손절선 아래 종목 매수 줄은 over/over·effect worse로 `status_from_buy`에 들어감. 손절 합산은 손절선 아래 보유가 있으면 ok·warn 금지 — 나머지만 세어 한도를 넘으면 over, 아니면 unknown(이미 지난 손실은 한도와 비교할 수 없어 warn은 사실이 아닌 말이 됨). "더 넣을 수 있는 돈"은 손절선 아래·비중 맞추기 줄이기 종목(`coach.rebalance_reduces`, 비중 맞추기와 같은 계산)·자산군 목표 초과·코인 전체 상한 초과면 null + 새 필드 `room_withheld`·`room_withheld_ko`. 300개 무작위 장부로 사기 전 확인과 비중 맞추기가 반대말을 하지 않는다는 시험. 판단: 기본 기준에서 주식만 가진 사람은 "자산군 목표 초과"로 대부분 이 줄이 사라진다(비중 맞추기도 같은 말을 하므로 모순은 없음) — eval-097에 손계산·의견 요청. 화면(접기 밖 표시·접기 이름)은 app-fix9.
 - 검증: 미확인.
+
+### [ISSUE-098] 홈 "지금 확인할 것"의 "자세히 ›"가 그 항목들을 모아 보는 곳이 아니라 다른 화면으로 간다
+- 현상(페르소나 검수): "N종목이 손절선 아래"의 "자세히 ›"는 `/my-standard`(기준 고르기)로, "○○ 화면에서 보기"는 첫 종목 하나만, "이 밖에 3건 더 있어요"는 링크 없음, 배당락 줄의 "자세히 ›"는 강의로 간다(같은 이름, 다른 목적지). 옛 규칙 점검 표가 사라져 손절선 아래 종목을 모아 볼 곳이 없다. "한 종목 최대 비중 넘음" 줄을 보고 홈 목록에서 그 비중을 찾을 수 없다(보유 줄에서 비중을 뺌). 심각도 높음.
+- 원인: 계획 N이 규칙 결과 표를 없애며 목록의 목적지를 정하지 않았다(리드 계획 누락).
+- 근거: `scratchpad\persona-1\out\home-00-home-*.png`.
+- 해결: (app-fix9, 2026-12-04) 여러 종목을 세는 줄은 그 자리에서 "하나씩 보기 (N개)"로 펼쳐 종목마다 이름 붙은 숫자(현재가·손절선, 지금 비중·최대 비중, 날짜)와 "종목 보기 ›". 코치 위반 줄은 "이 밖에 N건"까지 펼침, 링크 글자는 목적지 이름("구성 보기", "흔들림 보기", "기준 바꾸기", "○○ 강의 보기"), 홈 확인 목록의 "자세히 ›" 제거.
+- 검증: 미확인.
+
+### [ISSUE-099] 같은 이름이 화면마다 다른 숫자·다른 이름이 같은 숫자
+- 현상(페르소나 검수): 홈 "손절선 아래 N종목"과 배우기 "손절선 아래에 머문 채 들고 있는 종목 M개"(N≠M, 판정·창이 다름), 홈 "지금까지"와 `/portfolio` "평가손익"(뜻이 겹쳐 보임; 실제로는 지금까지 = 평가 + 실현 + 배당), 종목 화면 "20일 평균 가격"과 세부 조정 "짧은 이동평균". 심각도 중간.
+- 원인(가설): 계획 N 원칙 2(이름 하나는 뜻 하나)를 숫자 위치 정리에만 적용하고 판정 이름은 점검하지 않음.
+- 근거: `scratchpad\persona-1\out\h-00-learn-*.png`·`g-00-portfolio-1.png`·`c-02-std-open-*`.
+- 해결: (2026-12-04) 서버(risk-097): 배우기 습관 줄을 "손절선 아래로 내려간 뒤 며칠째 계속 들고 있는 종목"으로. 프론트(app-fix9): 성과 탭 머리에 "지금까지 손익 = 평가손익 + 실현손익 + 배당" 한 줄, 환차손익은 "평가손익 안의 환율 몫"으로 평가손익 아래(근거 `services/portfolio.py` summary·`_fx_pnl_krw`), 세부 조정의 이동평균 칸 이름을 "짧은/긴 평균 가격의 날 수". 새 용어 카드 "지금까지 손익"은 quant-105.
+- 검증: 미확인.
+
+### [ISSUE-100] 쉬운 화면에 남은 전문어·작은 글자·되풀이
+- 현상(페르소나 검수): "%포인트"(종목 화면·사기 전 확인), "리밸런싱·허용 오차·표본"(배우기), 설명 없는 ARKK·BRK-B·QQQ(`/portfolio` 비교 곡선), "실매매·모의투자"(`/my-standard` 바닥), 종목 화면 "60일 평균 아래 … (기준 5일)", "1개월 뒤 손절선 아래로 끝날 가능성: 아주 높은 편"과 같은 화면 "예측 우위 없음"의 충돌, 숫자 둘 한 줄 줄바꿈("20일 평균 가격 · 60일 평균 가격", "한 종목 최대 / 비중"), 손익 구성에서 환차손익이 평가손익 안인지 불분명, 비교 차트 x축 "26.11" 세 번, 홈 "▼−18.7% 낮아요"(같은 뜻 세 번), 홈 "지금까지"·"투자원금"에 용어 카드 없음, 배우기 머리말이 사라진 "이번 주" 칸을 말함·"기록 부족 5개"인데 실제 6개·"0번·0.00%" 빈 증거 줄·같은 강의 링크 두 번·습관 칩과 강의 링크 12px. 심각도 중간~낮음.
+- 원인: 화면 이동 중 문구 점검을 새 위치에서 다시 하지 않음.
+- 근거: `scratchpad\persona-1\out\*`·`persona-2\out\*`의 화면 글자 덤프와 13px 미만 글자 목록.
+- 해결: (2026-12-04) 서버(risk-097): 서버 문장의 "%포인트"를 두 값 나란히로, 금지 목록 시험. 프론트(app-fix9): 보유 줄·종목 화면 "평균단가보다 ▼−18.7%"(부호·▲▼는 손익 규칙이라 남기고 "높아요/낮아요"만 뺌), 홈 투자원금·지금까지에 용어 카드, 배우기 머리말·"표본"→"기록"·기록 부족 단서는 습관 이름 나열·빈 증거 줄 숨김·같은 강의 링크 한 번·13px, 종목 화면 20일·60일 평균 한 줄씩·"N거래일째예요 (5거래일 이어지면 알려요)"·예측 우위 없음이면 손절선 가능성 줄을 "(참고만)" 접기 안으로, 비교 곡선 아래 "비교하는 것들" 설명·x축 반복 제거, 화면 칸의 "%포인트·허용 오차" 제거, "실매매·모의투자" → "실제 주문 꺼짐 · 이 앱은 주문을 내지 않아요". 남은 것: 프론트가 서버 문장(below_ma 상세·지난 가격 중복·이동평균 경고)을 정규식으로 다시 읽는 곳 → risk-097이 서버에서 바로 쉬운 말로 내게 함.
+- 검증: 미확인.
+
+### [ISSUE-101] "내 기준"이 지금 적용 중인 숫자를 거대한 접기 안에만 둔다
+- 현상(페르소나 검수): 머리는 "지금: 직접 정함"뿐이고 한 종목 최대 비중·손절선 등 지금 쓰는 숫자는 "세부 조정"(종목 수 × 5칸, 이동평균, 거래일, %포인트, 저장 버튼 두 개) 안에만 있다. 심각도 중간.
+- 원인: 세 화면의 폼을 합치며 요약 줄을 두지 않음.
+- 근거: `scratchpad\persona-2\out\c-02-std-open-*.png`.
+- 해결: (app-fix9, 2026-12-04) "지금: …" 아래 접기 밖에 "지금 쓰는 숫자" 4줄(한 종목 최대 비중·손절선(코인 따로)·코인 전체 최대 비중·견딜 수 있는 하락), 값은 정책·규칙 응답 그대로, 이름은 세부 조정 칸과 같음(시험). 현금 행만 깨지면 첫 화면 안내(`stored_cash_invalid_ko`).
+- 검증: 미확인.
+
+### [ISSUE-102] 화면 점검이 표시 없이 그리는 회사 이름 때문에 실제 장부에서 다시 실패할 수 있다 (091 남은 곳)
+- 현상: `data-company-name`·`data-external-text` 표시가 없는 회사 이름이 남음 — `AssetDetail.tsx:149,153`(종목 화면 머리), `FundamentalsSummary.tsx:34`(`/portfolio` 재무 요약 부제), `Import.tsx:474,615`, `TransactionForm.tsx:175`(검색 결과). 이름 목록에 Cloudflare·Gemini·Mistral이 있어 회사 이름에 그 낱말이 든 종목을 가지면 091과 같은 이유로 관문이 실패. 심각도 중간.
+- 원인: 091 해결이 회사 소개·뉴스·의원 글에만 표시를 달았다(verifier 확인).
+- 근거: 위 코드 위치, 스크래치 `verify-L8\sc_neg2.txt`.
+- 해결: (app-fix9, 2026-12-04) `AssetDetail` 머리 두 곳, `FundamentalsSummary` 부제, `Import.tsx` 코인 option·확인 행 이름, `TransactionForm` option, `HoldingsList`의 회사 이름 대체 줄에 `data-company-name`. 나머지는 Grep으로 이미 표시됨을 확인.
+- 검증: 미확인.
+
+### [ISSUE-103] 커밋 전 누출 검사가 스테이지 내용·고친 바이너리·UTF-16 글을 보지 않는다
+- 현상(스크래치 임시 git 저장소, 합성 티커 ZZZ): (N1) 티커를 스테이지한 뒤 작업 트리에서만 지우면 통과, 커밋에는 들어감. (N2·N4·N5) 이미 추적 중인 PNG·UTF-16·NUL이 든 파일을 고치면 경고도 없음(새 바이너리만 경고). (N3) 새 UTF-16 글 파일(Windows PowerShell 5.1의 `>` 출력)은 경고만. (N6·N7) 소문자 JSON `"session_secret"`, `KEY = 값` 통과. (N10·N11) `AIza…`·`xoxb-…` 통과. `dump.sql`은 금지 파일 아님. 심각도 중간(N1·N2·N4), 나머지 낮음.
+- 원인: 추가된 줄을 `git diff HEAD`(작업 트리)에서 읽고, 바이너리 판정이 NUL 바이트라 UTF-16을 바이너리로 보며, 고친 바이너리는 diff에 `+++` 줄이 없어 목록에 오르지 않는다(verifier 확인, `precommit_scan.py:271-346`).
+- 근거: 스크래치 `verify-L8\neg_scan8.py`·`neg_scan8.txt`.
+- 해결: (eval-fix6, 2026-12-04) 원인 확인. 추가된 줄을 인덱스(`git diff --cached HEAD`, 커밋되는 것)와 작업 트리 둘 다에서 읽고 인덱스에만 있는 줄에 "[스테이지된 내용]" 꼬리표. 바뀐 바이너리는 두 diff의 `--numstat -z`의 `-  -` 경로로 모아 "직접 확인" 경고(새/바뀐 개수 따로), UTF-16(BOM FF FE·FE FF)은 디코드해 검사하고 이름을 알림. Google API 키·Slack 토큰, 다른 철자의 비밀 설정(`_SECRET_SETTING_LOOSE`: 16자 이상·공백 없음·문자+숫자 섞인 덩어리만, 코드 상수·낱말 제외)을 추가. `.sql` 덤프를 금지 파일로(추적 중인 .sql 0, 마이그레이션은 Alembic .py). 리드가 `.gitignore`에 `*.sql`·`*.sql.*`를 넣음.
+- 검증: 작성자 확인 — `tests/test_precommit_scan.py` 102 passed, verifier `neg_scan8.py` 사본 52건 중 50건 걸림(남은 2건은 의도된 것), 실제 작업 트리 관문 1·2단계 통과(오탐 0, 바뀐 아이콘 PNG 4개 "직접 확인" 경고 — 리드가 열어 로고뿐임을 확인). 셸로 저장소에 쓴 호출 0건(리드 실행 기록 검사). verifier 확인 대기.
+
+### [ISSUE-104] 숫자가 계획 N의 "한 곳"보다 많은 화면에 보인다
+- 현상(seed 사본, 390): S&P500 "같은 돈"이 홈 한 줄 외에 `/portfolio` 성과 비교 범례 끝값으로. 총 자산이 범례 "내 자산 N만"과 `/review` "끝 자산"으로 다시 나옴. 비중이 8화면(홈 확인 줄·종목 화면·구성 탭 두 번·흔들림 탭·내 기준 두 곳·사기 전 확인·배우기·투자자 비교)인데 계획은 구성 + 종목 화면. 화면 점검의 같은 숫자 검사는 `data-figure`를 단 요소만 세어 구성 탭의 두 번을 0으로 냄. 심각도 중간.
+- 원인(가설): 비교 그래프·습관 증거·흔들림 몫을 옮기며 범례와 문장 속 숫자를 같은 숫자로 보지 않았다.
+- 근거: 스크래치 `verify-L8\pages390\*.open.txt`, `count8.txt`.
+- 해결: (app-fix9, 2026-12-04) 비교 곡선의 선 끝·범례 금액을 빼고 이름만(금액은 툴팁), 선 이름 "내 자산" → "총 자산". `/review` 이번 달 "끝 자산"은 "홈의 총 자산 ›" 링크. 구성 탭 "한 곳에 몰림"은 숫자 없이 "가장 큰 종목은 맨 위의 ○○", 막대에 `data-figure="비중 N위"`. 비중이 계산 입력인 곳(흔들림 몫·비중 맞추기·바꿔 보기)은 이름 "지금 비중" + `data-figure-echo`. 홈 S&P500 줄·종목 화면 비중에 `data-figure`.
+- 검증: 미확인.
+
+### [ISSUE-105] 강의·서버 문장이 사라졌거나 이름이 바뀐 화면을 가리킨다
+- 현상: "내 자산 자세히"(`crypto_specifics.py:75`, `etf_and_index.py:76`, `reading_company_numbers.py:74`; 지금 이름 "내 돈 자세히"), "이번 주 목록의 '미국 휴장' 항목"(`crypto_specifics.py:85`), "손절 시 손실액"(`earnings_week.py:86,195`, `position_sizing.py:13`; 화면은 "손절 시 손실"), "'손절 시 손실액' 한도"(`crypto_specifics.py:79`; 칸은 "한 종목 손절선까지 손실 한도"), "리밸런싱 허용 오차"(`rebalancing_bands.py:69`; 칸은 "비중 맞추기 허용 차이"), "배우기 화면"·"공부 페이지" 섞임, `/pretrade` 서버 문장 `strategy/coach.py:183,188` "내 규칙 점검과 같은 기준"(사라진 화면 이름, 기준 저장 전에도 보임; `testing/ownStandardWords.ts`의 허용 이유가 사라짐), `lib/learn.ts:109` '내 규칙에 걸림'. 심각도 중간.
+- 원인: 화면을 옮기며 옛 화면 이름을 backend/app 전체에서 찾지 않았다(실수 기록 2026-11-27 유형 재발).
+- 근거: 위 위치, 스크래치 `verify-L8\pages390\pretrade_symbol_VOO_amount_1000000.open.txt:120`.
+- 해결: (2026-12-04) 콘텐츠(quant-105): 강의 16편·용어 카드에서 옛 화면 이름을 새 이름으로("'내 돈 자세히' 구성 탭", 홈 "지금 확인할 것", 종목 화면 "기준으로 보면" 카드, "배우기", "거래 내역"), 칸 인용을 실제 칸 이름으로, 18편 모두 1,800자 안. `test_learn_content.py`의 `OLD_SCREEN_NAMES` 금지 목록과 용어 카드 같은 검사, `OWNED_STANDARD_RE`의 "내 규칙 점검" 예외 제거. 개념어 "규칙 점검"(D-027)·"허용 오차"(리밸런싱 개념)는 화면을 가리키지 않는 곳에만 남김. 서버(risk-097): 사기 전 확인 문장 "내 규칙 점검과 같은 기준" → "종목 화면의 손절선과 같은 기준". 프론트(`lib/learn.ts` 등)는 app-fix9.
+- 검증: 미확인.
+
+### [ISSUE-106] 원칙 2(이름 하나는 뜻 하나)가 남은 곳: "총자산"·"투자금"
+- 현상: 종목 화면 `RuleCard.tsx:181` "총자산의 N%", `lib/rules.ts:138` "총자산의 N%를 더 잃어요", 강의 position_sizing·diversification_basics·crypto_specifics·rebalancing_bands의 "총자산"·"투자금". 용어 카드 '투자원금'의 별칭이 "투자금"(`glossary.py:1069`)인데 '비중'·'한 종목 최대 비중' 설명(`glossary.py:1158,1174`, `lib/terms.ts:57,64`)은 "투자금"을 지금 가치로 씀. `terms.ts:64` "내가 정해 둔"은 기준 저장 전에도 보임. 심각도 낮음~중간(ISSUE-099와 같은 뿌리).
+- 원인(가설): 원칙 2를 코치 응답 이름에만 적용했다.
+- 근거: 위 위치.
+- 해결: (2026-12-04) 콘텐츠(quant-105): 강의의 "총자산"·"투자금"을 "총 자산(가진 종목의 지금 가치)"·"넣은 돈/투자원금"으로, 용어 카드 '투자원금'의 별칭에서 "투자금"을 빼고 '비중'·'한 종목 최대 비중' 설명을 "총 자산"으로, "내 기준으로"·"내가 적어 두는"을 중립으로. 금지 목록에 "총자산"·"투자금", `find_term("투자금")`·`find_term("총자산")`는 None. 프론트(`RuleCard.tsx`·`lib/rules.ts`·`lib/terms.ts`)는 app-fix9.
+- 검증: 미확인.
+
+### [ISSUE-107] 화면 삭제 뒤 남은 고아 코드
+- 현상: 쓰는 곳 없음 — `homeIcons.tsx`의 RulesIcon·CoachIcon·InboxIcon·PriceTagIcon, `standard.ts`의 PRESET_ORDER, `rules.ts`의 RuleStatus, 훅 useCoachPatterns·useQuote·useGurus. 시험만 씀 — rulesAttention·stopInUse·analysisPath·latestPair·PRETRADE_INTRO_KO. 심각도 낮음.
+- 원인: Coach·Rules·Welcome 화면 삭제 뒤 정리를 하지 않음.
+- 근거: 스크래치 `verify-L8\unused_exports.txt`.
+- 해결: (app-fix9, 2026-12-04) 아이콘 5개(LearnIcon 포함), PRESET_ORDER·RuleStatus·PRETRADE_INTRO_KO, 훅 useCoachPatterns·useQuote·useGurus, 시험만 쓰던 rulesAttention·stopInUse·latestPair와 그로 인해 고아가 된 reviewGroupPhrase·stopDistancePhrase를 그 시험과 함께 삭제. analysisPath는 홈이 쓰게 되어 남김.
+- 검증: 미확인.
+
+### [ISSUE-108] 차트 시리즈 파랑이 손실 파랑과 거의 같다
+- 현상: 홈 자산 추이의 "총 자산" 선과 흔들림 몫 막대가 `--series-1`(#2a78d6, 다크 #3987e5)인데 `--loss`(#1b64da, 다크 #449bff)와 거의 같은 파랑이고, 홈에서는 파랑 손실 숫자 바로 아래에 있다. 색 하나는 한 가지 뜻 규칙 위반. 심각도 낮음.
+- 원인(가설): 계획 N이 차트를 손익 숫자 옆(홈)으로 옮겼다.
+- 근거: 스크래치 `verify-L8\pages390\home@390.png`, `src/index.css:41,44,70,73`.
+- 해결: (app-fix9, 2026-12-04) `--series-1`을 보라로(라이트 #8e44ad, 다크 #c56bd0). dataviz 검증기로 손실 파랑 대비 정상 시각 ΔE 16.8·19.4, 적록색약 ΔE ≥ 8.1, 강조·주의·상승·series-2 대비 ΔE ≥ 15, 카드 대비 3:1 이상. `brand.test.ts`에 OKLab ΔE 시험. 남은 점: 다크 `--loss-mark` 대비 색약 ΔE 6.1(경고 구간; 손익은 부호·▲▼ 병기).
+- 검증: 미확인.
+
+### [ISSUE-109] 기본 기준에서 현금을 적으면 현금이 "기준 넘음", 주식이 "목표보다 적음"으로 나온다
+- 현상(eval-097 손계산, 2026-12-04): 기본 기준(보통)은 `AM_STRATEGY_BUDGET_*`에서 주식 80·코인 20·현금 0이다. 주식만 가진 사람이 현금을 조금이라도 적으면 `held_class_targets`가 현금 목표 0을 남겨 주식 100·현금 0이 되고, 현금 줄은 넘음, 주식 줄은 −N로 둘 다 기준 밖이 된다(예: 5종목 100만원 + 현금 25만원 → 주식 80.8 대 100). 사회초년생에게는 "현금을 적었더니 기준 밖"으로 읽힌다. 계획 N 전부터 있던 동작(현금 목표 0)이고 이번 변경으로 생긴 것은 아니다. 심각도 중간.
+- 원인(가설): 성향 프리셋과 기본 정책이 현금 목표를 0으로 둔다(비상금·대기 자금을 생각하지 않음).
+- 근거: `backend/tests/test_coach_math.py`의 `TestStocksOnlyUnderTheDefaultStandard`(MIXED + 현금 25만원 사례), `app/config.py`, `strategy/coach.py`의 `PRESETS`.
+- 해결: 미정(성향 프리셋의 현금 목표를 정하거나, 적은 현금을 "목표 없음"으로 볼지 결정 필요 — 다음 작업).
 - 검증: 미확인.

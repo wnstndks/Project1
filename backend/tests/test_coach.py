@@ -819,7 +819,8 @@ def test_targets_explicit_plus_remainder_split_by_current_value():
     assert plan.targets["B"] == pytest.approx(0.65 * 0.75)
     assert plan.source == {"A": "symbol", "B": "remainder", "C": "remainder"}
     assert plan.unallocated_pct == 0.0 and plan.capped == ()
-    assert plan.class_targets == {"stock": 80.0, "crypto": 0.0, "cash": 20.0}
+    # No coin held: the coin class is left out (its target is 0 here anyway), D-042 4.
+    assert plan.class_targets == {"stock": 80.0, "crypto": None, "cash": 20.0}
 
 
 def test_targets_explicit_over_class_are_scaled_down_with_a_note():
@@ -898,7 +899,9 @@ def test_targets_class_zero_closes_the_class_and_rebalance_sells_it_all():
     assert [(d.order.symbol, d.notional, d.status) for d in sells] == [("X", 200.0, "accepted")]
 
 
-def test_targets_class_without_holdings_is_unallocated_and_names_no_symbol():
+def test_targets_class_without_holdings_is_left_out_and_names_no_symbol():
+    # D-042 4: no stock held, so the 70% stock target is left out and the held classes are
+    # scaled back to 100 (coin 30 / cash 0 → coin 100). Nothing unallocated, no new symbol.
     hs = [holding("X", "crypto", value=100, currency="KRW")]
     plan = construct_targets(
         hs,
@@ -906,9 +909,11 @@ def test_targets_class_without_holdings_is_unallocated_and_names_no_symbol():
         WIDE,
         cash_known=True,
     )
-    assert plan.unallocated_pct == pytest.approx(70.0)
-    assert plan.targets == pytest.approx({"X": 0.30})
-    assert any(NO_PICK_NOTE_KO in n for n in plan.notes)
+    assert plan.unallocated_pct == 0.0
+    assert plan.class_targets == {"stock": None, "crypto": pytest.approx(100.0), "cash": 0.0}
+    # The coin cap (30%) still holds the coin at 30%: that is the cap, not the empty class.
+    assert plan.targets == pytest.approx({"X": 0.30}) and plan.capped == ("X",)
+    assert any(NO_PICK_NOTE_KO in n and "주식 목표 70%" in n for n in plan.notes)
     assert set(plan.targets) == {"X"}  # no new symbol
 
 
@@ -930,7 +935,7 @@ def test_targets_apply_symbol_and_crypto_caps_and_sum_to_at_most_one():
     assert plan.targets["A"] == pytest.approx(0.20)
     assert set(plan.capped) == {"A", "X", "Y"}
     assert sum(plan.targets.values()) == pytest.approx(0.50)
-    assert any("50.0%포인트가 현금으로 남습니다" in n for n in plan.notes)
+    assert any("전체의 50.0%는 현금으로 남습니다" in n for n in plan.notes)
     assert coach.CASH_UNKNOWN_TARGET_NOTE_KO in plan.notes
 
 
@@ -1062,7 +1067,8 @@ def check(**overrides):
 
 
 def test_violations_position_over_cap_only_above_the_cap():
-    found = check(weights=[w_of("A", 20), w_of("B", 20.5)])
+    # (a coin is held, as the exposure says: a class nobody holds is left out of the targets)
+    found = check(weights=[w_of("A", 20), w_of("B", 20.5), w_of("X", 20, "crypto")])
     assert codes(found) == ["position_over_cap"]  # A sits exactly on the cap
     over = found[0]
     assert over.subject == "B" and over.severity == "warn"
@@ -1875,6 +1881,9 @@ def test_what_if_weights_feed_risk_window_with_the_rest_as_cash():
 # --- pretrade_check -------------------------------------------------------------------------------
 
 POLICY_70_20_10 = {"target_stock_pct": 70, "target_crypto_pct": 20, "target_cash_pct": 10}
+# A stock-only book against this is never above its class target, so the room is given
+# (ISSUE-097 withholds it for a class above its target).
+STOCKS_ONLY = {"target_stock_pct": 100, "target_crypto_pct": 0, "target_cash_pct": 0}
 
 
 def cap_20(symbol: str) -> float:
@@ -2008,12 +2017,17 @@ def test_pretrade_cap_edge_exactly_on_the_cap_is_not_over():
 def test_pretrade_without_cash_counts_the_buy_as_new_money():
     book = [holding("AAA", value=50.0), holding("BBB", value=450.0)]
     r = pre(book, None, buy_krw=62.5)
+    # No coin held: the coin target is left out and stocks are judged against 100%, so the
+    # room is given under 70/20/10 too (lead decision 2026-12-04), as under a stock-only one.
+    given = pre(book, None, buy_krw=62.5, policy=policy(**STOCKS_ONLY))
+    assert r.room_withheld is None and r.room_krw == pytest.approx(given.room_krw)
     assert r.cash_known is False
     assert (r.equity_before_krw, r.equity_after_krw) == (500.0, 562.5)
     assert r.new_money_krw == 62.5
     assert r.weight_before_pct == pytest.approx(10.0)
     # (50 + x) / (500 + x) = 20%  →  x = (100 − 50) / 0.8 = 62.5
-    assert r.room_krw == pytest.approx(62.5) and r.room_after_krw == pytest.approx(0.0)
+    assert given.room_krw == pytest.approx(62.5) and given.room_after_krw == pytest.approx(0.0)
+    assert given.room_withheld is None
     assert r.weight_after_pct == pytest.approx(20.0)
     assert (r.cash_before_krw, r.cash_after_krw, r.cash_shortfall_krw) == (None, None, None)
     cash = item(r, "cash")
@@ -2023,14 +2037,19 @@ def test_pretrade_without_cash_counts_the_buy_as_new_money():
     cash_row = next(c for c in r.classes if c.asset_class == "cash")
     assert (cash_row.before_pct, cash_row.after_pct, cash_row.target_pct) == (None, None, None)
     assert cash_row.within_band is None
-    assert [c.subject for c in r.checks if c.code == "class_drift"] == ["stock", "crypto"]
-    # Targets 70/20/10 renormalised to the invested amount: 77.8 / 22.2.
-    assert item(r, "class_drift", "stock").limit == pytest.approx(70 / 90 * 100)
+    # No coin held: only the stock line, against the targets scaled back without coins.
+    assert [c.subject for c in r.checks if c.code == "class_drift"] == ["stock"]
+    assert item(r, "class_drift", "stock").limit == pytest.approx(100.0)
+    assert next(c for c in r.classes if c.asset_class == "crypto").target_pct is None
+    # With a coin held, targets 70/20/10 renormalised to the invested amount: 77.8 / 22.2.
+    coin = pre([*book, holding("XXX", "crypto", value=100.0, currency="KRW")], None, buy_krw=1.0)
+    assert [c.subject for c in coin.checks if c.code == "class_drift"] == ["stock", "crypto"]
+    assert item(coin, "class_drift", "stock").limit == pytest.approx(70 / 90 * 100)
 
 
 def test_pretrade_already_over_the_cap_has_negative_room():
     book = [holding("AAA", value=300.0), holding("BBB", value=700.0)]
-    r = pre(book, None, buy_krw=10.0)
+    r = pre(book, None, buy_krw=10.0, policy=policy(**STOCKS_ONLY))
     assert r.room_krw == pytest.approx(-100.0)  # 300 held against 20% of 1,000
     assert r.room_after_krw == pytest.approx(-110.0)
     assert item(r, "position_cap").status == "over"
@@ -2059,7 +2078,7 @@ def test_pretrade_room_is_the_largest_buy_that_stays_within_the_cap(seed):
     book = [holding("AAA", value=value), holding("BBB", value=other)]
 
     def after(buy: float):
-        return pre(book, cash, buy_krw=buy, cap_pct_of=lambda s: cap)
+        return pre(book, cash, buy_krw=buy, cap_pct_of=lambda s: cap, policy=policy(**STOCKS_ONLY))
 
     room = after(1.0).room_krw
     assert room is not None
@@ -2153,11 +2172,11 @@ def test_pretrade_class_weights_against_targets_and_band():
     stock = item(closer, "class_drift", "stock")
     assert (stock.status, stock.limit) == ("over", 70.0) and stock.value == pytest.approx(63.0)
     assert stock.effect == "better"
-    assert "목표 70.0%보다 7.0%포인트 적어요" in stock.detail_ko
+    assert "지금 60.0%, 사면 63.0%로 목표 70.0%보다 적어요" in stock.detail_ko
     assert "-7.0" not in stock.detail_ko and "−7.0" not in stock.detail_ko
-    assert "%p " not in stock.detail_ko and "%p," not in stock.detail_ko
+    assert "%p" not in stock.detail_ko and "포인트" not in stock.detail_ko
     assert item(closer, "class_drift", "cash").status == "over"
-    assert "목표 10.0%보다 7.0%포인트 많아요" in item(closer, "class_drift", "cash").detail_ko
+    assert "17.0%로 목표 10.0%보다 많아요" in item(closer, "class_drift", "cash").detail_ko
     assert item(closer, "class_drift", "crypto").status == "ok"
 
     # A coin buy pushes coins out of the band and leaves stocks as far out as they were.
@@ -2283,8 +2302,9 @@ EFFECTS = {"worse", "same", "better", "unknown"}
 
 
 def five_stocks() -> list[HoldingView]:
-    """Stocks only, 1,000 in all, AAA at 10%: with no cash record the default 80/20 policy
-    reads this book as stock 100% (+20) and coin 0% (−20), both outside the ±5%p band."""
+    """Stocks only, 1,000 in all, AAA at 10%. No coin is held, so the default 80/20 policy
+    leaves the coin target out and reads stocks against 100% (lead decision 2026-12-04):
+    no class line is outside. (It used to read stock +20 and coin −20, both outside.)"""
     values = {"AAA": 100.0, "BBB": 150.0, "CCC": 250.0, "DDD": 250.0, "EEE": 250.0}
     return [holding(s, value=v) for s, v in values.items()]
 
@@ -2302,13 +2322,17 @@ def stock_only(buy: float):
 
 
 def test_pretrade_a_class_outside_already_does_not_make_the_buy_itself_over():
+    # Stocks only on the default 80/20: the empty coin share is left out, so the one class
+    # line (stocks, 100% against 100%) is inside and nothing is outside already. The worst
+    # state after the buy is the cash line that cannot be compared. ("Outside already and not
+    # made worse" is pinned on a mixed book in
+    # test_pretrade_outside_already_and_the_buy_brings_it_nearer.)
     r = stock_only(1.0)
-    assert r.status == "over"  # the state after the buy: two classes sit outside their band
-    assert r.status_from_buy == "ok" and r.already_outside == 2
-    for cls in ("stock", "crypto"):
-        line = item(r, "class_drift", cls)
-        assert (line.status, line.status_before, line.effect) == ("over", "over", "same")
-        assert line.detail_ko.endswith(coach.PRETRADE_ALREADY_OUT_KO)
+    assert r.status == "unknown"
+    assert r.status_from_buy == "ok" and r.already_outside == 0
+    assert [c.subject for c in r.checks if c.code == "class_drift"] == ["stock"]
+    line = item(r, "class_drift", "stock")
+    assert (line.status, line.status_before, line.effect) == ("ok", "ok", "same")
     cap = item(r, "position_cap")
     assert (cap.status, cap.status_before, cap.effect) == ("ok", "ok", "worse")
     assert "기준 밖" not in cap.detail_ko and "이 매수로" not in cap.detail_ko
@@ -2323,12 +2347,12 @@ def test_pretrade_a_class_outside_already_does_not_make_the_buy_itself_over():
 def test_pretrade_status_from_buy_follows_what_the_buy_worsens():
     near = stock_only(120.0)  # AAA 220 / 1,120 = 19.6%: in the last tenth before 20%
     assert item(near, "position_cap").status == "warn"
-    assert (near.status, near.status_from_buy, near.already_outside) == ("over", "warn", 2)
+    assert (near.status, near.status_from_buy, near.already_outside) == ("warn", "warn", 0)
     past = stock_only(200.0)  # 300 / 1,200 = 25%
     cap = item(past, "position_cap")
     assert (cap.status, cap.status_before, cap.effect) == ("over", "ok", "worse")
     assert cap.detail_ko.endswith(coach.PRETRADE_PUSHED_OVER_KO)
-    assert (past.status, past.status_from_buy, past.already_outside) == ("over", "over", 2)
+    assert (past.status, past.status_from_buy, past.already_outside) == ("over", "over", 0)
 
 
 def test_pretrade_already_above_the_cap_and_pushed_further():
@@ -2340,8 +2364,10 @@ def test_pretrade_already_above_the_cap_and_pushed_further():
     assert "지금도 최대보다 100원 많음" in cap.detail_ko
     assert cap.detail_ko.endswith(coach.PRETRADE_ALREADY_OUT_WORSE_KO)
     assert r.status_from_buy == "over"
-    # Made worse by the buy, so it is not among the "outside already, untouched" lines.
-    assert r.already_outside == 2  # the two classes of a stock-only book
+    # Made worse by the buy, so it is not among the "outside already, untouched" lines; a
+    # stock-only book has no class outside (the coin target is left out).
+    assert r.already_outside == 0
+    assert r.room_withheld is None  # no class above its target: the over-cap fact is given
 
 
 def test_pretrade_outside_already_and_the_buy_brings_it_nearer():
@@ -2384,7 +2410,7 @@ def test_pretrade_passing_through_the_target_is_judged_by_distance_alone():
     through = pre(mixed_book(), 200.0, buy_krw=180.0, cap_pct_of=no_cap)
     cash = item(through, "class_drift", "cash")
     assert (cash.status, cash.status_before, cash.effect) == ("over", "over", "better")
-    assert "목표 10.0%보다 8.0%포인트 적어요" in cash.detail_ko
+    assert "지금 20.0%, 사면 2.0%로 목표 10.0%보다 적어요" in cash.detail_ko
     emptied = pre(mixed_book(), 200.0, buy_krw=200.0, cap_pct_of=no_cap)
     cash = item(emptied, "class_drift", "cash")
     assert (cash.status, cash.status_before, cash.effect) == ("over", "over", "same")
@@ -2530,6 +2556,8 @@ def test_pretrade_never_returns_a_non_finite_number():
             None,
             buy_krw=1.0,
             cap_pct_of=lambda s: 99.999999,
+            # stocks only, so the room is not withheld for a class above its target
+            policy=policy(**STOCKS_ONLY),
         )
     # Large but representable amounts still answer, with every number finite.
     for buy, cash in ((1e13, None), (1e13, 5e12), (1.0, 1e15)):
@@ -2683,9 +2711,10 @@ def test_pretrade_held_symbol_on_the_high_stop_in_profit_is_not_under_the_stop_l
     assert "below_stop" not in [c.code for c in r.checks]
     assert not any("손절선 아래" in c.detail_ko for c in r.checks)
     assert r.status_from_buy == "ok"
-    # The two classes of this stock-only book are the only lines outside already.
-    assert r.already_outside == 2
-    assert {c.code for c in r.checks if c.status_before == "over"} == {"class_drift"}
+    # A stock-only book: no coin held, so the coin target is left out and stocks are judged
+    # against 100% (lead decision 2026-12-04): nothing is outside already.
+    assert r.already_outside == 0
+    assert {c.code for c in r.checks if c.status_before == "over"} == set()
     # Over the limit stays over, still without a below_stop line.
     high = pre(
         book,
@@ -2878,10 +2907,14 @@ def test_pretrade_buy_that_pulls_the_stop_under_the_price_reports_the_added_loss
     assert r.total_risk_after_pct == pytest.approx(140_000.0 / 3_520_000.0 * 100)  # 4.0%
     risk = item(r, "total_risk")
     tail = coach.PRETRADE_RISK_STOP_MOVED_TAIL_KO.format(added="140,000원")
-    assert tail in risk.detail_ko and risk.effect == "worse"
+    # Before the buy AAA was under its stop and left out of the total, so the state before is
+    # "unknown" and so is the effect (eval-097); after it the stop moved under the price and
+    # the total counts it again: "ok" on its own figures.
+    assert tail in risk.detail_ko
+    assert (risk.status, risk.status_before, risk.effect) == ("ok", "unknown", "unknown")
     assert coach.PRETRADE_RISK_NOT_COUNTED_KO not in risk.detail_ko
     line = item(r, "below_stop")
-    assert (line.status, line.effect) == ("warn", "worse")
+    assert (line.status, line.effect) == ("over", "worse")
     assert line.detail_ko == coach.PRETRADE_RISK_STOP_MOVED_KO.format(
         price="112,000원", stop="119,000원", stop_after="105,778원", added="140,000원"
     )
@@ -3039,6 +3072,12 @@ OLD_NAMES = (
     # "사고 나면 / 사고 난 뒤" also reads as "after an accident" (사고): "사면 / 산 뒤"
     "사고 나",
     "사고 난",
+    # ISSUE-100: no gap in "%포인트" on the easy screens, two values side by side instead
+    "%포인트",
+    "포인트 많아요",
+    "포인트 적어요",
+    "포인트 남았어요",
+    "허용 ±",
 )
 # Verdict words the frontend keeps out of every status sentence (`lib/pretrade.ts` rule).
 VERDICT_WORDS = ("좋아요", "괜찮", "하세요", "마세요")
@@ -3596,13 +3635,21 @@ def test_pretrade_held_symbol_under_its_stop_in_a_loss_warns_with_its_own_line()
     assert r.stop_price_after == pytest.approx(120.0)
     assert 2050.0 / 15 * 0.85 < 120.0
     risk = item(r, "total_risk")
-    assert (risk.status, risk.status_before, risk.effect) == ("ok", "ok", "better")
+    # ISSUE-097: with a held symbol under its stop the total leaves it out: never "ok".
+    # Nothing compared, so no direction either (eval-097).
+    assert (risk.status, risk.status_before, risk.effect) == ("unknown", "unknown", "unknown")
+    assert risk.value is None
+    assert risk.effect != "better"  # never "이 매수로 손절선 손실 비율이 작아져요" here
+    assert risk.detail_ko.startswith(
+        coach.PRETRADE_RISK_BELOW_STOP_COUNT_KO.format(n=1) + ". " + coach.PRETRADE_RISK_REST_KO
+    )
     assert risk.detail_ko.endswith(coach.PRETRADE_RISK_NOT_COUNTED_KO)
     assert coach.PRETRADE_RISK_OFF_HIGH_KO not in risk.detail_ko
     line = item(r, "below_stop")
     order = [c.code for c in r.checks]
     assert order.index("below_stop") == order.index("total_risk") + 1
-    assert (line.status, line.status_before, line.effect) == ("warn", "warn", "worse")
+    # ISSUE-097: under the stop line is "기준 넘음", never "기준 가까움".
+    assert (line.status, line.status_before, line.effect) == ("over", "over", "worse")
     assert line.label_ko == "이미 손절선 아래"
     assert line.detail_ko == coach.PRETRADE_RISK_BELOW_STOP_KO.format(
         price="110,000원", stop="127,500원"
@@ -3611,7 +3658,7 @@ def test_pretrade_held_symbol_under_its_stop_in_a_loss_warns_with_its_own_line()
     assert coach.pretrade_effect_label_ko("below_stop", "worse") == (
         "손절선 아래에서 더 사는 매수예요"
     )
-    assert r.status_from_buy == "warn"
+    assert r.status_from_buy == "over"
     # The same flag as the rule check for this position.
     from app.strategy.rules import LimitState, PositionView, RuleSettings, evaluate
 
@@ -3765,8 +3812,9 @@ def test_pretrade_class_lines_are_never_warn_and_outside_words_mean_over():
 
 
 def test_drift_words_name_the_gap_without_a_hyphen():
-    assert coach.drift_pt_ko(-11.94, 70.0) == "목표 70.0%보다 11.9%포인트 적어요"
-    assert coach.drift_pt_ko(7.0, 20.0) == "목표 20.0%보다 7.0%포인트 많아요"
+    # Two values side by side, no gap in "%포인트" (ISSUE-100).
+    assert coach.drift_pt_ko(-11.94, 70.0) == "58.1%로 목표 70.0%보다 적어요"
+    assert coach.drift_pt_ko(7.0, 20.0) == "27.0%로 목표 20.0%보다 많아요"
     # Rounds to zero: no "−0.0", no direction; "같아요" only when it really is (ISSUE-082).
     assert coach.drift_pt_ko(-0.04, 70.0) == "목표 70.0%와 거의 같아요"
     assert coach.drift_pt_ko(0.0, 10.0) == "목표 10.0%와 같아요"
@@ -3790,7 +3838,8 @@ def test_class_sentences_never_put_an_ascii_hyphen_before_a_number():
     assert drift, [v.code for v in found]
     for v in drift:
         assert hyphen_number.search(v.detail) is None, v.detail
-        assert "%포인트 적어요" in v.detail or "%포인트 많아요" in v.detail, v.detail
+        assert "보다 적어요" in v.detail or "보다 많아요" in v.detail, v.detail
+        assert "포인트" not in v.detail, v.detail
     r = pre(mixed_book(), 200.0, buy_krw=30.0, cap_pct_of=no_cap)
     for c in r.checks:
         assert hyphen_number.search(c.detail_ko) is None, c.detail_ko
@@ -3808,19 +3857,29 @@ def test_rule_detail_signs_use_the_unicode_minus():
 # --- the drift words never read against the band verdict (ISSUE-082) ------------------------
 
 DRIFT_WORDS = re.compile(
-    r"목표 [\d.]+%(?:(?P<eq>와 같아요)|(?P<near>와 거의 같아요)|보다 (?:(?P<bit>조금) |"
-    r"(?P<n>[\d.]+)%포인트 (?P<past>넘게 )?)(?P<dir>많아요|적어요))"
+    r"(?:(?P<now>\d+(?:\.\d+)?)%로 )?목표 (?P<t>\d+(?:\.\d+)?)%(?:(?P<eq>와 같아요)|"
+    r"(?P<near>와 거의 같아요)|보다 (?:(?P<bit>조금) |(?P<past>\d+(?:\.\d+)?)% 넘게 )?"
+    r"(?P<dir>많아요|적어요))"
 )
+
+
+def shown_gap(m) -> Decimal | None:
+    """The gap a reader works out from the two printed weights (ISSUE-100), or None when
+    the words print no weight."""
+    if m["now"] is None:
+        return None
+    return abs(Decimal(m["now"]) - Decimal(m["t"]))
 
 
 def drift_words_agree(text: str, drift: float, band: float, inside: bool) -> bool:
     """Whether the drift words in `text` read the way the verdict `inside` says, against the
-    "허용 ±N%포인트" printed beside them: "같아요" only inside and within PCT_TOL; a printed gap
-    at or under the band only inside; above it (or "넘게", "조금") only outside; the direction
-    word follows the sign; the printed gap is the real one to its rounding."""
+    band rule printed beside them ("목표와 N%까지 차이는 기준 안이에요"): "같아요" only inside
+    and within PCT_TOL; two printed weights whose difference is at or under the band only
+    inside, above it (or "N% 넘게", "조금") only outside; the direction word follows the
+    sign; the printed difference is the real gap to its rounding."""
     m = DRIFT_WORDS.search(text)
     assert m, text
-    assert f"허용 ±{coach.band_pt_ko(band)}%포인트" in text, text
+    assert coach.band_rule_ko(band) in text, text
     shown = float(coach.band_pt_ko(band))
     if m["eq"]:
         return inside and abs(drift) <= coach.PCT_TOL
@@ -3829,10 +3888,12 @@ def drift_words_agree(text: str, drift: float, band: float, inside: bool) -> boo
     direction = (m["dir"] == "많아요") == (drift > 0)
     if m["bit"]:
         return direction and not inside and shown == 0.0
-    n = float(m["n"])
     if m["past"]:
+        n = float(m["past"])
         return direction and not inside and n == shown and abs(drift) > shown
-    return direction and (n <= shown) == inside and abs(n - abs(drift)) <= 0.05 + 1e-9
+    n = shown_gap(m)
+    assert n is not None, text
+    return direction and (float(n) <= shown) == inside and abs(float(n) - abs(drift)) <= 0.05 + 1e-9
 
 
 def test_drift_words_agree_with_the_band_verdict_at_the_edges():
@@ -3842,20 +3903,24 @@ def test_drift_words_agree_with_the_band_verdict_at_the_edges():
     assert words(5e-10, 80.0, 0.0) == "목표 80.0%와 같아요"
     assert words(1e-6, 80.0, 0.0) == "목표 80.0%보다 조금 많아요"
     assert words(-1e-6, 20.0, 0.0) == "목표 20.0%보다 조금 적어요"
-    assert words(0.008, 80.0, 0.0) == "목표 80.0%보다 0.01%포인트 많아요"
-    assert words(-0.04, 20.0, 0.0) == "목표 20.0%보다 0.04%포인트 적어요"
-    # Just over a band of 10: one more digit, else "N%포인트 넘게".
-    assert words(10.04, 70.0, 10.0) == "목표 70.0%보다 10.04%포인트 많아요"
-    assert words(-10.004, 70.0, 10.0) == "목표 70.0%보다 10%포인트 넘게 적어요"
-    assert words(10 + 1e-6, 70.0, 10.0) == "목표 70.0%보다 10%포인트 넘게 많아요"
-    assert words(10.06, 70.0, 10.0) == "목표 70.0%보다 10.1%포인트 많아요"
+    assert words(0.008, 80.0, 0.0) == "80.01%로 목표 80.0%보다 많아요"
+    assert words(-0.04, 20.0, 0.0) == "19.96%로 목표 20.0%보다 적어요"
+    # Just over a band of 10: one more digit, else "N% 넘게".
+    assert words(10.04, 70.0, 10.0) == "80.04%로 목표 70.0%보다 많아요"
+    assert words(-10.004, 70.0, 10.0) == "목표 70.0%보다 10% 넘게 적어요"
+    assert words(10 + 1e-6, 70.0, 10.0) == "목표 70.0%보다 10% 넘게 많아요"
+    assert words(10.06, 70.0, 10.0) == "80.1%로 목표 70.0%보다 많아요"
     # Just inside it (within PCT_TOL counts as inside, as the verdict does).
-    assert words(10 - 1e-6, 70.0, 10.0) == "목표 70.0%보다 10.0%포인트 많아요"
-    assert words(10 + 5e-10, 70.0, 10.0) == "목표 70.0%보다 10.0%포인트 많아요"
-    assert words(-9.96, 70.0, 10.0) == "목표 70.0%보다 10.0%포인트 적어요"
+    assert words(10 - 1e-6, 70.0, 10.0) == "80.0%로 목표 70.0%보다 많아요"
+    assert words(10 + 5e-10, 70.0, 10.0) == "80.0%로 목표 70.0%보다 많아요"
+    assert words(-9.96, 70.0, 10.0) == "60.0%로 목표 70.0%보다 적어요"
     # Inside, but one digit rounds past the band: two digits, else the band itself.
-    assert words(2.5500000001, 70.0, 2.55) == "목표 70.0%보다 2.55%포인트 많아요"
-    assert words(2.5550000005, 70.0, 2.555) == "목표 70.0%보다 2.555%포인트 많아요"
+    assert words(2.5500000001, 70.0, 2.55) == "72.55%로 목표 70.0%보다 많아요"
+    assert words(2.5550000005, 70.0, 2.555) == "72.555%로 목표 70.0%보다 많아요"
+    # A target with more decimals than one is printed to the gap's decimals, so the two
+    # printed numbers differ by exactly the printed gap.
+    assert words(-10.04, 77.77, 10.0) == "67.73%로 목표 77.77%보다 적어요"
+    assert words(-11.94, 77.7777, 5.0) == "65.9%로 목표 77.8%보다 적어요"
     # Inside, rounds to zero, not zero: "거의 같아요".
     assert words(0.03, 70.0, 5.0) == "목표 70.0%와 거의 같아요"
     # The caller's verdict wins over the default one (the violations list uses EPS).
@@ -3881,9 +3946,9 @@ def test_pretrade_band_zero_never_reads_equal_beside_an_outside_chip():
         assert "같아요" not in line.detail_ko, line.detail_ko
         assert line.detail_ko.endswith(coach.PRETRADE_PUSHED_OUT_KO)
     assert stock.detail_ko.startswith(
-        "주식 사면 80.0% · 목표 80.0%보다 0.01%포인트 많아요 (허용 ±0%포인트, 지금 80.0%)"
+        "주식은 지금 80.0%, 사면 80.01%로 목표 80.0%보다 많아요. 목표와 같아야 기준 안이에요"
     )
-    assert "목표 20.0%보다 0.01%포인트 적어요 (허용 ±0%포인트" in crypto.detail_ko
+    assert "사면 19.99%로 목표 20.0%보다 적어요. 목표와 같아야 기준 안이에요" in crypto.detail_ko
     # The violations list reads the same way, with the space before the bracket.
     after = [holding("AAA", value=800_100.0), holding("XXX", "crypto", value=199_900.0)]
     found = violations(
@@ -3898,8 +3963,12 @@ def test_pretrade_band_zero_never_reads_equal_beside_an_outside_chip():
         RiskLimits(max_position_weight=1.0),
     )
     drift = {v.subject: v.detail for v in found if v.code == "class_drift"}
-    assert drift["stock"] == "주식 비중 80.0% · 목표 80.0%보다 0.01%포인트 많아요 (허용 ±0%포인트)"
-    assert drift["crypto"] == "코인 비중 20.0% · 목표 20.0%보다 0.01%포인트 적어요 (허용 ±0%포인트)"
+    assert (
+        drift["stock"] == "주식 비중이 80.01%로 목표 80.0%보다 많아요. 목표와 같아야 기준 안이에요"
+    )
+    assert (
+        drift["crypto"] == "코인 비중이 19.99%로 목표 20.0%보다 적어요. 목표와 같아야 기준 안이에요"
+    )
 
 
 def test_drift_words_agree_with_the_verdict_over_random_books():
@@ -3953,7 +4022,7 @@ def test_drift_words_agree_with_the_verdict_over_random_books():
             m = DRIFT_WORDS.search(line.detail_ko)
             for key in ("eq", "near", "bit", "past"):
                 seen[key] += bool(m[key])
-            seen["two_digits"] += bool(m["n"] and re.fullmatch(r"\d+\.\d\d", m["n"]))
+            seen["two_digits"] += bool(m["now"] and re.fullmatch(r"\d+\.\d\d", m["now"]))
         after = [holding("AAA", value=stock_after), holding("XXX", "crypto", value=crypto)]
         found = violations(
             pol,
@@ -4032,7 +4101,8 @@ def test_coach_generated_sentences_have_no_ascii_dash_before_a_number():
         RiskLimits(max_position_weight=1.0),
     )
     drift = [v.detail for v in found if v.code == "class_drift"]
-    assert drift and all(" (허용 ±5%포인트)" in d and "요(허용" not in d for d in drift), drift
+    band_rule = coach.band_rule_ko(5.0)
+    assert drift and all(f"요. {band_rule}" in d and "포인트" not in d for d in drift), drift
     texts = [v.detail for v in found] + [f.detail for f in avg + again]
     for r in (
         pre(mixed_book(), 200.0, buy_krw=30.0, cap_pct_of=no_cap),
@@ -4063,11 +4133,11 @@ def test_drift_words_inside_a_three_decimal_band_never_print_more_than_the_gap()
     """Both roundings pass a band like ±12.589: the gap is rounded down to the band's
     decimals (printed ≤ real gap ≤ band), never printed as the band itself."""
     words = coach.drift_pt_ko
-    assert words(12.585, 70.0, 12.589, inside=True) == "목표 70.0%보다 12.585%포인트 많아요"
-    assert words(-2.995, 70.0, 2.996, inside=True) == "목표 70.0%보다 2.995%포인트 적어요"
+    assert words(12.585, 70.0, 12.589, inside=True) == "82.585%로 목표 70.0%보다 많아요"
+    assert words(-2.995, 70.0, 2.996, inside=True) == "67.005%로 목표 70.0%보다 적어요"
     for gap, band in ((12.585, 12.589), (2.995, 2.996)):
-        m = DRIFT_WORDS.search(words(gap, 70.0, band, inside=True) + f" (허용 ±{band:g}%포인트)")
-        assert float(m["n"]) <= gap <= band
+        m = DRIFT_WORDS.search(words(gap, 70.0, band, inside=True))
+        assert float(shown_gap(m)) <= gap <= band
 
 
 # --- the band text never rounds past the verdict (ISSUE-088) -------------------------------
@@ -4102,15 +4172,20 @@ def band_words_hold(drift: float, band: float, inside: bool) -> str | None:
         return f"direction: {text}"
     if m["bit"]:
         return None if not inside else f"조금 inside: {text}"
-    n = Decimal(m["n"])
-    if inside:
-        if m["past"] or n > shown:
-            return f"inside but {n} > band {band_text}: {text}"
-        return None
     if m["past"]:
+        n = Decimal(m["past"])
+        if inside:
+            return f"inside but 넘게: {text}"
         if n != shown or not n < gap:
             return f"넘게 {n} vs gap {gap} band {band_text}: {text}"
         return None
+    n = shown_gap(m)
+    if n is None:
+        # Only a weight below 0 (a gap past the target of 70 downwards, which no real book
+        # has) drops the printed weight.
+        return None if drift < -69.9 else f"no weight printed: {text}"
+    if inside:
+        return None if n <= shown else f"inside but {n} > band {band_text}: {text}"
     return None if n > shown else f"outside but {n} <= band {band_text}: {text}"
 
 
@@ -4122,7 +4197,7 @@ def test_band_text_with_many_decimals_never_overstates_the_gap():
     band, gap = 5.032922998279121, 5.032922999279121
     # The violations list (EPS) calls this outside; the pretrade line (PCT_TOL) inside.
     assert band_ko(band) == "5.032922998"
-    assert words(gap, 80.0, band, inside=False) == "목표 80.0%보다 5.032922998%포인트 넘게 많아요"
+    assert words(gap, 80.0, band, inside=False) == "목표 80.0%보다 5.032922998% 넘게 많아요"
     for inside in (True, False):
         assert band_words_hold(gap, band, inside) is None
         assert band_words_hold(-gap, band, inside) is None
@@ -4130,22 +4205,18 @@ def test_band_text_with_many_decimals_never_overstates_the_gap():
     assert band_ko(1.2345678) == "1.2345678"
     assert band_ko(3.14159265) == "3.14159265"
     assert band_ko(2.7182818284) == "2.718281828"
-    assert words(1.2345678 + 2e-9, 70.0, 1.2345678) == (
-        "목표 70.0%보다 1.2345678%포인트 넘게 많아요"
-    )
+    assert words(1.2345678 + 2e-9, 70.0, 1.2345678) == "목표 70.0%보다 1.2345678% 넘게 많아요"
     assert words(-(3.14159265 + 2e-9), 70.0, 3.14159265) == (
-        "목표 70.0%보다 3.14159265%포인트 넘게 적어요"
+        "목표 70.0%보다 3.14159265% 넘게 적어요"
     )
     # Two digits already read above the nine-decimal text: no "넘게" needed.
-    assert words(2.7182818284 + 2e-9, 70.0, 2.7182818284) == "목표 70.0%보다 2.72%포인트 많아요"
-    assert words(2.718281828 + 2e-9, 70.0, 2.718281828) == "목표 70.0%보다 2.72%포인트 많아요"
+    assert words(2.7182818284 + 2e-9, 70.0, 2.7182818284) == "72.72%로 목표 70.0%보다 많아요"
+    assert words(2.718281828 + 2e-9, 70.0, 2.718281828) == "72.72%로 목표 70.0%보다 많아요"
     assert words(12.34167891 + 2e-9, 70.0, 12.34167891) == (
-        "목표 70.0%보다 12.34167891%포인트 넘게 많아요"
+        "목표 70.0%보다 12.34167891% 넘게 많아요"
     )
     # Just inside a ten-decimal band, above its nine-decimal text: printed at the text.
-    assert words(2.7182818289, 70.0, 2.7182818284, inside=True) == (
-        "목표 70.0%보다 2.7%포인트 많아요"
-    )
+    assert words(2.7182818289, 70.0, 2.7182818284, inside=True) == "72.7%로 목표 70.0%보다 많아요"
     for band in (1.2345678, 3.14159265, 2.7182818284, 0.1234567, 12.34567891):
         for delta in (0.0, 1e-13, 2e-12, 5e-10, 1e-9, 1.5e-9, 2e-9, 5e-9, 1e-8, 5e-8, 1e-7):
             for sign in (1, -1):
@@ -4165,7 +4236,7 @@ def test_band_text_with_many_decimals_never_overstates_the_gap():
         "0.00001",
         "99.5",
     ]
-    assert words(5.0 + 1e-6, 70.0, 5.0) == "목표 70.0%보다 5%포인트 넘게 많아요"
+    assert words(5.0 + 1e-6, 70.0, 5.0) == "목표 70.0%보다 5% 넘게 많아요"
     assert words(1e-6, 70.0, 0.0) == "목표 70.0%보다 조금 많아요"
 
 
@@ -4439,3 +4510,510 @@ def test_input_error_keeps_value_error_callers_working():
     assert str(exc) == exc.message_ko == exc.args[0]
     assert exc.field == "goal_date"
     assert InputError("합이 100이 되게 적어 주세요").field is None
+
+
+# --- ISSUE-097: under the stop line is "기준 넘음", the stop total is never "기준 안" with a
+# symbol under its stop, and no room beside a reason the same standard gives to hold back -----
+
+
+def under_stop_aaa():
+    """AAA 10 units at average 150, price 110, high 150, cut 15, trail 20: under its stop
+    line (127.5) while in a loss, the rule check's `below_stop`."""
+    book = [held_aaa(10, 110.0), holding("BBB", value=1_000_000.0)]
+    return book, basis(10, 150.0, 110.0, 150.0)
+
+
+def test_pretrade_buy_under_the_stop_line_is_over_and_says_it_plainly():
+    book, stop = under_stop_aaa()
+    r = pre(book, None, buy_krw=550_000.0, cap_pct_of=no_cap, stop_basis=stop)
+    line = item(r, "below_stop")
+    assert (line.status, line.status_before, line.effect) == ("over", "over", "worse")
+    assert coach.PRETRADE_STATUS_LABELS_KO[line.status] == "기준 넘음"
+    assert r.status_from_buy == "over" and r.status == "over"
+    # "worse": the buy's own doing, never among the lines "outside already, untouched".
+    assert r.already_outside == sum(
+        c.status_before == "over" and c.status == "over" and c.effect != "worse" for c in r.checks
+    )
+    assert line.detail_ko.startswith("이미 손절선 아래예요(현재가 110,000원 · 손절선 127,500원). ")
+    assert "손절선 아래에서 더 사면, 가격이 더 내려갈 때 잃는 돈도 커져요" in line.detail_ko
+    from app.learn.model import BANNED_PATTERN
+
+    assert BANNED_PATTERN.search(line.detail_ko) is None, line.detail_ko
+    for word in BANNED_WORDS + VERDICT_WORDS + OLD_NAMES:
+        assert word not in line.detail_ko, word
+
+
+def test_pretrade_stop_total_is_never_ok_while_a_held_symbol_is_under_its_stop():
+    # A first buy of CCC; BBB is under its stop line in the rule check. The total of the
+    # rest is 0.0%, far under the 8% limit: the line used to read "기준 안 · 0.0%".
+    book = two_stocks()
+    plain = pre(book, 600.0, symbol="CCC", buy_krw=50.0)
+    assert item(plain, "total_risk").status == "ok"  # nobody under a stop: as before
+    r = pre(book, 600.0, symbol="CCC", buy_krw=50.0, below_stop_symbols=["BBB"])
+    risk = item(r, "total_risk")
+    assert (risk.status, risk.status_before) == ("unknown", "unknown")
+    assert risk.value is None and risk.limit == 8.0
+    assert risk.detail_ko.startswith(
+        "손절선 아래 종목 1개는 이미 손절선을 지나 이 합계에 넣지 못했어요. 나머지 종목만 세어, "
+        "모든 손절선에 닿으면"
+    )
+    assert coach.PRETRADE_STATUS_LABELS_KO[risk.status] == "확인 못 함"
+    # The figure is still in the answer for whoever needs it; the line just does not judge it.
+    assert r.total_risk_after_pct == pytest.approx(plain.total_risk_after_pct)
+    # Two under their stops: the count says so.
+    two = pre(book, 600.0, symbol="CCC", buy_krw=50.0, below_stop_symbols=["AAA", "BBB"])
+    assert item(two, "total_risk").detail_ko.startswith("손절선 아래 종목 2개는")
+    # Over the limit on the rest alone is known for sure: "over", with its figure.
+    over = pre(
+        book,
+        600.0,
+        symbol="CCC",
+        buy_krw=50.0,
+        total_risk_pct_equity=20.0,
+        below_stop_symbols=["BBB"],
+    )
+    line = item(over, "total_risk")
+    assert (line.status, line.status_before) == ("over", "over")
+    assert line.value == pytest.approx(over.total_risk_after_pct)
+    # Not held: refused (the service passes the rule check's own held symbols).
+    with pytest.raises(ValueError, match="not held"):
+        pre(book, 600.0, below_stop_symbols=["ZZZ"])
+    with pytest.raises(ValueError, match="not held"):
+        pre(book, 600.0, reduce_symbols=["ZZZ"])
+
+
+def test_pretrade_bought_symbol_under_its_stop_counts_itself_in_the_left_out_total():
+    book, stop = under_stop_aaa()
+    r = pre(book, None, buy_krw=550_000.0, total_risk_pct_equity=1.0, stop_basis=stop)
+    risk = item(r, "total_risk")
+    assert risk.status == "unknown" and risk.detail_ko.startswith("손절선 아래 종목 1개는")
+    # The rule check's list may name it too: still one.
+    again = pre(
+        book,
+        None,
+        buy_krw=550_000.0,
+        total_risk_pct_equity=1.0,
+        stop_basis=stop,
+        below_stop_symbols=["AAA"],
+    )
+    assert item(again, "total_risk").detail_ko == risk.detail_ko
+
+
+def withheld_line(r) -> str:
+    return item(r, "position_cap").detail_ko
+
+
+def test_pretrade_room_is_withheld_with_its_reason():
+    # Under its stop line.
+    book, stop = under_stop_aaa()
+    r = pre(book, None, buy_krw=1_000.0, stop_basis=stop, policy=policy(**STOCKS_ONLY))
+    assert (r.room_krw, r.room_after_krw, r.room_withheld) == (None, None, "below_stop")
+    assert r.room_withheld_ko == coach.ROOM_WITHHELD_KO["below_stop"]
+    assert f" · {r.room_withheld_ko}" in withheld_line(r)
+    # Named by the rule check only (no stop basis): the same.
+    named = pre(two_stocks(), 600.0, below_stop_symbols=["AAA"], policy=policy(**STOCKS_ONLY))
+    assert named.room_withheld == "below_stop" and named.room_krw is None
+    # Reduced by the rebalance of the same standard.
+    reduced = pre(two_stocks(), 600.0, reduce_symbols=["AAA"])
+    assert reduced.room_withheld == "rebalance_reduce" and reduced.room_krw is None
+    # Its class above its target outside the band: coins 50% against 20% (band ±5).
+    coins = [holding("AAA", value=500.0), holding("XXX", "crypto", value=500.0, currency="KRW")]
+    over_class = pre(coins, None, symbol="XXX", asset_class="crypto", currency="KRW")
+    assert over_class.room_withheld == "class_over"
+    # A cap of 100% has no room to withhold: no reason, whatever the cause (the field note).
+    no_room = pre(
+        coins, None, symbol="XXX", asset_class="crypto", currency="KRW", cap_pct_of=no_cap
+    )
+    assert (no_room.room_krw, no_room.room_withheld, no_room.room_withheld_ko) == (None,) * 3
+    assert "더 넣을 수 있는 돈" not in withheld_line(no_room)
+    book, stop = under_stop_aaa()
+    under_no_cap = pre(book, None, buy_krw=1_000.0, stop_basis=stop, cap_pct_of=no_cap)
+    assert under_no_cap.room_withheld is None
+    assert item(under_no_cap, "below_stop").status == "over"  # said on its own line
+    assert (
+        over_class.room_withheld_ko
+        == "코인 비중이 이미 목표를 넘어 더 넣을 수 있는 돈을 계산하지 않아요"
+    )
+    # Above the target but inside the band: the room is given (the class line says "기준 안").
+    inside = pre(
+        [holding("AAA", value=760.0), holding("XXX", "crypto", value=240.0, currency="KRW")],
+        None,
+        symbol="XXX",
+        asset_class="crypto",
+        currency="KRW",
+        policy=policy(),
+    )
+    assert inside.room_withheld is None and inside.room_krw is not None
+    # Coins over their 30% cap while their class is inside its band (cash unknown: targets
+    # 62.5 / 37.5, coins 50% is 12.5 over a ±20 band): the crypto cap reason.
+    cap_only = pre(
+        coins,
+        None,
+        symbol="XXX",
+        asset_class="crypto",
+        currency="KRW",
+        policy=policy(
+            target_stock_pct=50.0,
+            target_crypto_pct=30.0,
+            target_cash_pct=20.0,
+            rebalance_band_pt=20.0,
+        ),
+    )
+    assert cap_only.room_withheld == "crypto_over_cap"
+    assert cap_only.room_withheld_ko == coach.ROOM_WITHHELD_KO["crypto_over_cap"]
+    # A stock buy in that book is not held back by the coins.
+    stock = pre(
+        coins,
+        None,
+        policy=policy(target_stock_pct=70.0, target_crypto_pct=30.0, target_cash_pct=0.0),
+    )
+    assert stock.room_withheld is None and stock.room_krw is not None
+    for each in (r, named, reduced, over_class, cap_only):
+        text = withheld_line(each)
+        assert "남음" not in text and "살 수 있는 금액" not in text, text
+        assert "더 넣을 수 있는 돈을 계산하지 않아요" in text, text
+        for word in BANNED_WORDS + OLD_NAMES:
+            assert word not in text, word
+
+
+def test_pretrade_room_already_above_the_cap_keeps_that_fact_when_withheld():
+    # 300 of 1,001 against a 20% cap, stocks 99.9% against 80% (a coin worth 1 is held): no
+    # room, the excess stays.
+    book = [
+        holding("AAA", value=300.0),
+        holding("BBB", value=700.0),
+        holding("XXX", "crypto", value=1.0, currency="KRW"),
+    ]
+    r = pre(book, None, policy=policy())
+    assert r.room_withheld == "class_over" and r.room_krw is None
+    text = withheld_line(r)
+    assert "지금도 최대보다 100원 많음 · 주식 비중이 이미 목표를 넘어" in text
+
+
+def test_pretrade_and_rebalance_never_say_opposite_things_over_random_books():
+    """The same book and standard: a symbol the rebalance reduces ("줄이기") never gets
+    "더 넣을 수 있는 돈" from the before-buy check, which takes the rebalance's own list
+    (`rebalance_reduces`, as the service passes it), and a symbol with a given room is never
+    one the rebalance reduces."""
+    import random
+
+    rng = random.Random(20261204)
+    seen = {"reduced": 0, "given": 0, "class_over": 0}
+    for _ in range(300):
+        t_crypto = rng.choice([0.0, 10.0, 20.0, 30.0])
+        t_cash = rng.choice([0.0, 10.0])
+        pol = policy(
+            target_stock_pct=100.0 - t_crypto - t_cash,
+            target_crypto_pct=t_crypto,
+            target_cash_pct=t_cash,
+            max_crypto_weight_pct=rng.choice([30.0, 50.0]),
+            rebalance_band_pt=rng.choice([0.0, 2.5, 5.0, 10.0]),
+        )
+        book = [
+            holding("AAA", value=rng.uniform(1, 1000)),
+            holding("BBB", value=rng.uniform(1, 1000)),
+            holding("XXX", "crypto", value=rng.uniform(1, 1000), currency="KRW"),
+        ]
+        cash = rng.choice([None, 0.0, rng.uniform(0, 1000)])
+        limits = pol.limits(RiskLimits(max_position_weight=rng.choice([0.2, 0.4, 1.0])))
+        sells = coach.rebalance_reduces(book, cash, pol, limits)
+        # The same list as the rebalance answer builds it.
+        plan = coach.construct_targets(book, pol, limits, cash_known=cash is not None)
+        orders = coach.rebalance_plan(
+            Book(cash or 0.0, {h.symbol: h.value_krw for h in book}),
+            plan,
+            limits,
+            pol.rebalance_band_pt,
+        )
+        assert sells == {d.order.symbol for d in orders if d.order.side == "sell"}
+        for h in book:
+            cur = "KRW" if h.asset_class == "crypto" else "USD"
+            r = pre(
+                book,
+                cash,
+                symbol=h.symbol,
+                asset_class=h.asset_class,
+                currency=cur,
+                buy_krw=rng.uniform(1, 500),
+                policy=pol,
+                cap_pct_of=lambda s, lim=limits: lim.symbol_cap(s) * 100,
+                reduce_symbols=sells,
+            )
+            if h.symbol in sells:
+                assert r.room_krw is None and r.room_withheld is not None, (h, r.room_withheld)
+                seen["reduced"] += 1
+            if r.room_krw is not None and r.room_krw > 0:
+                assert h.symbol not in sells
+                seen["given"] += 1
+            if r.room_withheld == "class_over":
+                cls = next(c for c in r.classes if c.asset_class == h.asset_class)
+                assert cls.before_pct - cls.target_pct > pol.rebalance_band_pt
+                seen["class_over"] += 1
+    assert all(n > 0 for n in seen.values()), seen
+
+
+def test_server_sentences_never_print_a_gap_in_percentage_points():
+    """ISSUE-100: the easy screens print two values side by side ("지금 23.0%예요. 최대
+    비중은 20%예요", "목표와 5%까지 차이는 기준 안이에요"), never "N%포인트"."""
+    from app.services import learn as learn_service
+    from app.strategy import rules as rules_module
+    from app.strategy import skills as skills_module
+
+    for module in (coach, rules_module, learn_service, skills_module):
+        for name, s in module_ko_strings(module):
+            for old in ("%포인트", "포인트 많아요", "포인트 남았어요", "허용 ±", "%p"):
+                assert old not in s, (module.__name__, name, s)
+    texts = [
+        rules_module.weight_room_ko(8.0, 0.0, 12.0),
+        rules_module.weight_room_ko(0.0, 3.0, 23.0),
+        coach.band_rule_ko(5.0),
+        coach.band_rule_ko(0.0),
+        coach.drift_pt_ko(-11.94, 70.0, 5.0),
+        coach.drift_pt_ko(10.0 + 1e-6, 70.0, 10.0),
+    ]
+    found = violations(
+        policy(**POLICY_70_20_10),
+        weights([holding("A", value=600.0), holding("X", "crypto", value=400.0)], None),
+        exposure([holding("A", value=600.0), holding("X", "crypto", value=400.0)], None),
+        None,
+        None,
+        None,
+        TODAY,
+        True,
+        RiskLimits(max_position_weight=0.2),
+    )
+    texts += [v.detail for v in found]
+    plan = construct_targets(
+        [holding("A", value=500.0)], policy(**STOCKS_ONLY), RiskLimits(), cash_known=False
+    )
+    texts += list(plan.notes)
+    for r in (
+        pre(mixed_book(), 200.0, buy_krw=30.0, cap_pct_of=no_cap),
+        pre(mixed_book(), None, buy_krw=500.0),
+    ):
+        texts += [c.detail_ko for c in r.checks]
+    for text in texts:
+        assert "포인트" not in text and "%p" not in text and "허용 ±" not in text, text
+
+
+# --- lead decision 2026-12-04: a class nobody holds is left out of the class targets ----------
+
+
+def test_stock_only_book_on_the_default_standard_gets_its_room():
+    """A beginner on the default 80/20 with stocks only: the empty coin share they never
+    chose does not make stocks "over" — no class line for coins, the stock line against 100%,
+    no "class_over", and the room is given, with the rebalance's own list passed as the
+    service does (five equal stocks: 20% each against 16% targets, inside the ±5 band)."""
+    book = [holding(s, value=200.0) for s in ("AAA", "BBB", "CCC", "DDD", "EEE")]
+    pol = policy()  # 80 / 20 / 0
+    limits = pol.limits(RiskLimits())
+    for cash in (None, 0.0):
+        sells = coach.rebalance_reduces(book, cash, pol, limits)
+        assert sells == frozenset()
+        r = pre(
+            book,
+            cash,
+            policy=pol,
+            buy_krw=10.0,
+            cap_pct_of=lambda s: limits.symbol_cap(s) * 100,
+            reduce_symbols=sells,
+        )
+        assert r.room_withheld is None and r.room_krw == pytest.approx(0.0, abs=1e-6)
+        lines = [c for c in r.checks if c.code == "class_drift"]
+        assert [c.subject for c in lines] == ["stock"] + (["cash"] if cash is not None else [])
+        stock = item(r, "class_drift", "stock")
+        assert stock.limit == pytest.approx(100.0) and stock.status == "ok"
+    # A room above 0: AAA smaller than the others.
+    smaller = [holding("AAA", value=100.0)] + book[1:]
+    r = pre(smaller, None, policy=pol, buy_krw=10.0, reduce_symbols=())
+    assert r.room_withheld is None and r.room_krw is not None and r.room_krw > 0
+    # The coach diagnosis reads the same way: no class line outside for that book.
+    found = violations(
+        pol,
+        weights(book, None),
+        exposure(book, None),
+        None,
+        None,
+        None,
+        TODAY,
+        True,
+        RiskLimits(max_position_weight=1.0),
+    )
+    assert [v for v in found if v.code == "class_drift"] == []
+    # With a coin held, the coin target counts again: 100% stocks would be outside.
+    with_coin = [*book, holding("XXX", "crypto", value=1.0, currency="KRW")]
+    found = violations(
+        pol,
+        weights(with_coin, None),
+        exposure(with_coin, None),
+        None,
+        None,
+        None,
+        TODAY,
+        True,
+        RiskLimits(max_position_weight=1.0),
+    )
+    assert {v.subject for v in found if v.code == "class_drift"} == {"stock", "crypto"}
+
+
+def test_stock_only_book_on_the_default_standard_has_no_class_driven_reduce():
+    """D-042 4: the rebalance leaves an empty coin share out as well, so a stock-only book on
+    80/20 is not told to move 20% of its stocks into cash. A reduce from the symbol cap alone
+    (one stock above 20%) stays: that is the cap, not the class."""
+    pol = policy()  # 80 / 20 / 0
+    for cash in (None, 0.0):
+        book = [holding("AAA", value=500.0), holding("BBB", value=500.0)]
+        wide = RiskLimits(max_position_weight=1.0)
+        plan = construct_targets(book, pol, wide, cash_known=cash is not None)
+        assert plan.class_targets["stock"] == pytest.approx(100.0)
+        assert plan.class_targets["crypto"] is None and plan.unallocated_pct == 0.0
+        assert plan.targets == pytest.approx({"AAA": 0.5, "BBB": 0.5})
+        assert any(coach.NO_PICK_NOTE_KO in n and "코인 목표 20%" in n for n in plan.notes)
+        assert coach.rebalance_reduces(book, cash, pol, wide) == frozenset()
+        # Five equal stocks under the 20% cap: nothing to reduce either.
+        five = [holding(s, value=200.0) for s in ("AAA", "BBB", "CCC", "DDD", "EEE")]
+        assert coach.rebalance_reduces(five, cash, pol, pol.limits(RiskLimits())) == frozenset()
+    # One stock: the 20% symbol cap still reduces it (not the class).
+    one = [holding("AAA", value=1000.0)]
+    plan = construct_targets(one, pol, RiskLimits(), cash_known=False)
+    assert plan.class_targets["stock"] == pytest.approx(100.0)
+    assert plan.targets == pytest.approx({"AAA": 0.20}) and plan.capped == ("AAA",)
+    assert coach.rebalance_reduces(one, None, pol, RiskLimits()) == frozenset({"AAA"})
+    # With cash recorded and a cash target, cash is a held class: 70/20/10 → 87.5 / 12.5.
+    mixed = policy(target_stock_pct=70, target_crypto_pct=20, target_cash_pct=10)
+    plan = construct_targets(
+        [holding("AAA", value=500.0)], mixed, RiskLimits(max_position_weight=1.0), cash_known=True
+    )
+    assert plan.class_targets == {
+        "stock": pytest.approx(87.5),
+        "crypto": None,
+        "cash": pytest.approx(12.5),
+    }
+    # A held class whose every holding has an explicit target of 0 cannot place its target:
+    # that alone is unallocated now.
+    zeros = [holding("AAA", value=500.0, target=0.0)]
+    plan = construct_targets(zeros, pol, RiskLimits(max_position_weight=1.0), cash_known=False)
+    assert plan.unallocated_pct == pytest.approx(100.0)
+
+
+def test_price_facts_say_the_fall_once_when_today_is_its_bottom():
+    """The last close is the bottom of the deepest fall and both figures read the same: one
+    sentence for the high and the fall (the screen used to merge the two with a pattern)."""
+    bottom = facts(day_rows([100, 150, 140, 120, 100, 90, 82.5]), lookback=5)
+    assert bottom.below_high_pct == pytest.approx(45.0)
+    assert bottom.worst_drop_pct == pytest.approx(45.0)
+    assert len(bottom.sentences_ko) == 2
+    assert bottom.sentences_ko[1] == coach.low_point_sentence_ko(
+        1_000_000.0, 550_000.0, 45.0, "시세가 있는 기간"
+    )
+    assert bottom.sentences_ko[1] == (
+        "지금이 시세가 있는 기간 중 가장 크게 내린 때예요: 가장 높았던 값보다 45.0% 아래라, "
+        "고점에 넣은 100만원이 55만원이 된 셈이에요(종가 기준)"
+    )
+    # Recovered a little from the bottom: two different facts, two sentences as before.
+    after = facts(day_rows([100, 150, 140, 120, 82.5, 90, 99]), lookback=5)
+    assert len(after.sentences_ko) == 3
+    assert "가장 높았던 값보다 34.0% 아래예요" in after.sentences_ko[1]
+    assert "고점 대비 45.0% 하락" in after.sentences_ko[2]
+    from app.learn.model import BANNED_PATTERN
+
+    assert BANNED_PATTERN.search(" ".join(bottom.sentences_ko)) is None
+
+
+def test_first_coin_buy_judges_today_on_todays_classes_and_after_on_the_new_ones():
+    """D-042 4 (eval-097 case): stocks only on 60/30/10 with no cash record. Today the coin
+    target is left out, stocks read 100 against 100: inside, as the coach diagnosis says. One
+    won of a first coin re-shares the targets to 66.7 / 33.3, so both lines end outside and
+    it is this buy that puts them there (not "outside already")."""
+    pol = policy(target_stock_pct=60, target_crypto_pct=30, target_cash_pct=10)
+    book = [holding("AAA", value=500.0), holding("BBB", value=500.0)]
+    r = pre(book, None, symbol="XXX", asset_class="crypto", currency="KRW", buy_krw=1.0, policy=pol)
+    stock, coin = item(r, "class_drift", "stock"), item(r, "class_drift", "crypto")
+    assert (stock.status, stock.status_before, stock.effect) == ("over", "ok", "worse")
+    assert (coin.status, coin.status_before, coin.effect) == ("over", "ok", "worse")
+    assert stock.limit == pytest.approx(60 / 90 * 100) and coin.limit == pytest.approx(
+        30 / 90 * 100
+    )
+    assert r.already_outside == 0 and r.status_from_buy == "over"
+    rows = {c.asset_class: c for c in r.classes}
+    assert rows["stock"].target_before_pct == pytest.approx(100.0)
+    assert rows["stock"].target_pct == pytest.approx(60 / 90 * 100)
+    assert rows["crypto"].target_before_pct is None
+    # The words read the targets after the buy; the re-sharing is said once, on the coin line.
+    note = "코인을 처음 사면 목표가 주식 66.7%·코인 33.3%로 다시 맞춰져요"
+    assert note in coin.detail_ko and note not in stock.detail_ko
+    assert "목표 66.7%보다" in stock.detail_ko
+    # The coach diagnosis of today's book says the same: no class line outside.
+    found = violations(
+        pol,
+        weights(book, None),
+        exposure(book, None),
+        None,
+        None,
+        None,
+        TODAY,
+        True,
+        RiskLimits(max_position_weight=1.0),
+    )
+    assert [v for v in found if v.code == "class_drift"] == []
+    # No first buy of a class: no re-sharing, no note, the two targets the same.
+    more = pre(book, None, buy_krw=1.0, policy=pol)
+    assert all(c.target_before_pct == c.target_pct for c in more.classes)
+    assert not any("다시 맞춰져요" in c.detail_ko for c in more.checks)
+
+
+def test_class_over_reads_todays_targets():
+    """ "class_over" is a fact about today's book: a coin buy into a stock-only book is not
+    held back by a coin share that exists only after the buy."""
+    pol = policy(target_stock_pct=60, target_crypto_pct=30, target_cash_pct=10)
+    book = [holding("AAA", value=500.0), holding("BBB", value=500.0)]
+    r = pre(book, None, symbol="XXX", asset_class="crypto", currency="KRW", policy=pol)
+    assert r.room_withheld is None and r.room_krw is not None
+
+
+def test_held_class_targets_scale_the_held_classes_back_to_100():
+    pol = policy(target_stock_pct=70, target_crypto_pct=20, target_cash_pct=10)
+    assert coach.held_class_targets(pol, False, {"stock"}) == {
+        "stock": pytest.approx(100.0),
+        "crypto": None,
+        "cash": None,
+    }
+    assert coach.held_class_targets(pol, True, {"stock"}) == {
+        "stock": pytest.approx(70 / 80 * 100),
+        "crypto": None,
+        "cash": pytest.approx(10 / 80 * 100),
+    }
+    both = coach.held_class_targets(pol, True, {"stock", "crypto"})
+    assert both == {"stock": 70.0, "crypto": 20.0, "cash": 10.0}
+    assert coach.held_class_targets(pol, False, set()) == dict.fromkeys(coach.CLASSES)
+    # A held class whose target is 0, alone: kept at 0 (it stays outside), never divided by 0.
+    zero = policy(target_stock_pct=100, target_crypto_pct=0, target_cash_pct=0)
+    assert coach.held_class_targets(zero, False, {"crypto"})["crypto"] == 0.0
+
+
+def test_pretrade_effect_is_unknown_whenever_a_state_is_unknown():
+    """eval-097: a line with either state "unknown" compares nothing, so its effect is
+    "unknown" too (`PretradeItem`): never "이 매수로 … 작아져요" read off a partial figure."""
+    book, stop = under_stop_aaa()
+    seen = set()
+    for buy in (1_000.0, 550_000.0, 5_000_000.0):
+        for risk in (None, 0.0, 1.0, 20.0):
+            for below in ((), ("BBB",)):
+                r = pre(
+                    book,
+                    None,
+                    buy_krw=buy,
+                    total_risk_pct_equity=risk,
+                    stop_basis=stop,
+                    below_stop_symbols=below,
+                    cap_pct_of=no_cap,
+                )
+                for c in r.checks:
+                    if "unknown" in (c.status, c.status_before):
+                        assert c.effect == "unknown", c
+                        seen.add((c.code, c.status, c.status_before))
+                # Only lines with both states known can count as made worse or outside.
+                for c in r.checks:
+                    if c.effect == "unknown":
+                        assert not (c.status_before == "over" and c.status == "over"), c
+    assert ("total_risk", "unknown", "unknown") in seen

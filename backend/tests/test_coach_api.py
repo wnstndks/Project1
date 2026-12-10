@@ -1125,7 +1125,16 @@ def test_pretrade_notes_a_cash_record_older_than_thirty_days(client):
 
 def test_pretrade_over_the_symbol_cap_is_outside_the_policy(client):
     assert buy(client, "AAPL", 1, 100).status_code == 201
+    # Stocks only on the default 80/20: the empty coin share is left out (lead decision
+    # 2026-12-04), so the room of a first MSFT buy is given and its class line reads 100%.
+    default = pretrade(client, "MSFT", 50_000_000).json()
+    assert default["room_withheld"] is None and default["room_krw"] is not None
+    assert [c["subject"] for c in default["checks"] if c["code"] == "class_drift"] == ["stock"]
+    assert check_of(default, "class_drift", "stock")["limit"] == pytest.approx(100)
+    # The same against a stock-only standard.
+    put_policy(client, target_stock_pct="100", target_crypto_pct="0", target_cash_pct="0")
     body = pretrade(client, "MSFT", 50_000_000).json()
+    assert body["room_withheld"] is None and body["room_withheld_ko"] is None
     cap = check_of(body, "position_cap", "MSFT")
     assert cap["status"] == "over" and cap["limit"] == 20 and cap["value"] > 20
     # The words are about the largest buy that fits, not about won above the cap afterwards.
@@ -1216,15 +1225,17 @@ def test_pretrade_says_what_the_buy_did_on_every_line(client):
 
 
 def test_pretrade_keeps_lines_that_were_outside_already_apart_from_what_the_buy_does(client):
-    # One stock only: far above its 20% cap and both classes outside their bands, before any buy.
+    # One stock only: far above its 20% cap before any buy. No coin is held, so the coin
+    # target is left out and the stock class reads 100% against 100% (lead decision
+    # 2026-12-04): the cap line is the one outside already.
     assert buy(client, "AAPL", 10, 100).status_code == 201
     body = pretrade(client, "AAPL", 1_000).json()
     outside = [c for c in body["checks"] if c["already_outside"]]
-    assert {(c["code"], c["subject"]) for c in outside} >= {
-        ("position_cap", "AAPL"),
-        ("class_drift", "stock"),
-        ("class_drift", "crypto"),
-    }
+    assert {(c["code"], c["subject"]) for c in outside} >= {("position_cap", "AAPL")}
+    assert check_of(body, "class_drift", "stock")["status"] == "ok"
+    assert not [
+        c for c in body["checks"] if c["code"] == "class_drift" and c["subject"] == "crypto"
+    ]
     assert body["already_outside"] == len(outside)
     for c in outside:
         assert c["status_before"] == "over" and c["effect"] != "worse"
@@ -1772,15 +1783,308 @@ def test_broken_stored_rows_say_how_to_fix_them(client, db):
     row = db.get(PolicySettingsRow, 1)
     row.policy_json = {**row.policy_json, "goal_krw": "-1"}
     db.commit()
-    res = client.get("/api/coach/policy")
+    res = client.get("/api/coach/diagnosis")
     assert assert_plain_refusal(res) == STORED_POLICY_INVALID_KO
+    # The policy form itself answers with the defaults so the row can be repaired (ISSUE-092).
+    assert client.get("/api/coach/policy").json()["stored_invalid"] is True
+    row = db.get(PolicySettingsRow, 1)
     row.policy_json = {**row.policy_json, "goal_krw": None}
     row.cash_json = {"krw": "x", "usd": "0", "as_of": "2026-10-01"}
     db.commit()
-    assert assert_plain_refusal(client.get("/api/coach/policy")) == STORED_CASH_INVALID_KO
+    assert assert_plain_refusal(client.get("/api/coach/diagnosis")) == STORED_CASH_INVALID_KO
 
 
 def test_other_routes_keep_fastapis_own_validation_answer(client):
     """Only the coach routes get the Korean sentence; elsewhere the answer is unchanged."""
     res = client.get("/api/portfolio/sparklines", params={"days": "abc"})
     assert res.status_code == 422 and isinstance(res.json()["detail"], list)
+
+
+# --- a stored row that cannot be read (ISSUE-092) ---------------------------------------------
+
+BROKEN_ROWS = {
+    # name: (column, how to break the stored JSON text, given the current object)
+    "policy not json": ("policy_json", lambda p: "{{not json"),
+    "policy a list": ("policy_json", lambda p: "[1, 2]"),
+    "policy a string": ("policy_json", lambda p: '"abc"'),
+    "policy a value refused": ("policy_json", lambda p: {**p, "goal_krw": "-1"}),
+    "policy targets sum 90": ("policy_json", lambda p: {**p, "target_cash_pct": "-10"}),
+    "cash not json": ("cash_json", lambda c: "[[["),
+    "cash a number": ("cash_json", lambda c: "5"),
+    "cash negative": ("cash_json", lambda c: {"krw": "-5", "usd": "0", "as_of": DAY}),
+    "cash date garbage": ("cash_json", lambda c: {"krw": "5", "usd": "0", "as_of": "yesterday"}),
+}
+BROKEN_PATHS = (
+    "/api/coach/policy",
+    "/api/coach/presets",
+    "/api/coach/diagnosis",
+    "/api/coach/rebalance",
+    "/api/coach/patterns",
+    "/api/coach/review",
+    "/api/coach/stress",
+    "/api/coach/pretrade?symbol=AAPL&amount_krw=300000",
+)
+
+
+def break_row(db, column, change):
+    """Write a broken value straight into the stored row, the way an older app version or a
+    hand edit could leave it (the ORM is bypassed so text that is not JSON gets in)."""
+    import json
+
+    from sqlalchemy import text
+
+    raw = db.execute(text(f"SELECT {column} FROM policy_settings WHERE id = 1")).scalar_one()
+    value = change(json.loads(raw) if raw else {})
+    db.execute(
+        text(f"UPDATE policy_settings SET {column} = :v WHERE id = 1"),
+        {"v": value if isinstance(value, str) else json.dumps(value)},
+    )
+    db.commit()
+
+
+@pytest.mark.parametrize("name", list(BROKEN_ROWS))
+def test_a_broken_stored_row_never_fails_a_coach_route(client, db, name):
+    """ISSUE-092 (a, c): whatever is in the row, no route answers 500. The policy form and the
+    presets answer 200 with the defaults and `stored_invalid`; the checks built on the row
+    answer one Korean sentence that says where to fix it, never the input sentence."""
+    from app.services.coach import (
+        STORED_CASH_INVALID_KO,
+        STORED_CASH_RESET_KO,
+        STORED_POLICY_INVALID_KO,
+        STORED_POLICY_RESET_KO,
+        STORED_PRESET_RESET_KO,
+    )
+
+    seed_mixed(client)
+    put_policy(client, cash={"krw": "100000", "usd": "0", "as_of": DAY})
+    column, change = BROKEN_ROWS[name]
+    break_row(db, column, change)
+    policy_broken = column == "policy_json"
+    for path in BROKEN_PATHS:
+        res = client.get(path)
+        assert res.status_code < 500, (path, res.text)
+        if path == "/api/coach/policy":
+            body = res.json()
+            assert res.status_code == 200 and body["stored_invalid"] is True
+            assert body["stored_invalid_ko"] == (
+                STORED_POLICY_RESET_KO if policy_broken else STORED_CASH_RESET_KO
+            )
+            if policy_broken:
+                assert body["policy"] == body["defaults"]
+            else:
+                assert body["cash"] is None
+        elif path == "/api/coach/presets":
+            body = res.json()
+            assert res.status_code == 200
+            assert body["stored_invalid"] is policy_broken
+            if policy_broken:
+                assert body["current"] is None
+                assert body["stored_invalid_ko"] == STORED_PRESET_RESET_KO
+            # Only the cash broken: the first screen of "내 기준" says where it is fixed.
+            assert body["stored_cash_invalid"] is not policy_broken
+            assert (body["stored_cash_invalid_ko"] is None) is policy_broken
+        elif res.status_code == 422:
+            expected = STORED_POLICY_INVALID_KO if policy_broken else STORED_CASH_INVALID_KO
+            assert assert_plain_refusal(res) == expected, path
+
+
+def test_choosing_a_preset_repairs_a_broken_policy_row(client, db):
+    """ISSUE-092 (b): "내 기준" can repair the row it says to repair."""
+    seed_mixed(client)
+    put_policy(client)
+    break_row(db, "policy_json", lambda p: "{{not json")
+    assert client.get("/api/coach/diagnosis").status_code == 422
+    res = client.put("/api/coach/preset", json={"name": "careful"})
+    assert res.status_code == 200, res.text
+    assert res.json()["current"] == "careful" and res.json()["stored_invalid"] is False
+    assert client.get("/api/coach/policy").json()["stored_invalid"] is False
+    assert client.get("/api/coach/diagnosis").status_code == 200
+
+
+def test_saving_the_policy_form_repairs_broken_policy_and_cash(client, db):
+    """ISSUE-092 (b): the coach form, drawn from the defaults, saves over both columns."""
+    seed_mixed(client)
+    put_policy(client, cash={"krw": "100000", "usd": "0", "as_of": DAY})
+    break_row(db, "policy_json", lambda p: "[1, 2]")
+    break_row(db, "cash_json", lambda c: "[[[")
+    shown = client.get("/api/coach/policy").json()
+    assert shown["stored_invalid"] is True and shown["cash"] is None
+    put_policy(client, cash={"krw": "200000", "usd": "0", "as_of": DAY})
+    again = client.get("/api/coach/policy").json()
+    assert again["stored_invalid"] is False and again["stored_invalid_ko"] is None
+    assert again["cash"]["krw"] == 200_000
+    assert client.get("/api/coach/diagnosis").status_code == 200
+
+
+def test_a_preset_keeps_a_broken_cash_record_for_the_coach_form_to_fix(client, db):
+    """A preset changes the limits only: an unreadable cash record still points to the coach
+    form, which then repairs it."""
+    from app.services.coach import STORED_CASH_INVALID_KO
+
+    seed_mixed(client)
+    put_policy(client, cash={"krw": "100000", "usd": "0", "as_of": DAY})
+    break_row(db, "cash_json", lambda c: {"krw": "-5", "usd": "0", "as_of": DAY})
+    assert client.put("/api/coach/preset", json={"name": "bold"}).status_code == 200
+    assert assert_plain_refusal(client.get("/api/coach/diagnosis")) == STORED_CASH_INVALID_KO
+    put_policy(client)
+    assert client.get("/api/coach/diagnosis").status_code == 200
+
+
+@pytest.mark.parametrize(
+    "params,expected",
+    [
+        ({"symbol": "AAPL", "amount_krw": "1e300"}, "넣을 금액에는 1,000억원 이하로 적어 주세요"),
+        ({"symbol": "AAPL", "amount_krw": "nan"}, "넣을 금액에는 숫자를 적어 주세요"),
+    ],
+)
+def test_pretrade_amount_refusals_say_the_ceiling_in_won(client, params, expected):
+    """ISSUE-096: no scientific notation, and "nan" is not a number."""
+    res = client.get("/api/coach/pretrade", params=params)
+    assert assert_plain_refusal(res) == expected
+    assert "e+" not in res.json()["detail"]
+
+
+@pytest.mark.parametrize("month", ["2026-13", "0000-05", "abc"])
+def test_review_month_refusals_give_an_example_not_the_input(client, month):
+    """ISSUE-096: one Korean sentence with an example; what was typed is not repeated."""
+    from app.services.coach import MONTH_FORMAT_KO
+
+    res = client.get("/api/coach/review", params={"month": month})
+    assert assert_plain_refusal(res) == MONTH_FORMAT_KO
+    assert month not in res.json()["detail"]
+
+
+@pytest.mark.parametrize("body", ["{not json", "[1, 2]"])
+def test_a_body_that_is_not_an_object_reads_naturally(client, body):
+    """ISSUE-096: not "입력한 값의 값을 다시 확인해 주세요"."""
+    from app.api.validation import GENERIC_UNLABELLED_KO
+
+    res = client.put(
+        "/api/coach/policy", content=body, headers={"Content-Type": "application/json"}
+    )
+    assert assert_plain_refusal(res) == GENERIC_UNLABELLED_KO
+    assert "값의 값" not in res.json()["detail"]
+
+
+def test_a_window_the_engine_refuses_reads_in_korean():
+    """ISSUE-094: the engine's English reason is logged, not pasted into the window's
+    `reason`; the sentence is chosen from the frame, not from the engine's text."""
+    from app.services.coach import WINDOW_FAILED_KO, WINDOW_NO_ROWS_KO
+
+    empty = _frame({"AAA": []}, 0)
+    service = CoachService.__new__(CoachService)
+    window = service._window(empty, "1y", {"AAA": 100}, 1_000_000, 252, "stock")
+    assert window.usable is False and window.reason == WINDOW_NO_ROWS_KO
+    shares = CoachService._contributions(empty, "1y", {"AAA": 100}, 252, "stock")
+    assert shares["reason"] == WINDOW_NO_ROWS_KO
+    # A refusal for another reason (here: periods per year of 0) is the general sentence.
+    rows = _frame({"AAA": [0.01, -0.02] * 50}, 100)
+    odd = service._window(rows, "1y", {"AAA": 100}, 1_000_000, 0, "stock")
+    assert odd.usable is False and odd.reason == WINDOW_FAILED_KO
+    for reason in (window.reason, shares["reason"], odd.reason):
+        assert re.search(r"[가-힣]", reason) and not re.search(r"[A-Za-z]{3,}", reason)
+
+
+# --- ISSUE-097: the before-buy check against the rule check and the rebalance -------------
+
+
+def test_pretrade_reads_the_rule_checks_stop_lines(client, provider):
+    """A holding bought at 2.5× its close is under its stop line in the rule check: buying
+    more of it is "기준 넘음" with no room, and the stop total of any buy is never "기준 안"."""
+    day = "2026-10-01"
+    price = round(close_on(provider, "AAPL", day) * 2.5, 2)
+    assert buy(client, "AAPL", 10, price, day=day).status_code == 201
+    assert (
+        buy(client, "MSFT", 5, round(close_on(provider, "MSFT", day), 2), day=day).status_code
+        == 201
+    )
+    rc = {c["symbol"]: c for c in client.get("/api/rules/check").json()["checks"]}
+    assert rc["AAPL"]["below_stop"] is True and rc["MSFT"]["below_stop"] is False
+
+    more = pretrade(client, "AAPL", 100_000).json()
+    line = check_of(more, "below_stop", "AAPL")
+    assert (line["status"], line["status_before"], line["effect"]) == ("over", "over", "worse")
+    assert line["status_label_ko"] == STATUS_LABELS["over"]
+    assert more["status_from_buy"] == "over"
+    assert more["room_krw"] is None and more["room_withheld"] == "below_stop"
+    assert more["room_withheld_ko"] in check_of(more, "position_cap", "AAPL")["detail_ko"]
+    for body in (more, pretrade(client, "MSFT", 100_000).json()):
+        risk = check_of(body, "total_risk")
+        assert risk["status"] in ("unknown", "over"), risk
+        assert risk["detail_ko"].startswith("손절선 아래 종목 1개는"), risk["detail_ko"]
+        if risk["status"] == "unknown":
+            assert risk["value"] is None
+
+
+def test_pretrade_never_offers_room_for_a_symbol_the_rebalance_reduces(client, provider):
+    """The same book and standard on both screens: every symbol the rebalance would reduce
+    ("줄이기") has no "더 넣을 수 있는 돈" in the before-buy check."""
+    day = "2026-10-01"
+    assert (
+        buy(client, "AAPL", 1, round(close_on(provider, "AAPL", day), 2), day=day).status_code
+        == 201
+    )
+    assert krw_trade(client, "BTC", "0.05", "80000000", day=day).status_code == 201
+    rebalance = client.get("/api/coach/rebalance").json()
+    sells = {o["symbol"] for o in rebalance["orders"] if o["side"] == "sell"}
+    assert sells, rebalance["orders"]  # coins far above their 20% target
+    for symbol in ("AAPL", "BTC"):
+        body = pretrade(client, symbol, 100_000).json()
+        held = body["symbol"]
+        if held in sells:
+            assert body["room_krw"] is None and body["room_withheld"] is not None, body
+        if body["room_krw"] is not None and body["room_krw"] > 0:
+            assert held not in sells
+
+
+# --- ISSUE-092 / 096 / 105: where to fix, in the shape of the other input sentences -----------
+
+
+def test_presets_say_when_only_the_cash_record_cannot_be_read(client, db):
+    """ISSUE-092: a preset keeps the cash column, so `/presets` says the cash is fixed in "세부
+    조정" until the cash form is saved; the refusals point to the same place."""
+    from app.services.coach import STORED_CASH_INVALID_KO, STORED_CASH_PRESET_KO
+
+    seed_mixed(client)
+    put_policy(client, cash={"krw": "100000", "usd": "0", "as_of": DAY})
+    assert client.get("/api/coach/presets").json()["stored_cash_invalid"] is False
+    break_row(db, "cash_json", lambda c: {"krw": "-5", "usd": "0", "as_of": DAY})
+    body = client.get("/api/coach/presets").json()
+    assert body["stored_invalid"] is False and body["stored_cash_invalid"] is True
+    assert body["stored_cash_invalid_ko"] == STORED_CASH_PRESET_KO
+    assert "세부 조정" in STORED_CASH_INVALID_KO and "세부 조정" in STORED_CASH_PRESET_KO
+    chosen = client.put("/api/coach/preset", json={"name": "careful"})
+    assert chosen.status_code == 200 and chosen.json()["stored_cash_invalid"] is True
+    assert assert_plain_refusal(pretrade(client, "AAPL", 100_000)) == STORED_CASH_INVALID_KO
+    put_policy(client, cash={"krw": "200000", "usd": "0", "as_of": DAY})
+    assert client.get("/api/coach/presets").json()["stored_cash_invalid"] is False
+
+
+def test_preset_name_and_what_if_weight_refusals_read_like_the_others(client):
+    """ISSUE-096: "기준 이름을 다시 골라 주세요" and "VOO 비중에는 0 이상 100 이하의 숫자를 적어
+    주세요", not "기준의 값을 다시 확인해 주세요" / "VOO: 비중은 … 숫자여야 합니다"."""
+    res = client.put("/api/coach/preset", json={"name": "wild"})
+    assert assert_plain_refusal(res) == "기준 이름을 다시 골라 주세요"
+    assert buy(client, "VOO", 1, 400).status_code == 201
+    for bad in ("1e999", "101", "-1"):
+        res = what_if(client, {"VOO": bad})
+        assert assert_plain_refusal(res) == "VOO 비중에는 0 이상 100 이하의 숫자를 적어 주세요", bad
+
+
+def test_pretrade_sentences_name_no_screen_that_is_gone(client):
+    """ISSUE-105: the stop-line note names the asset page, not the rules page that is gone,
+    and says "내" of nobody's choice."""
+    seed_mixed(client)
+    for symbol in ("AAPL", "TSLA"):
+        body = pretrade(client, symbol, 300_000).json()
+        texts = strings_in(body)
+        for old in ("내 규칙 점검", "규칙 점검 화면", "규칙 점검과 같은", "코치 화면", "총자산"):
+            assert not any(old in t for t in texts), (symbol, old)
+    for text in (
+        coach_engine.PRETRADE_RISK_BASIS_KO,
+        coach_engine.PRETRADE_RISK_HELD_KO,
+        coach_engine.PRETRADE_NEW_SYMBOL_TRAIL_UNIT_KO,
+        coach_engine.INPUT_CUT_LOSS_KO,
+        coach_engine.INPUT_TOTAL_RISK_KO,
+    ):
+        assert "규칙 점검" not in text, text

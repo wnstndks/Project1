@@ -54,14 +54,16 @@ export const FALLBACK_TERMS = {
   weight: {
     id: 'weight',
     name: '비중',
-    short: '내 전체 투자금 가운데 한 종목이 차지하는 몫이에요. 한 종목의 비중이 크면 그 종목 하나에 내 돈이 크게 흔들려요.',
+    // "총 자산": home's name for what I hold now (ISSUE-106; "투자금" also meant the money put in).
+    short: '총 자산(가진 종목의 지금 가치) 가운데 한 종목이 차지하는 몫이에요. 한 종목의 비중이 크면 그 종목 하나에 내 돈이 크게 흔들려요.',
     lessonId: 'position-sizing',
     exampleKind: 'concentration',
   },
   'max-single-weight': {
     id: 'max-single-weight',
     name: '한 종목 최대 비중',
-    short: '한 종목이 내 전체 투자금에서 차지해도 된다고 내가 정해 둔 가장 큰 몫이에요.',
+    // Seen before a standard is chosen too: no "내가 정해 둔" (ISSUE-106).
+    short: '한 종목이 총 자산에서 차지해도 되는 가장 큰 몫으로, 기준에 정해 둔 값이에요.',
     lessonId: 'position-sizing',
     exampleKind: 'concentration',
   },

@@ -109,11 +109,13 @@ export function NewsCard({ symbol }: { symbol: string }) {
                 <li key={a.url} className="flex gap-3 py-2.5 text-sm">
                   <span className="w-10 shrink-0 text-[13px] font-medium text-ink-2">{label(a)}</span>
                   <div className="min-w-0">
-                    <a href={a.url} target="_blank" rel="noreferrer noopener" className="hover:underline">
+                    {/* A headline and its outlet are other people's words (a story about a company's
+                        AI model, say), not the app naming its provider: the screen check skips them. */}
+                    <a href={a.url} target="_blank" rel="noreferrer noopener" className="hover:underline" data-external-text="">
                       {a.headline}
                     </a>
                     <div className="mt-0.5 text-[13px] text-muted">
-                      {a.source} · {relative(a.published_at)}
+                      <span data-external-text="">{a.source}</span> · {relative(a.published_at)}
                     </div>
                   </div>
                 </li>

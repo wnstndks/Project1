@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 
+import type { Holding } from '../api/client'
 import { useAssetInfo, useAssetKinds, useConvertCurrency, useForecast, useHistory, useHoldings, useUsdKrw } from '../api/hooks'
 import { KindBadge, KindCaution } from '../components/AssetKindBadge'
 import { CandleChart, type CandleMa } from '../components/CandleChart'
@@ -11,11 +12,13 @@ import { GuruHolders } from '../components/GuruHolders'
 import { NewsCard } from '../components/NewsCard'
 import { PriceForecastChart } from '../components/PriceForecastChart'
 import { RuleCard } from '../components/RuleCard'
+import { Term } from '../components/Term'
 import { Card, ErrorBox, InfoRow, Muted, PnL, SegmentedControl, Skeleton } from '../components/ui'
 import { AUTH_TEXT, isDemoSymbolRefusal } from '../lib/auth'
 import { useMoney } from '../lib/currency'
 import { daysAgo, displaySymbol, formatQty, formatUsd } from '../lib/format'
-import { isSuspiciousCost } from '../lib/holdings'
+import { costVsPrice, costVsPriceSame, isSuspiciousCost } from '../lib/holdings'
+import { HOLDINGS_TEXT } from '../lib/home'
 import { BAND_FOLDED_KO, forecastLeads, horizonPhrase } from '../lib/forecast'
 import { DEFAULT_MA_PERIODS, dayChange, fiftyTwoWeek, MA_PERIODS, sma } from '../lib/indicators'
 import { MA_STYLE, type MaLine } from '../lib/priceChart'
@@ -43,7 +46,7 @@ export function AssetDetail() {
   const [periods, setPeriods] = useState<number[]>(DEFAULT_MA_PERIODS)
   const holdings = useHoldings()
   const fx = useUsdKrw().data?.price
-  const { currency, pick, format, formatOther, compact } = useMoney()
+  const { currency, pick, format, compact } = useMoney()
   const convert = useConvertCurrency()
   const demo = useDemoMode()
   const [confirmConvert, setConfirmConvert] = useState(false)
@@ -143,11 +146,14 @@ export function AssetDetail() {
           <h1 className="text-2xl font-bold">{ticker}</h1>
           {kind ? (
             <span className="flex flex-wrap items-center gap-x-2 text-sm text-muted">
-              {info.data.name !== ticker && <span>{info.data.name}</span>}
+              {info.data.name !== ticker && <span data-company-name="">{info.data.name}</span>}
               <KindBadge kind={kind} />
             </span>
           ) : (
-            <span className="text-sm text-muted">{coin ? `${info.data.name} · 코인` : `${info.data.name} · 미국 주식`}</span>
+            <span className="text-sm text-muted">
+              <span data-company-name="">{info.data.name}</span>
+              {coin ? ' · 코인' : ' · 미국 주식'}
+            </span>
           )}
         </div>
         {kind?.one_line_ko && (
@@ -158,7 +164,9 @@ export function AssetDetail() {
         <KindCaution kind={kind} className="mt-1" />
         {livePrice !== undefined && (
           <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <span className="num text-3xl font-bold">{headlineInDollars ? formatUsd(livePrice) : format(livePrice)}</span>
+            <span className="num text-3xl font-bold" data-figure="현재가">
+              {headlineInDollars ? formatUsd(livePrice) : format(livePrice)}
+            </span>
             {krw && !upbit && liveUsd !== undefined && <span className="num text-sm text-ink-2">{formatUsd(liveUsd)}</span>}
             {quoteTime && <span className="text-sm text-muted">{quoteTime}</span>}
             {today && (
@@ -169,28 +177,8 @@ export function AssetDetail() {
             )}
           </div>
         )}
-        {position && (
-          <div className="num mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-2">
-            <span>
-              {qty} · 평균 {format(avgCost ?? 0)} · 수익{' '}
-              <PnL
-                pctOnly
-                value={pick(position.unrealized_pnl, position.unrealized_pnl_krw)}
-                pct={pick(position.unrealized_pct, position.unrealized_pct_krw)}
-              />
-            </span>
-            {suspicious && (
-              <Link
-                to="/transactions?check=1"
-                title={`${PRICE_CHECK_REASON}. 스크린샷에서 평균단가를 잘못 읽었을 수 있어요. 거래 페이지에서 수정하세요.`}
-                // Amber, as on the home list: a thing to check. Red is for gains and for errors.
-                className="rounded-md bg-warn-soft px-1.5 py-0.5 text-[13px] font-semibold text-warn hover:underline"
-              >
-                단가 확인
-              </Link>
-            )}
-          </div>
-        )}
+        {/* The holding's own figures (quantity, average cost, P&L) are the "내 보유" block's under the
+            chart, once (plan N): the header is the name, the price and today's move only. */}
         {position && <GuruHolders symbol={resolved} />}
         {/* House filings name stock tickers only; coins never match, so skip the request for them. */}
         {position?.asset_type === 'stock' && <CongressMention symbol={resolved} />}
@@ -202,7 +190,7 @@ export function AssetDetail() {
       >
         <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
           <SegmentedControl label="보기" options={VIEW_OPTIONS} value={view} onChange={setView} />
-          <div role="group" aria-label="이동평균" className="flex flex-wrap gap-1.5">
+          <div role="group" aria-label="평균 가격 선" className="flex flex-wrap gap-1.5">
             {MA_PERIODS.map((n) => {
               const on = periods.includes(n)
               return (
@@ -266,70 +254,17 @@ export function AssetDetail() {
         </p>
       </Card>
 
-      <Card title="앞으로 예상">
-        {!holdings.data ? (
-          <Muted>불러오는 중…</Muted>
-        ) : position ? (
-          <ForecastPanel
-            symbol={resolved}
-            fx={fx}
-            bandShown={showBand}
-            onToggleBand={leads ? undefined : () => setBandAsked((v) => !v)}
-          />
-        ) : (
-          <p className="text-sm text-ink-2">
-            {/* A coin trades every day: its first horizon is "내일", not the next session (ISSUE-075). */}
-            예측은 보유 종목만 계산합니다. 이 종목을 보유하면 {horizonPhrase('1d', coin)}·1주·1개월 뒤 가격 범위를 보여 줍니다.
-          </p>
-        )}
-      </Card>
+      {/* Right under the chart, the one block of my own figures (plan N), only when held. */}
+      {!holdings.data ? (
+        <Card title={MY_HOLDING_TITLE}>
+          <Skeleton className="h-40" />
+        </Card>
+      ) : position ? (
+        <MyHolding position={position} qty={qty} suspicious={suspicious} />
+      ) : null}
 
-      <Card title="내 보유">
-        {!holdings.data ? (
-          <Muted>불러오는 중…</Muted>
-        ) : position ? (
-          <dl className="divide-y divide-line">
-            <InfoRow label="수량" value={qty} />
-            <InfoRow
-              label="평균단가"
-              value={
-                <>
-                  {format(pick(position.avg_cost, position.avg_cost_krw))}
-                  <span className="ml-1.5 text-xs font-normal text-muted">
-                    {formatOther(position.avg_cost, position.avg_cost_krw)}
-                  </span>
-                </>
-              }
-            />
-            <InfoRow
-              label="평가금액"
-              value={
-                <>
-                  {format(pick(position.market_value, position.market_value_krw))}
-                  <span className="ml-1.5 text-xs font-normal text-muted">
-                    {formatOther(position.market_value, position.market_value_krw)}
-                  </span>
-                </>
-              }
-            />
-            <InfoRow
-              label="평가손익"
-              value={
-                <PnL
-                  value={pick(position.unrealized_pnl, position.unrealized_pnl_krw)}
-                  pct={pick(position.unrealized_pct, position.unrealized_pct_krw)}
-                />
-              }
-            />
-            <InfoRow label="실현손익" value={<PnL value={pick(position.realized_pnl, position.realized_pnl_krw)} />} />
-            <InfoRow label="비중" value={`${position.weight.toFixed(1)}%`} />
-          </dl>
-        ) : (
-          <Muted>보유하고 있지 않은 종목입니다.</Muted>
-        )}
-      </Card>
-
-      {position && <RuleCard symbol={resolved} fx={fx} />}
+      {/* The rule card's range-forecast line is put forward only where the forecast leads. */}
+      {position && <RuleCard symbol={resolved} fx={fx} forecastTrusted={leads} />}
 
       {position?.asset_type === 'crypto' && position.currency === 'USD' && (
         <Card>
@@ -380,6 +315,120 @@ export function AssetDetail() {
 
       {/* The card draws itself, or nothing when there is no news to show (not a developer message). */}
       <NewsCard symbol={resolved} />
+
+      {/* Last (plan N): with no edge the panel is one "우위 없음" line and the rest is folded. */}
+      <Card title="앞으로 예상">
+        {!holdings.data ? (
+          <Muted>불러오는 중…</Muted>
+        ) : position ? (
+          <ForecastPanel
+            symbol={resolved}
+            fx={fx}
+            bandShown={showBand}
+            onToggleBand={leads ? undefined : () => setBandAsked((v) => !v)}
+          />
+        ) : (
+          <p className="text-sm text-ink-2">
+            {/* A coin trades every day: its first horizon is "내일", not the next session (ISSUE-075). */}
+            예측은 보유 종목만 계산합니다. 이 종목을 보유하면 {horizonPhrase('1d', coin)}·1주·1개월 뒤 가격 범위를 보여 줍니다.
+          </p>
+        )}
+      </Card>
     </div>
+  )
+}
+
+const MY_HOLDING_TITLE = '내 보유'
+
+/**
+ * "내 보유" (plan N): the asset page's one block of my own figures. On top, large and side by side,
+ * what I paid on average and what one is worth now, with how far apart they are ("현재가가
+ * 평균단가보다 ▲12.0% 높아요", the same helper and words as the home row, `costVsPrice`); under them
+ * the quantity, the value, the P&L amount, the realized P&L and the share of the total. The rate
+ * is said once, in the sentence, so the P&L row is the amount only.
+ *
+ * Every figure is the server's, picked by the display currency, with the other currency small
+ * under the pair. The price is the header's headline repeated on purpose beside the average
+ * (`data-figure-echo`: the comparison the user asked for, 2026-12-03); nothing else on the page
+ * repeats a figure of this block.
+ */
+function MyHolding({ position, qty, suspicious }: { position: Holding; qty: string; suspicious: boolean }) {
+  const { currency, pick, format, formatOther } = useMoney()
+  const pair = costVsPrice(position, currency)
+  return (
+    <Card title={MY_HOLDING_TITLE}>
+      <div className="grid grid-cols-2 gap-3">
+        <div className="min-w-0 rounded-xl bg-fill px-3 py-3">
+          <div className="text-[13px] text-ink-2">
+            <Term id="average-cost" />
+          </div>
+          <div className="num mt-0.5 text-[20px] leading-tight font-bold break-all text-ink sm:text-[24px]" data-figure={HOLDINGS_TEXT.avgCost}>
+            {format(pair.avgCost)}
+          </div>
+          <div className="num mt-0.5 text-[13px] text-muted">{formatOther(position.avg_cost, position.avg_cost_krw)}</div>
+        </div>
+        <div className="min-w-0 rounded-xl bg-fill px-3 py-3">
+          <div className="text-[13px] text-ink-2">{HOLDINGS_TEXT.price}</div>
+          <div
+            className="num mt-0.5 text-[20px] leading-tight font-bold break-all text-ink sm:text-[24px]"
+            data-figure={HOLDINGS_TEXT.price}
+            data-figure-echo=""
+          >
+            {format(pair.price)}
+          </div>
+          <div className="num mt-0.5 text-[13px] text-muted">{formatOther(position.price, position.price_krw)}</div>
+        </div>
+      </div>
+      {/* `현재가가 평균단가보다 ▼−18.7%`: the sign and arrow say the direction, no word after them
+          (ISSUE-100); `현재가가 평균단가와 같아요` when it rounds to zero. */}
+      {pair.pct !== undefined && (
+        <p className="num mt-3 text-[15px] text-ink" data-testid="cost-vs-price">
+          {costVsPriceSame(pair.pct) ? (
+            `${HOLDINGS_TEXT.costSameLead} ${HOLDINGS_TEXT.costSame}`
+          ) : (
+            <>
+              {HOLDINGS_TEXT.costLead}{' '}
+              <span className="font-semibold">
+                <PnL pctOnly value={0} pct={pair.pct} digits={1} />
+              </span>
+            </>
+          )}
+        </p>
+      )}
+      {suspicious && (
+        <p className="mt-2 text-[13px]">
+          <Link
+            to="/transactions?check=1"
+            title={`${PRICE_CHECK_REASON}. 스크린샷에서 평균단가를 잘못 읽었을 수 있어요. 거래 페이지에서 수정하세요.`}
+            // Amber, as on the home list: a thing to check. Red is for gains and for errors.
+            className="rounded-md bg-warn-soft px-1.5 py-0.5 font-semibold text-warn hover:underline"
+          >
+            {HOLDINGS_TEXT.costCheckLink}
+          </Link>
+        </p>
+      )}
+      <dl className="mt-3 divide-y divide-line">
+        <InfoRow label="수량" value={qty} />
+        <InfoRow
+          label={HOLDINGS_TEXT.value}
+          value={
+            <span data-figure={HOLDINGS_TEXT.value}>
+              {format(pick(position.market_value, position.market_value_krw))}
+              <span className="ml-1.5 text-xs font-normal text-muted">{formatOther(position.market_value, position.market_value_krw)}</span>
+            </span>
+          }
+        />
+        <InfoRow
+          label={HOLDINGS_TEXT.pnl}
+          value={
+            <span data-figure={HOLDINGS_TEXT.pnl}>
+              <PnL value={pick(position.unrealized_pnl, position.unrealized_pnl_krw)} />
+            </span>
+          }
+        />
+        <InfoRow label="실현손익" value={<PnL value={pick(position.realized_pnl, position.realized_pnl_krw)} />} />
+        <InfoRow label={<Term id="weight" />} value={<span data-figure="비중">{`${position.weight.toFixed(1)}%`}</span>} />
+      </dl>
+    </Card>
   )
 }

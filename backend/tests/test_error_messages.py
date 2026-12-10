@@ -12,8 +12,12 @@ from the source (AST, f-string placeholders filled with "0") and checked:
 * it has none of the words the coach and learn rules ban ("추천", "사세요", "오를", …) and not
   "사고 나면" (also read as 사고 = accident).
 
-Messages in the files the app engineer rewrote must also end in "요" and must not paste an
-exception's own text (`{exc}`) into the sentence.
+Messages in the files the app engineer rewrote must also end in "요". No message anywhere in
+`app/` may paste an exception's own text into the sentence, under whatever name it was caught,
+through a local variable or a helper's parameter (ISSUE-094; exceptions in `EXC_ALLOWED`).
+Error classes are found under their local names too (`DomainError as Refuse`), a helper's
+parameters read the call's arguments, and a placeholder that is a text parameter of the raising
+function is read once per caller (`PARAMS_ALLOWED` lists the ones no caller resolves).
 
 The collector resolves a message built from string literals, f-strings, `+`, `%`, `.format()`
 on a constant (placeholders become "0"), module constants and constants imported from another
@@ -34,7 +38,9 @@ from pathlib import Path
 import pytest
 
 APP = Path(__file__).resolve().parents[1] / "app"
-SCANNED = [APP / "services", APP / "api"]
+# The whole app: a refusal raised outside services and api (`app/strategy`, `app/security`)
+# reaches the screen the same way (ISSUE-094).
+SCANNED = [APP]
 ROOTS = {"DomainError", "NotFoundError", "ConflictError", "UpstreamError"}
 
 # Refusals whose message the collector cannot read from the source, per `file:function`, with how
@@ -76,9 +82,25 @@ REWRITTEN = {
     "services/forecasts.py",
     "api/predictions.py",
 }
-# Files whose refusals may not paste an exception's own text. The coach service keeps some
-# older sentences ending in "다", so it is held to this rule only (ISSUE-090).
-EXC_CHECKED = REWRITTEN | {"services/coach.py"}
+# No refusal anywhere may paste an exception's own text (ISSUE-094: the rule used to cover a
+# few files only). A refusal that must is listed here per `file:function` with the reason;
+# `test_exc_allowed_lists_only_live_refusals` keeps the list from going stale.
+EXC_ALLOWED: dict[str, str] = {}
+
+# Text parameters of a raising function that no caller resolves to a constant, per
+# `file:function:parameter`, with how many refusals use them and why that is acceptable.
+_ROUTE_ID = (
+    "a ticker or id the route took from its own path or body, shown back as the name the reader "
+    "opened; never words from an exception or the engine"
+)
+PARAMS_ALLOWED: dict[str, tuple[int, str]] = {
+    "api/predictions.py:training_status:symbol": (1, _ROUTE_ID),
+    "services/corporate_actions.py:CorporateActionService.set_withholding:symbol": (1, _ROUTE_ID),
+    "services/forecasts.py:ForecastService.forecast:symbol": (2, _ROUTE_ID),
+    "services/glossary.py:GlossaryService.mine:term_id": (1, _ROUTE_ID),
+    "services/learn.py:LearnService._lesson:lesson_id": (1, _ROUTE_ID),
+    "services/predictions.py:_load:symbol": (1, _ROUTE_ID),
+}
 # The exception's own text: `{exc}`, `{exc!r}`, `{exc:…}`, `{exc.args…}`, `{str(exc)}`. A named
 # field of the exception (`{exc.short}`, a number the engine put there) is not its text.
 EXC_PLACEHOLDER = re.compile(
@@ -198,15 +220,92 @@ def _own_nodes(fn: ast.AST):
             stack.extend(ast.iter_child_nodes(node))
 
 
+# String methods that hand their receiver's text on.
+TEXT_METHODS = frozenset(
+    {"format", "join", "strip", "lstrip", "rstrip", "lower", "upper", "replace", "removesuffix"}
+)
+
+
+def _except_names(scope: ast.AST | None) -> set[str]:
+    """Names bound by `except … as NAME` in a function body (any name, not only `exc`)."""
+    if scope is None or isinstance(scope, ast.Lambda):
+        return set()
+    return {n.name for n in _own_nodes(scope) if isinstance(n, ast.ExceptHandler) and n.name}
+
+
+def _bind_args(fn: ast.AST, call: ast.Call, mod: "_Module", scope: ast.AST | None) -> dict:
+    """The call's arguments by the parameter of `fn` they fill: name -> (node, module, scope).
+    A method called as `obj.name(…)` skips its `self`/`cls`."""
+    a = fn.args
+    positional = [x.arg for x in a.posonlyargs + a.args]
+    if isinstance(call.func, ast.Attribute) and positional and positional[0] in ("self", "cls"):
+        positional = positional[1:]
+    out: dict = {}
+    for name, arg in zip(positional, call.args, strict=False):
+        if not isinstance(arg, ast.Starred):
+            out[name] = (arg, mod, scope)
+    for k in call.keywords:
+        if k.arg:
+            out[k.arg] = (k.value, mod, scope)
+    return out
+
+
 class _Resolver:
     """Every text a message expression can take, or None when one of them cannot be read.
 
-    With `keep`, placeholders stay as `{their source}` (to spot a pasted `{exc}`); otherwise a
-    placeholder becomes its own resolved text when it has one, else "0"."""
+    With `keep`, placeholders stay as `{their source}` (to spot a pasted `{exc}`): a placeholder
+    that carries an exception, under whatever name it was caught (`except … as problem`) or
+    through a local variable or a helper's parameter, is written `{exc}`. Otherwise a
+    placeholder becomes its own resolved text when it has one, else "0".
 
-    def __init__(self, keep: bool):
+    A module helper's parameters are bound to the call's arguments (`_ko("English")` reads the
+    English). `bindings` pre-binds the parameters of the function that raises (from its call
+    sites, see `_param_variants`); a parameter left unbound is recorded in `params_hit`."""
+
+    def __init__(self, keep: bool, bindings: dict | None = None):
         self.keep = keep
         self.depth = 0
+        self.bindings: dict[int, dict] = dict(bindings or {})
+        self.params_hit: set[tuple[ast.AST, str]] = set()
+
+    def _tainted(self, node: ast.AST, mod: _Module, scope: ast.AST | None, depth: int = 0) -> bool:
+        """Whether an exception's own text reaches `node` whole: an `except` name (any name), a
+        local variable assigned from one, or a bound helper parameter whose argument is one,
+        through `str()`, f-strings, `+`, `.format` and the like. A named field (`exc.short`)
+        or a value a function derives from the text (`_display(match.group(1))`) is not the
+        exception's text; `exc.args` is."""
+        if depth > 8 or scope is None or isinstance(scope, ast.Lambda):
+            return False
+
+        def again(n: ast.AST) -> bool:
+            return self._tainted(n, mod, scope, depth + 1)
+
+        if isinstance(node, ast.Name):
+            if node.id in _except_names(scope):
+                return True
+            bound = self.bindings.get(id(scope), {}).get(node.id)
+            if bound is not None and node.id in _params(scope):
+                return self._tainted(bound[0], bound[1], bound[2], depth + 1)
+            return any(
+                again(s.value)
+                for s in _own_nodes(scope)
+                if isinstance(s, ast.Assign)
+                and any(isinstance(t, ast.Name) and t.id == node.id for t in s.targets)
+            )
+        if isinstance(node, ast.Attribute):
+            return node.attr == "args" and again(node.value)
+        if isinstance(node, ast.Call):
+            func = node.func
+            if getattr(func, "id", None) in ("str", "repr", "format"):
+                return any(again(a) for a in node.args)
+            if isinstance(func, ast.Attribute) and func.attr in TEXT_METHODS:
+                return again(func.value) or any(again(a) for a in node.args)
+            return False
+        if isinstance(node, ast.JoinedStr | ast.FormattedValue | ast.BinOp | ast.Subscript):
+            return any(again(c) for c in ast.iter_child_nodes(node))
+        if isinstance(node, ast.IfExp):
+            return again(node.body) or again(node.orelse)
+        return False
 
     def texts(self, node: ast.AST, mod: _Module, scope: ast.AST | None) -> list[str] | None:
         if self.depth > 25:
@@ -219,6 +318,10 @@ class _Resolver:
 
     def _placeholder(self, node: ast.AST, mod: _Module, scope: ast.AST | None) -> list[str]:
         if self.keep:
+            # The exception's own text under whatever name it travels is written `{exc}`, so
+            # `EXC_PLACEHOLDER` sees it (ISSUE-094: `except ValueError as problem`).
+            if self._tainted(node, mod, scope):
+                return ["{exc}"]
             return ["{" + ast.unparse(node) + "}"]
         return self.texts(node, mod, scope) or ["0"]
 
@@ -240,7 +343,7 @@ class _Resolver:
             templates = self.texts(node.left, mod, scope)
             if templates is None:
                 return None
-            fill = "{" + ast.unparse(node.right) + "}" if self.keep else "0"
+            fill = self._placeholder(node.right, mod, scope)[0] if self.keep else "0"
             return [
                 PERCENT_FIELD.sub(lambda m: "%" if m.group(0) == "%%" else fill, t)
                 for t in templates
@@ -268,6 +371,10 @@ class _Resolver:
     def _name(self, name: str, mod: _Module, scope: ast.AST | None) -> list[str] | None:
         if scope is not None and not isinstance(scope, ast.Lambda):
             if name in _params(scope):
+                bound = self.bindings.get(id(scope), {}).get(name)
+                if bound is not None:
+                    return self.texts(bound[0], bound[1], bound[2])
+                self.params_hit.add((scope, name))
                 return None
             values: list[ast.AST] = []
             for n in _own_nodes(scope):
@@ -349,13 +456,25 @@ class _Resolver:
         returns = [n for n in _own_nodes(fn) if isinstance(n, ast.Return)]
         if not returns:
             return None
-        out = []
-        for r in returns:
-            t = None if r.value is None else self.texts(r.value, target, fn)
-            if t is None:
-                return None
-            out += t
-        return out
+        # The helper's parameters read the call's arguments (ISSUE-094: an English argument
+        # handed to a Korean helper). Parameters hit while a helper could not be read at all
+        # are dropped: they never reach the message as text.
+        saved_binding, saved_hits = self.bindings.get(id(fn)), set(self.params_hit)
+        self.bindings[id(fn)] = _bind_args(fn, node, mod, scope)
+        try:
+            out = []
+            for r in returns:
+                t = None if r.value is None else self.texts(r.value, target, fn)
+                if t is None:
+                    self.params_hit = saved_hits
+                    return None
+                out += t
+            return out
+        finally:
+            if saved_binding is None:
+                self.bindings.pop(id(fn), None)
+            else:
+                self.bindings[id(fn)] = saved_binding
 
 
 def _error_classes(mods: list[_Module]) -> set[str]:
@@ -429,16 +548,86 @@ def _builders(mods: list[_Module], classes: set[str]) -> set[str]:
     return {n for n, k in kinds.items() if k == "build"}
 
 
-def _collect() -> tuple[list[tuple[str, int, str, str]], Counter]:
+def _aliases(mod: _Module, classes: set[str]) -> dict[str, str]:
+    """Local names of the error classes in one module: `from … import DomainError as Refuse`
+    and `Refuse = DomainError` (ISSUE-094)."""
+    out = {name: attr for name, (_, attr) in mod.imports.items() if attr in classes}
+    for name, value in mod.assigns.items():
+        if isinstance(value, ast.Name) and value.id in classes:
+            out[name] = value.id
+    return out
+
+
+# Parameter types whose value is never words (a count, an amount, a date): a placeholder of
+# such a parameter needs no caller.
+NOT_TEXT_TYPES = re.compile(r"^(int|float|Decimal|bool|date|datetime)\b")
+
+
+def _text_param(fn: ast.AST, name: str) -> bool:
+    a = fn.args
+    for x in a.posonlyargs + a.args + a.kwonlyargs:
+        if x.arg == name:
+            return x.annotation is None or not NOT_TEXT_TYPES.match(ast.unparse(x.annotation))
+    return True
+
+
+def _call_sites(mods: list[_Module], fn: ast.AST) -> list[tuple[_Module, ast.Call]]:
+    """Calls of `fn` by its name anywhere in the scanned code (`f(…)` for a module function,
+    `obj.f(…)` for a method)."""
+    out = []
+    for m in mods:
+        for c in ast.walk(m.tree):
+            if not isinstance(c, ast.Call):
+                continue
+            if getattr(c.func, "id", None) == fn.name or getattr(c.func, "attr", None) == fn.name:
+                out.append((m, c))
+    return out
+
+
+def _param_variants(mods, mod, arg, scope, hits, keep):
+    """ISSUE-094: a message whose placeholder is a parameter of the function that raises is
+    read again once per call site, with the parameter bound to that caller's argument. Returns
+    (texts, parameters no caller resolves)."""
+    texts: list[str] = []
+    unresolved: set[str] = set()
+    for fn, pname in hits:
+        if not _text_param(fn, pname):
+            continue
+        sites = _call_sites(mods, fn)
+        resolved_any = False
+        for cmod, call in sites:
+            bound = _bind_args(fn, call, cmod, cmod.scope(call)).get(pname)
+            if bound is None:
+                continue
+            r = _Resolver(keep=keep, bindings={id(fn): {pname: bound}})
+            t = r.texts(arg, mod, scope)
+            if t is None or (not keep and _Resolver(keep=False).texts(*bound) is None):
+                unresolved.add(pname)
+                continue
+            texts += t
+            resolved_any = True
+        if not resolved_any:
+            unresolved.add(pname)
+    return texts, unresolved
+
+
+def _collect(
+    mods: list[_Module] | None = None,
+) -> tuple[list[tuple[str, int, str, str, str]], Counter, Counter]:
     """Messages as (file relative to app/, line, text with placeholders filled, text with
-    placeholder sources), and the refusals whose message could not be read, per file:function."""
-    mods = [_module(p) for root in SCANNED for p in sorted(root.rglob("*.py"))]
+    placeholder sources, file:function); the refusals whose message could not be read, per
+    file:function; and the text parameters of the raising function that no caller resolves,
+    per file:function:parameter. `mods` defaults to every file under `SCANNED`."""
+    if mods is None:
+        mods = [_module(p) for root in SCANNED for p in sorted(root.rglob("*.py"))]
     classes = _error_classes(mods)
     builders = _builders(mods, classes)
-    out: list[tuple[str, int, str, str]] = []
+    out: list[tuple[str, int, str, str, str]] = []
     unresolved: Counter = Counter()
+    params: Counter = Counter()
     for mod in mods:
         rel = mod.path.relative_to(APP).as_posix()
+        aliases = _aliases(mod, classes)
         for node in ast.walk(mod.tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -448,22 +637,35 @@ def _collect() -> tuple[list[tuple[str, int, str, str]], Counter]:
                     continue
             else:
                 name = getattr(node.func, "id", None) or getattr(node.func, "attr", None)
+                name = aliases.get(name, name)
                 if name not in classes or name in builders:
                     continue
             arg = _message_arg(node)
             if arg is None:
                 continue
             scope = mod.scope(node)
-            texts = _Resolver(keep=False).texts(arg, mod, scope)
+            r = _Resolver(keep=False)
+            texts = r.texts(arg, mod, scope)
             if texts is None:
                 unresolved[f"{rel}:{mod.qualname(scope)}"] += 1
                 continue
-            source = " | ".join(_Resolver(keep=True).texts(arg, mod, scope) or texts)
-            out += [(rel, node.lineno, text, source) for text in dict.fromkeys(texts)]
-    return out, unresolved
+            keep = _Resolver(keep=True)
+            sources = keep.texts(arg, mod, scope) or texts
+            hits = {(fn, p) for fn, p in r.params_hit if fn is scope}
+            if hits:
+                more, missing = _param_variants(mods, mod, arg, scope, hits, keep=False)
+                texts = texts + more
+                more_src, _ = _param_variants(mods, mod, arg, scope, hits, keep=True)
+                sources = sources + more_src
+                for p in missing:
+                    params[f"{rel}:{mod.qualname(scope)}:{p}"] += 1
+            source = " | ".join(dict.fromkeys(sources))
+            qual = f"{rel}:{mod.qualname(scope)}"
+            out += [(rel, node.lineno, text, source, qual) for text in dict.fromkeys(texts)]
+    return out, unresolved, params
 
 
-MESSAGES, UNRESOLVED = _collect()
+MESSAGES, UNRESOLVED, UNRESOLVED_PARAMS = _collect()
 
 
 def test_the_collector_finds_the_refusals():
@@ -471,6 +673,8 @@ def test_the_collector_finds_the_refusals():
     files = {m[0] for m in MESSAGES}
     assert len(MESSAGES) > 40
     assert {"services/ledger.py", "services/transactions.py", "services/coach.py"} <= files
+    # Outside services and api too (ISSUE-094): the demo guard's refusal lives in app/security.
+    assert "security/demo.py" in files
     # The oversell message is built in OversellError.__init__, via super().__init__.
     assert any(m[0] == "services/ledger.py" and "팔 수 없어요" in m[2] for m in MESSAGES)
 
@@ -539,8 +743,10 @@ def test_the_collector_reads_every_message_shape():
     assert missing == 2  # str(exc) and exc.args[0]: reported, not dropped
 
 
-@pytest.mark.parametrize("rel,line,text,source", MESSAGES, ids=[f"{m[0]}:{m[1]}" for m in MESSAGES])
-def test_refusal_is_plain_korean(rel, line, text, source):
+@pytest.mark.parametrize(
+    "rel,line,text,source,qual", MESSAGES, ids=[f"{m[0]}:{m[1]}" for m in MESSAGES]
+)
+def test_refusal_is_plain_korean(rel, line, text, source, qual):
     assert HANGUL.search(text), f"{rel}:{line} has no Korean: {text!r}"
     traces = [name for name, pattern in RAW_TRACES.items() if pattern.search(text)]
     assert not traces, f"{rel}:{line} carries {traces}: {text!r}"
@@ -548,21 +754,47 @@ def test_refusal_is_plain_korean(rel, line, text, source):
 
 
 @pytest.mark.parametrize(
-    "rel,line,text,source",
+    "rel,line,text,source,qual",
     [m for m in MESSAGES if m[0] in REWRITTEN],
     ids=[f"{m[0]}:{m[1]}" for m in MESSAGES if m[0] in REWRITTEN],
 )
-def test_rewritten_refusal_reads_as_a_sentence(rel, line, text, source):
+def test_rewritten_refusal_reads_as_a_sentence(rel, line, text, source, qual):
     assert text.rstrip().rstrip(".").endswith("요"), f"{rel}:{line} does not end in 요: {text!r}"
 
 
 @pytest.mark.parametrize(
-    "rel,line,text,source",
-    [m for m in MESSAGES if m[0] in EXC_CHECKED],
-    ids=[f"{m[0]}:{m[1]}" for m in MESSAGES if m[0] in EXC_CHECKED],
+    "rel,line,text,source,qual", MESSAGES, ids=[f"{m[0]}:{m[1]}" for m in MESSAGES]
 )
-def test_refusal_pastes_no_exception_text(rel, line, text, source):
+def test_refusal_pastes_no_exception_text(rel, line, text, source, qual):
+    """Everywhere in the app, not only in the rewritten files (ISSUE-094); a refusal that may
+    is listed in `EXC_ALLOWED` with its reason."""
+    if qual in EXC_ALLOWED:
+        return
     assert not EXC_PLACEHOLDER.search(source), f"{rel}:{line} pastes an exception: {source!r}"
+
+
+def test_exc_allowed_lists_only_live_refusals():
+    """A listed refusal that no longer pastes an exception (or no longer exists) fails, so the
+    list cannot go stale."""
+    pasting = {m[4] for m in MESSAGES if EXC_PLACEHOLDER.search(m[3])}
+    assert set(EXC_ALLOWED) <= pasting, set(EXC_ALLOWED) - pasting
+    assert all(reason.strip() for reason in EXC_ALLOWED.values())
+
+
+def test_every_parameter_placeholder_is_read_from_its_callers():
+    """ISSUE-094: a refusal whose text placeholder is a parameter of the function that raises
+    (`f"…{reason}"`) is read once per caller with that caller's argument (so an English
+    argument fails `test_refusal_is_plain_korean`). A parameter no caller resolves is listed in
+    `PARAMS_ALLOWED` with the reason; a new one fails, and a listed one that is gone fails."""
+    allowed = Counter({k: n for k, (n, _) in PARAMS_ALLOWED.items()})
+    new = UNRESOLVED_PARAMS - allowed
+    gone = allowed - UNRESOLVED_PARAMS
+    assert not new, (
+        f"parameter placeholders no caller resolves: {dict(new)}. Pass a Korean constant, or "
+        "list them in PARAMS_ALLOWED with the reason."
+    )
+    assert not gone, f"PARAMS_ALLOWED lists parameters that are no longer there: {dict(gone)}"
+    assert all(reason.strip() for _, reason in PARAMS_ALLOWED.values())
 
 
 def test_rule_check_sentences_are_plain_korean():
@@ -675,3 +907,208 @@ def test_input_error_sentences_are_plain_korean():
         assert not BANNED.search(text), f"coach.py:{line} {text!r}"
     for field, label in engine.INPUT_FIELD_LABELS_KO.items():
         assert HANGUL.search(label) and not re.search(r"[A-Za-z]", label), (field, label)
+
+
+# --- shapes the collector used to miss (ISSUE-094) -------------------------------------------
+
+_HDR = "from app.services.errors import DomainError\n"
+SHAPES_CAUGHT = {
+    "alias import": (
+        "services/_probe.py",
+        "from app.services.errors import DomainError as Refuse\n"
+        "def f(x):\n    raise Refuse('Policy value is invalid')\n",
+    ),
+    "alias assignment": (
+        "services/_probe.py",
+        _HDR + "Refuse = DomainError\ndef f(x):\n    raise Refuse('Policy value is invalid')\n",
+    ),
+    "exception under another name": (
+        "services/_probe.py",
+        _HDR + "def f(x):\n    try:\n        int(x)\n    except ValueError as problem:\n"
+        "        raise DomainError(f'정책이 잘못되었어요: {problem}')\n",
+    ),
+    "exception through a local": (
+        "services/_probe.py",
+        _HDR + "def f(x):\n    try:\n        int(x)\n    except ValueError as problem:\n"
+        "        why = str(problem)\n        raise DomainError(f'정책이 잘못되었어요: {why}')\n",
+    ),
+    "exception in a file outside the old list": (
+        "services/portfolio_probe.py",
+        _HDR + "def f(x):\n    try:\n        int(x)\n    except ValueError as exc:\n"
+        "        raise DomainError(f'값을 읽지 못했어요: {exc}')\n",
+    ),
+    "exception through a helper": (
+        "services/_probe.py",
+        _HDR + "def _ko(reason):\n    return f'거절했어요: {reason}'\n"
+        "def f(x):\n    try:\n        int(x)\n    except ValueError as err:\n"
+        "        raise DomainError(_ko(err))\n",
+    ),
+    "English argument to a Korean helper": (
+        "services/_probe.py",
+        _HDR + "def _ko(reason):\n    return f'거절했어요: {reason}'\n"
+        "def f(x):\n    raise DomainError(_ko('Input should be a valid number'))\n",
+    ),
+    "parameter placeholder with an English caller": (
+        "services/_probe.py",
+        _HDR + "def _inj(reason):\n    raise DomainError(f'거절했어요: {reason}')\n"
+        "def caller():\n    _inj('Input should be a valid number')\n",
+    ),
+    "parameter placeholder no caller resolves": (
+        "services/_probe.py",
+        _HDR + "def _inj(reason):\n    raise DomainError(f'거절했어요: {reason}')\n"
+        "def caller(x):\n    _inj(x)\n",
+    ),
+    "refusal outside services and api": (
+        "strategy/_probe.py",
+        _HDR + "def f():\n    raise DomainError('Something went wrong here')\n",
+    ),
+}
+SHAPES_CLEAN = {
+    "plain Korean": (
+        "services/_probe.py",
+        _HDR + "def f(x):\n    raise DomainError('값을 다시 확인해 주세요.')\n",
+    ),
+    "a named field of the exception": (
+        "services/_probe.py",
+        _HDR + "def f(x):\n    try:\n        int(x)\n    except ValueError as exc:\n"
+        "        raise DomainError(f'{exc.short}일보다 짧게 적어 주세요')\n",
+    ),
+    "a Korean caller of a parameter placeholder": (
+        "services/_probe.py",
+        _HDR + "def _inj(reason):\n    raise DomainError(f'거절했어요: {reason}')\n"
+        "def caller():\n    _inj('값이 커요')\n",
+    ),
+    "a number parameter": (
+        "services/_probe.py",
+        _HDR + "def _inj(n: int):\n    raise DomainError(f'{n}개까지 넣어 주세요')\n"
+        "def caller(x):\n    _inj(len(x))\n",
+    ),
+}
+
+
+def _shape_problems(rel: str, source: str) -> list[str]:
+    """What the checks of this file would say about one small module written for the purpose."""
+    mod = _Module(APP / rel, source)
+    messages, unresolved, params = _collect([mod])
+    problems = [f"unreadable {k}" for k in unresolved] + [f"param {k}" for k in params]
+    for _, line, text, source_text, _ in messages:
+        if not HANGUL.search(text) or any(p.search(text) for p in RAW_TRACES.values()):
+            problems.append(f"text {line}: {text!r}")
+        if EXC_PLACEHOLDER.search(source_text):
+            problems.append(f"exc {line}: {source_text!r}")
+    if not messages and not unresolved:
+        problems.append("nothing collected")
+    return problems
+
+
+@pytest.mark.parametrize("name", list(SHAPES_CAUGHT))
+def test_the_collector_catches_each_shape(name):
+    rel, source = SHAPES_CAUGHT[name]
+    problems = _shape_problems(rel, source)
+    assert problems and "nothing collected" not in problems, name
+
+
+@pytest.mark.parametrize("name", list(SHAPES_CLEAN))
+def test_the_collector_passes_each_clean_shape(name):
+    rel, source = SHAPES_CLEAN[name]
+    assert _shape_problems(rel, source) == [], name
+
+
+# --- an exception's own text in a caveat or reason that is not a refusal (ISSUE-094) ----------
+# The checks above read refusals. A sentence that is not one (a learn caveat, a window reason)
+# can paste the text too: `except ValueError as exc: reason = str(exc)`. In `app/services`,
+# turning a caught exception into text (`str(exc)`, `f"{exc}"`, `"…".format(exc)`) is allowed
+# only where the text goes to a stored error column or a log-like field the screen words for
+# itself, listed here per `file:function` with why. A new one fails; a stale entry fails too.
+EXC_TEXT_ALLOWED: dict[str, str] = {
+    "services/coach.py:CoachService._actual": (
+        "engine.twr_index refuses with its own Korean sentences (TWR_*_KO), shown as they are"
+    ),
+    "services/events.py:EventService._fetch": "stored `event_syncs.error`, never shown as is",
+    "services/forecasts.py:ForecastTraining.start.run": "training job state for the operator",
+    "services/news.py:NewsService.sync": (
+        "sync warnings of the interactive news sync (data engineer's area; not reviewed here)"
+    ),
+    "services/fundamentals.py:FundamentalsService._fetch": "stored error column (fundamentals)",
+    "services/predictions.py:TrainingJobs.start.run": "training job state for the operator",
+}
+
+
+def _exc_text_uses() -> dict[str, list[int]]:
+    """`file:function` → lines where a caught exception becomes text in `app/services`."""
+    found: dict[str, list[int]] = {}
+    for path in sorted((APP / "services").glob("*.py")):
+        rel = path.relative_to(APP).as_posix()
+        for key, lines in _exc_text_in(rel, path.read_text(encoding="utf-8")).items():
+            found.setdefault(key, []).extend(lines)
+    return found
+
+
+def _exc_text_in(rel: str, source: str) -> dict[str, list[int]]:
+    """`rel:function` → lines in `source` where a caught exception (the `as` name of an
+    enclosing `except`) is turned into text: `str(x)`/`repr(x)`, `f"{x}"`, `.format(x)`.
+    A log call passing the exception as an argument (`log.warning("%s", exc)`) is not text."""
+    found: dict[str, list[int]] = {}
+
+    def as_text(node: ast.AST, caught: frozenset[str]) -> bool:
+        def is_caught(x: ast.AST) -> bool:
+            return isinstance(x, ast.Name) and x.id in caught
+
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+            return node.func.id in ("str", "repr") and any(is_caught(a) for a in node.args)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            args = [*node.args, *(k.value for k in node.keywords)]
+            return node.func.attr == "format" and any(is_caught(a) for a in args)
+        return isinstance(node, ast.FormattedValue) and is_caught(node.value)
+
+    def visit(node: ast.AST, qual: tuple[str, ...], caught: frozenset[str]) -> None:
+        if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            qual = (*qual, node.name)
+        if isinstance(node, ast.ExceptHandler) and node.name:
+            caught = caught | {node.name}
+        if as_text(node, caught):
+            found.setdefault(f"{rel}:{'.'.join(qual)}", []).append(getattr(node, "lineno", 0))
+        for child in ast.iter_child_nodes(node):
+            visit(child, qual, caught)
+
+    visit(ast.parse(source), (), frozenset())
+    return found
+
+
+def test_no_caveat_or_reason_pastes_an_exception_text():
+    found = _exc_text_uses()
+    new = {k: v for k, v in found.items() if k not in EXC_TEXT_ALLOWED}
+    assert new == {}, (
+        f"Turn the exception into a Korean sentence chosen by case (log the original): {new}"
+    )
+    stale = sorted(k for k in EXC_TEXT_ALLOWED if k not in found)
+    assert stale == [], stale
+
+
+def test_the_exception_text_check_catches_the_learn_shape():
+    """The ISSUE-094 shape (`services/learn.py` before the fix) is caught."""
+    source = (
+        "def build(h):\n"
+        "    try:\n"
+        "        replay = run(h)\n"
+        "    except ValueError as exc:\n"
+        "        reason = str(exc)\n"
+        "        caveats.append(REPLAY_SKIPPED_KO.format(reason=reason))\n"
+        "    try:\n"
+        "        run(h)\n"
+        "    except ValueError as problem:\n"
+        "        caveats.append(f'계산하지 못했어요: {problem}')\n"
+    )
+    assert _exc_text_in("services/x.py", source) == {"services/x.py:build": [5, 10]}
+    # `.format` with the exception and a log call that passes it as an argument
+    other = (
+        "def run():\n"
+        "    try:\n"
+        "        go()\n"
+        "    except OSError as err:\n"
+        "        log.warning('failed: %s', err)\n"
+        "        note = REASON_KO.format(error=err)\n"
+    )
+    assert _exc_text_in("services/y.py", other) == {"services/y.py:run": [6]}
+    # The fixed learn caveat chooses a Korean sentence: nothing collected there any more.
+    assert not any(k.startswith("services/learn.py:") for k in _exc_text_uses())

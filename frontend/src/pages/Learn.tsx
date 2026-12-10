@@ -1,16 +1,15 @@
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
-import type { LearnSkills, LearnWeek, LessonList } from '../api/client'
-import { useLearnSkills, useLearnWeek, useLessons } from '../api/hooks'
+import type { LearnSkills, LessonList } from '../api/client'
+import { useLearnSkills, useLessons } from '../api/hooks'
 import { SkillChip } from '../components/SkillChip'
 import { Card, ErrorBox, ListRow, SegmentedControl, Skeleton } from '../components/ui'
-import { displaySymbol } from '../lib/format'
 import { GLOSSARY_PATH, GLOSSARY_TEXT } from '../lib/terms'
 import {
-  EMPTY_WEEK_KO,
   EVIDENCE_NOTE_KO,
   firstTopicsNote,
+  isEmptyEvidence,
   LEARN_FOOTER_KO,
   LEARN_HONESTY_KO,
   LEARN_INTRO_KO,
@@ -19,16 +18,13 @@ import {
   ownSkillCaveat,
   progressLabel,
   progressTotal,
-  SEVERITY_LABELS_KO,
-  SEVERITY_TONE,
   sharedSkillCaveatPhrase,
   sharedSkillCaveats,
   skillLine,
+  skillSampleLabel,
   skillsHeaderPhrase,
   skillWindowNote,
-  watchItemPhrase,
-  watchKindLabel,
-  watchRows,
+  uniqueLessonIds,
 } from '../lib/learn'
 
 type LevelFilter = 'all' | 'basic' | 'intermediate'
@@ -39,15 +35,15 @@ const LEVEL_OPTIONS: { value: LevelFilter; label: string }[] = [
 ]
 
 /**
- * The learn coach page (D-034): what to check this week, habits seen in my own trade log,
- * the topics to read first and the whole lesson list. Not a signal, not a rule check, not a
- * policy check and not advice; the habit chips describe the evidence, never the person, and
- * nothing on the page carries a gain/loss colour.
+ * The learn coach page (D-034): habits seen in my own trade log, the topics to read first and the
+ * whole lesson list. Not a signal, not a rule check, not a policy check and not advice; the habit
+ * chips describe the evidence, never the person, and nothing on the page carries a gain/loss
+ * colour. The week's dates and the holdings near a line are not here since plan N: they are part
+ * of home's one "지금 확인할 것" list.
  */
 export function Learn() {
   const lessons = useLessons()
   const skills = useLearnSkills()
-  const week = useLearnWeek()
 
   return (
     <div className="space-y-6">
@@ -70,7 +66,6 @@ export function Learn() {
         </span>
       </Link>
 
-      <WeekSection week={week.data} loading={week.isLoading} error={week.error} />
       <SkillsSection skills={skills.data} loading={skills.isLoading} error={skills.error} lessons={lessons.data} />
       <FirstTopicsCard skills={skills.data} failed={!!skills.error && !skills.data} lessons={lessons.data} />
 
@@ -97,90 +92,6 @@ function SectionState({ title, error, loading, children }: {
   )
 }
 
-// --- this week --------------------------------------------------------------------------------------
-
-/** A skeleton while loading; a failure says so in plain words (ISSUE-084), never "nothing this week". */
-function WeekSection({ week, loading, error }: { week: LearnWeek | undefined; loading: boolean; error: unknown }) {
-  if (loading) return <Skeleton className="h-24" />
-  if (!week) {
-    if (!error) return null
-    return (
-      <Card title="이번 주 볼 것">
-        <ErrorBox error={error} />
-      </Card>
-    )
-  }
-  return (
-    <Card title="이번 주 볼 것">
-      {week.items.length === 0 ? (
-        <p className="text-sm text-muted">{EMPTY_WEEK_KO}</p>
-      ) : (
-        <ul className="divide-y divide-line">
-          {watchRows(week.items).map((row) =>
-            row.type === 'group' ? (
-              <li key={row.key} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-3" data-testid="watch-group">
-                <span className={`rounded-md px-2 py-0.5 text-[13px] font-semibold ${SEVERITY_TONE[row.severity]}`}>
-                  {SEVERITY_LABELS_KO[row.severity]}
-                </span>
-                <span className="text-[13px] text-muted">{watchKindLabel(row.kind, week.standard_saved)}</span>
-                <span className="num text-[15px] font-semibold text-ink">{row.title}</span>
-                {row.detail && <span className="basis-full text-sm text-ink-2">{row.detail}</span>}
-                {row.route && (
-                  <Link to={row.route} className="text-sm text-accent hover:underline">
-                    {row.route === '/rules' ? '규칙 점검에서 보기' : '보기'}
-                  </Link>
-                )}
-                {row.lesson_id && (
-                  <Link to={`/learn/${row.lesson_id}`} className="text-sm text-accent hover:underline">
-                    관련 주제
-                  </Link>
-                )}
-              </li>
-            ) : (
-              <WatchLine key={row.key} item={row.item} standardSaved={week.standard_saved} />
-            ),
-          )}
-        </ul>
-      )}
-      {/* `week.errors` are the calendar source's raw reasons; the "일정 갱신 실패" line already says
-          which holdings missed an update, in plain words (ISSUE-079). */}
-      <Caveats items={week.caveats} />
-    </Card>
-  )
-}
-
-/** One server item as it is: severity, kind, date and title, detail, and its links. */
-function WatchLine({ item, standardSaved }: { item: LearnWeek['items'][number]; standardSaved: boolean }) {
-  return (
-    <li className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-3">
-      <span className={`rounded-md px-2 py-0.5 text-[13px] font-semibold ${SEVERITY_TONE[item.severity]}`}>
-        {SEVERITY_LABELS_KO[item.severity]}
-      </span>
-      <span className="text-[13px] text-muted">{watchKindLabel(item.kind, standardSaved)}</span>
-      <span className="num text-[15px] font-semibold text-ink">
-        {watchItemPhrase(item)}
-        {item.estimated && <span className="ml-1 text-[13px] font-normal text-muted">(추정)</span>}
-      </span>
-      {item.detail_ko && <span className="basis-full text-sm text-ink-2">{item.detail_ko}</span>}
-      {item.symbol && (
-        <Link to={`/assets/${encodeURIComponent(item.symbol)}`} className="text-sm text-accent hover:underline">
-          {displaySymbol(item.symbol)} 보기
-        </Link>
-      )}
-      {item.route && (
-        <Link to={item.route} className="text-sm text-accent hover:underline">
-          보기
-        </Link>
-      )}
-      {item.lesson_id && (
-        <Link to={`/learn/${item.lesson_id}`} className="text-sm text-accent hover:underline">
-          관련 주제
-        </Link>
-      )}
-    </li>
-  )
-}
-
 // --- habits in my records ---------------------------------------------------------------------------
 
 /**
@@ -203,6 +114,7 @@ function SkillsSection({ skills, loading, error, lessons }: {
     )
   }
   const shared = sharedSkillCaveats(skills)
+  const lessonIds = uniqueLessonIds(skills.skills)
   return (
     <Card title="내 기록으로 본 습관">
       <p className="text-sm text-ink-2">{EVIDENCE_NOTE_KO}</p>
@@ -218,28 +130,36 @@ function SkillsSection({ skills, loading, error, lessons }: {
       ))}
       {skills.empty && <p className="mt-2 text-sm text-muted">거래 기록이 없어 모든 습관이 "기록 부족"이에요.</p>}
       <ul className="mt-4 space-y-5">
-        {skills.skills.map((s) => {
+        {skills.skills.map((s, index) => {
           const own = skillWindowNote(s, skills)
           const caveat = ownSkillCaveat(s, skills)
-          const linkLabels = lessonLinkLabels(s.lesson_ids, lessons?.lessons)
+          // Each lesson linked once on the page: a lesson already linked above is not linked again.
+          const ids = lessonIds[index]
+          const linkLabels = lessonLinkLabels(ids, lessons?.lessons)
+          // "0번 · 0.00%" under "기록 부족" says nothing the chip does not (ISSUE-100).
+          const lines = s.level === 'insufficient' ? s.lines.filter((l) => !isEmptyEvidence(l)) : s.lines
           return (
           <li key={s.code}>
             <div className="flex flex-wrap items-center gap-2">
               <SkillChip level={s.level} label={s.label_ko} />
               <span className="num text-[13px] text-muted">
-                표본 {s.sample_n}건{own && ` · ${own}`}
+                {[skillSampleLabel(s.sample_n), own].filter(Boolean).join(' · ')}
               </span>
             </div>
-            {s.lines.length > 0 && (
+            {lines.length > 0 && (
               <ul className="num mt-2 space-y-1 text-[15px] text-ink">
-                {s.lines.map((l) => <li key={l.text_ko}>{skillLine(l)}</li>)}
+                {lines.map((l) => <li key={l.text_ko}>{skillLine(l)}</li>)}
               </ul>
             )}
-            {caveat && <p className="mt-1 text-xs text-muted">{caveat}</p>}
-            {s.lesson_ids.length > 0 && (
+            {caveat && <p className="mt-1 text-[13px] text-muted">{caveat}</p>}
+            {ids.length > 0 && (
               <p className="mt-2 flex flex-wrap gap-2">
-                {s.lesson_ids.map((id, i) => (
-                  <Link key={id} to={`/learn/${id}`} className="rounded-md bg-fill px-2 py-0.5 text-xs font-semibold text-accent hover:underline">
+                {ids.map((id, i) => (
+                  <Link
+                    key={id}
+                    to={`/learn/${id}`}
+                    className="inline-flex min-h-8 items-center rounded-md bg-fill px-2 py-0.5 text-[13px] font-semibold text-accent hover:underline"
+                  >
                     {linkLabels[i]}
                   </Link>
                 ))}

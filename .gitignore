@@ -23,6 +23,23 @@ __pycache__/
 deploy/.env
 # DB 백업(backend/scripts/backup_db.py)이 검증 전에 쓰는 임시 파일
 *.db.partial
+# DB 사본·env 변형 이름(ISSUE-093, scripts/precommit.ps1의 금지 이름과 같은 범위)
+*.db.*
+*.db3
+*.db3-*
+*.sqlite-*
+*.sqlite.*
+*.sqlite3-*
+*.sqlite3.*
+.env~
+.env-*
+.envrc
+*.env
+env.local
+env.local.*
+# SQL 덤프(ISSUE-103, 마이그레이션은 Alembic .py라 추적 중인 .sql 없음)
+*.sql
+*.sql.*
 
 # ML artifacts
 backend/artifacts/

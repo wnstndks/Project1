@@ -104,7 +104,7 @@ afterEach(() => {
 describe('Layout: who gets in', () => {
   it('draws nothing protected until the server has answered, then the app', async () => {
     const api = server(() => open)
-    renderApp('/coach')
+    renderApp('/review')
     // First paint: only the waiting line, and no page request has gone out.
     expect(screen.getByRole('status')).toHaveTextContent(AUTH_TEXT.checking)
     expect(api.count('GET /api/transactions')).toBe(0)
@@ -138,7 +138,7 @@ describe('Layout: who gets in', () => {
         return noContent()
       },
     })
-    const client = renderApp('/coach')
+    const client = renderApp('/review')
     await waitFor(() => expect(screen.getByTestId('rows')).toHaveTextContent('0 rows'))
     // Logout is no longer in the header: it is a row on the 전체 page.
     expect(screen.queryByRole('button', { name: '로그아웃' })).not.toBeInTheDocument()
@@ -187,7 +187,7 @@ describe('Layout: the session ends while the app is open', () => {
 describe('Layout: the public demo', () => {
   it('shows the demo strip on every page and tells pages they are read-only', async () => {
     server(() => demo)
-    renderApp('/rules')
+    renderApp('/my-standard')
     expect(await screen.findByTestId('page')).toHaveTextContent('demo page')
     const strip = screen.getByText('데모 데이터입니다. 실제 계좌가 아니며 저장·수정은 막혀 있어요.')
     expect(strip).toHaveAttribute('role', 'status')
@@ -242,7 +242,10 @@ describe('Shell: four destinations', () => {
     ['/pretrade?symbol=AAA&amount=1000000', '사기 전 확인'],
     ['/learn', '배우기'],
     ['/learn/lesson-one', '배우기'],
-    // The expert pages live under 전체 › 더 깊이 보기.
+    // The pages under 전체 (내 기준 and the month review since plan N; the old rules and coach
+    // addresses redirect to 내 기준 and light the same tab).
+    ['/my-standard', '전체'],
+    ['/review', '전체'],
     ['/rules', '전체'],
     ['/coach', '전체'],
     ['/menu', '전체'],
@@ -279,7 +282,7 @@ describe('Shell: four destinations', () => {
 
   it('marks the lit tab without the gain/loss colours or arrows', async () => {
     server(() => open)
-    renderApp('/coach')
+    renderApp('/review')
     await screen.findByTestId('page')
     for (const el of primaryNav().querySelectorAll('*')) expect(el.getAttribute('class') ?? '').not.toMatch(/gain|loss|danger/)
     expect(primaryNav().textContent).not.toMatch(/[▲▼]/)
@@ -290,7 +293,7 @@ describe('Shell: four destinations', () => {
 })
 
 describe('Shell: the way back', () => {
-  it.each(['/', '/pretrade', '/rules', '/coach', '/learn', '/menu', '/transactions', '/assets/AAA'])('shows no second tab row on %s', async (path) => {
+  it.each(['/', '/pretrade', '/my-standard', '/review', '/learn', '/menu', '/transactions', '/assets/AAA'])('shows no second tab row on %s', async (path) => {
     server(() => open)
     renderApp(path)
     await waitFor(() => expect(primaryNav()).toBeInTheDocument())
@@ -302,8 +305,8 @@ describe('Shell: the way back', () => {
     ['/portfolio', '홈으로 돌아가기', '홈', '/'],
     ['/welcome', '홈으로 돌아가기', '홈', '/'],
     ['/learn/lesson-one', '배우기 목록으로 돌아가기', '배우기', '/learn'],
-    ['/rules', '전체 메뉴로 돌아가기', '전체', '/menu'],
-    ['/coach', '전체 메뉴로 돌아가기', '전체', '/menu'],
+    ['/my-standard', '전체 메뉴로 돌아가기', '전체', '/menu'],
+    ['/review', '전체 메뉴로 돌아가기', '전체', '/menu'],
     ['/transactions', '전체 메뉴로 돌아가기', '전체', '/menu'],
     ['/import', '전체 메뉴로 돌아가기', '전체', '/menu'],
     ['/compare', '전체 메뉴로 돌아가기', '전체', '/menu'],
@@ -389,23 +392,23 @@ describe('Shell: the top bar', () => {
 
   it('stays put when the search box is empty', async () => {
     server(() => open)
-    renderApp('/coach')
+    renderApp('/review')
     await screen.findByTestId('page')
     fireEvent.change(screen.getByLabelText('종목 검색'), { target: { value: '   ' } })
     fireEvent.submit(screen.getByRole('search'))
-    expect(screen.getByTestId('where')).toHaveTextContent(/^\/coach$/)
+    expect(screen.getByTestId('where')).toHaveTextContent(/^\/review$/)
   })
 
   it('links the brand to home', async () => {
     server(() => open)
-    renderApp('/coach')
+    renderApp('/review')
     await screen.findByTestId('page')
-    expect(screen.getByRole('link', { name: 'Fondly' })).toHaveAttribute('href', '/')
+    expect(screen.getByRole('link', { name: 'Know Money' })).toHaveAttribute('href', '/')
   })
 
   it('keeps one ₩/$ switch for the wide header, and no theme switch or logout', async () => {
     server(() => loggedIn)
-    renderApp('/coach')
+    renderApp('/review')
     await screen.findByTestId('page')
     const currency = screen.getByRole('radiogroup', { name: '표시 통화' })
     // Shown only from `lg`; in app form the switch is on the 전체 page.
@@ -419,7 +422,7 @@ describe('Shell: the top bar', () => {
 
   it('is the app form by default: bottom tab bar and a centred column, the wide header only from lg', async () => {
     server(() => open)
-    renderApp('/coach')
+    renderApp('/review')
     await screen.findByTestId('page')
     // jsdom has no layout, so the contract is read off the classes.
     const bar = primaryNav()
@@ -436,7 +439,7 @@ describe('Shell: the top bar', () => {
     expect(screen.getByRole('main').className.split(' ')).toEqual(expect.arrayContaining(['mx-auto', 'max-w-2xl', 'lg:max-w-6xl']))
     // The slim top bar holds the brand and the search; the only other thing in it waits for lg.
     const topBar = screen.getByRole('banner')
-    expect(within(topBar).getByRole('link', { name: 'Fondly' })).toBeInTheDocument()
+    expect(within(topBar).getByRole('link', { name: 'Know Money' })).toBeInTheDocument()
     expect(within(topBar).getByRole('search')).toBeInTheDocument()
     expect(within(topBar).queryByRole('button')).not.toBeInTheDocument()
   })

@@ -1,6 +1,6 @@
 /**
  * Pure data shaping for the "same money on the same days" comparison (BenchmarkChart,
- * CompareCard). The backend (`/api/portfolio/benchmark`) already replays my cash flows into each
+ * BenchmarkSection). The backend (`/api/portfolio/benchmark`) already replays my cash flows into each
  * benchmark and returns USD and KRW values; nothing here converts currencies, it only picks one
  * of the two amounts and arranges rows for the chart.
  */
@@ -24,6 +24,9 @@ export const BENCHMARK_STYLE: Record<string, { cssVar: string; dash?: string }> 
 }
 
 export const MINE_STYLE = { cssVar: '--series-1' }
+
+/** My line's name on the comparison chart: home's name for the same figure (plan N principle 2). */
+export const MINE_LABEL = '총 자산'
 
 /** Toggle order on the page (the backend's AM_BENCHMARKS default order). */
 export const BENCHMARK_ORDER = ['ARKK', 'BRK-B', 'SPY', 'QQQ', 'BTC-USD']
@@ -143,30 +146,30 @@ export function spreadLabels<T extends { y: number }>(items: T[], minGap: number
   return sorted.map((it, i) => ({ ...it, y: ys[i] }))
 }
 
-export type LatestPair = { date: string; mine: { usd: number; krw: number }; benchmark: { usd: number; krw: number } }
+/** Spans up to this many days are labelled by day (`11.3`), longer ones by month (`26.11`). */
+export const DAY_TICK_SPAN = 120
 
 /**
- * My value and one benchmark's on the latest date both have, for the one-line home summary.
- * Undefined when either series is empty or they share no date.
+ * The date axis of the comparison chart (ISSUE-100: "26.11" written three times under a one-month
+ * chart). Short spans are labelled by day (`11.3`), longer ones by month (`26.11`); the ticks are
+ * the first date of each distinct label, thinned evenly to at most `max`, so no label repeats.
+ * `dates` are ISO dates in order.
  */
-export function latestPair(
-  mine: HistoryPoint[],
-  benchmarks: BenchmarkSeries[],
-  symbol: string,
-): LatestPair | undefined {
-  const series = benchmarks.find((b) => b.symbol === symbol)
-  if (!series || series.points.length === 0 || mine.length === 0) return undefined
-  const byDate = new Map(series.points.map((p) => [p.date, p]))
-  for (let i = mine.length - 1; i >= 0; i--) {
-    const m = mine[i]
-    const b = byDate.get(m.date)
-    if (b) {
-      return {
-        date: m.date,
-        mine: { usd: m.market_value, krw: m.market_value_krw },
-        benchmark: { usd: b.value, krw: b.value_krw },
-      }
-    }
+export function dateTicks(dates: readonly string[], max = 4): { ticks: string[]; label: (d: string) => string } {
+  const first = dates[0]
+  const last = dates.at(-1)
+  const span = first && last ? (Date.parse(`${last}T00:00:00Z`) - Date.parse(`${first}T00:00:00Z`)) / 86_400_000 : 0
+  const byDay = span <= DAY_TICK_SPAN
+  const label = (d: string) => (byDay ? `${Number(d.slice(5, 7))}.${Number(d.slice(8, 10))}` : `${d.slice(2, 4)}.${d.slice(5, 7)}`)
+  const firsts: string[] = []
+  let prev = ''
+  for (const d of dates) {
+    const l = label(d)
+    if (l !== prev) firsts.push(d)
+    prev = l
   }
-  return undefined
+  if (firsts.length <= max) return { ticks: firsts, label }
+  const step = (firsts.length - 1) / (max - 1)
+  const ticks = Array.from({ length: max }, (_, i) => firsts[Math.round(i * step)])
+  return { ticks: [...new Set(ticks)], label }
 }

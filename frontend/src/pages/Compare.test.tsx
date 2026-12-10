@@ -173,4 +173,18 @@ describe('Compare page', () => {
     expect(screen.getAllByText('자료를 받지 못했어요. 잠시 뒤 다시 시도해 주세요')).toHaveLength(2)
     expect(document.body.textContent).not.toMatch(/request failed|HTTP 503/)
   })
+
+  it('keeps only the investors and the House members: the benchmark curves live in "내 돈 자세히 › 성과" (plan N)', () => {
+    state.compare = { data: { syncing: false, gurus: [] } }
+    state.holdings = { data: [holding('AAA', 'stock')] }
+    state.congress = { data: { syncing: false, status: congressStatus, trades: [] } }
+    renderPage()
+    expect(screen.queryByRole('heading', { name: '같은 날 같은 돈을 넣었다면' })).toBeNull()
+    expect(screen.queryByRole('group', { name: '벤치마크' })).toBeNull()
+    expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
+      '유명 투자자와 겹치는 종목',
+      '내 종목을 최근 거래한 미국 하원 의원',
+      '투자자별 상위 20종목',
+    ])
+  })
 })

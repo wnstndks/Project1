@@ -2553,3 +2553,30 @@ ISSUE: 062~067을 `ISSUES.md`에 적었다(해결은 담당 팀원).
 - 규칙 위반 1건: 홈·종목 가격 비교 중 Bash 기본 작업 폴더가 저장소 루트라 `h.json`·`q1.json`·`q2.json`을 저장소 루트에 만들었다가 같은 명령에서 지웠다(verifier 스스로 보고, 리드가 실행 기록 검사로 확인, 직후 `git status` 변경 0). 실수 기록에 적음.
 - 결론: 081·082·083·084·085와 홈 평균단가 통과. 새 이슈 4건은 낮음.
 - 재현: 스크래치 `verify-L6\`(`RULES_082.txt`, `fuzz082.py`, `neg_error_messages.py`, `et\run3.ts`, `interact6.mjs`, `textdump.mjs`, `avgcost.mjs`, `avg_compare.py`, `crawl_api.py`, `run_be.sh`, `negsite\`, `unsaved*`·`saved*`·`offline390`·`unknown390`·`real*`, `sc_temp_unsaved`·`sc_temp_commit`).
+
+## 계획 N 0단계 — verifier 6회차 (2026-12-03~04)
+
+(verifier는 저장소에 쓰지 않고 최종 보고에 적었고, 리드가 Edit로 옮김. 세션이 한 번 다시 시작됐다.)
+
+- 대상: 8564b3f(ISSUE-086~090, 임시 이름 Fondly).
+- 실행 트리: 관문은 깨끗한 8564b3f 작업 트리에서(시작 18:38). 나머지는 `git archive 8564b3f` 사본(스크래치 `verify-L7\src8564`)과 seed 데모 DB 사본 임시 서버(8030~8035·5190~5195, 모두 끔)에서 — 다른 팀원이 작업 트리를 고치기 시작한 뒤의 결과는 섞이지 않음.
+- 관문(`.\scripts\precommit.ps1 -Screens`) → **실패 1개**: pytest 3,684, ruff·format, shifted_clock(+1·+45·+400 각 3,684), tsc·vitest 884·oxlint·build·gen:api(변화 없음) 통과. 화면 점검 71회 중 `/assets/:symbol` 4너비에서 공급자 이름 x1 — 실제 회사 소개 데이터 속 제품 이름 오탐(ISSUE-091). 같은 점검을 사본 + seed로 돌리면 71회 전부 0.
+- 관문 반대 검사(`neg_scan`): 스테이지된 루트 파일, 스테이지·이름 바꾼 파일 이름의 티커, DB 백업 접미사, 비밀 형태 다수를 놓침(ISSUE-093).
+- ISSUE-086 → 통과(영어 거절 10모양 모두 실패, 낡은 허용 목록도 실패; 남은 빈틈 ISSUE-094).
+- ISSUE-087 → 일부 실패(읽기 준비 안 된 두 서버에서 status·`/import` 390·770이 같은 한 문장, 반대 검사 통과; 회사 소개 오탐 ISSUE-091, 세기 빈틈 ISSUE-095).
+- ISSUE-088 → 통과(사전 규칙 R1~R5로 270,847번 호출 위반 0, 흔한 값 입력 그대로 표기).
+- ISSUE-089 → 통과(시작 검사 값 비노출, PUT 200/20·60/60 422 한국어·저장값 유지, 기본값을 뒤집은 상태에서 API 16개 500 없음).
+- ISSUE-090 → 일부 실패(입력 거절 51종 한국어 한 문장·원문 없음·화면 경고 상자에 그대로; JSON이 아닌 저장 행 500과 검증 실패 저장 정책의 화면 복구 불가 ISSUE-092, 진단 창 reason `{exc}` 2곳 ISSUE-094, 문장 다듬기 ISSUE-096).
+- 임시 이름 Fondly(사본): 탭 제목·상단 이름·manifest·아이콘 5개 200, PNG 크기 일치, 390·1024 화면 점검 0.
+- 회귀(사본 + seed): 화면 점검 71회 전부 0, 기준 미저장 390 화면 8개에서 "내가 정한·내 정책" 0, 홈 보유 줄 9개 모두 평균단가·현재가.
+- 문서: ISSUE-089 "검증:" 줄이 090 밑으로 밀려 있던 것을 짚음(리드가 고치고 실수 기록에 적음).
+- 새 이슈: ISSUE-091~096.
+- 재현: 스크래치 `verify-L7\`(`neg_scan.py`, `neg086.py`, `fuzz088.py`·`RULES_088.txt`, `api089.py`, `api090.py`, `flip089.py`, `broken090.py`, `interact7*.mjs`, `src8564\`). 주의: `src8564\frontend\node_modules`는 실제 node_modules로 가는 정션이라 지울 때 `cmd /c rmdir`로 정션만 지운다.
+
+## 계획 N 0~3단계 + ISSUE-091~096 — verifier 7회차 (2026-12-04, 작업 트리 15:44 기준)
+- A 관문 `.\scripts\precommit.ps1 -Screens`(실제 장부 읽기 전용): 통과. pytest 3801·shifted_clock 3×3801·ruff·tsc 0·vitest 880·oxlint·build·gen:api 변화 없음·화면 75회 0건. 091의 실제 데이터 실패 재현 안 됨.
+- B 091 일부 통과(종목 머리·재무 요약·검색 결과의 회사 이름 표시 없음, ISSUE-102) / 092 통과(깨진 행 9종×15경로 500 없음, 390 고르기·저장 복구 확인, 현금만 깨지면 첫 화면 안내 없음) / 093 통과, 새 구멍 9건(ISSUE-103) / 094 통과(25경우 중 24, 놓친 1경우는 지금 쓰는 곳 0인 HTTPException, learn 단서의 영어 원문 남음) / 095 통과(남은 구멍 낮음) / 096 통과.
+- C 중복 다시 세기: 일부 실패(ISSUE-104). D 넘김·route: 통과. E 고아: 낮음(ISSUE-107). F 문구: 실패(ISSUE-105·106). G 테마: 통과, 관찰(ISSUE-108). H: A로 대신함.
+- 같은 날 사회초년생 페르소나 검수(general-purpose, 실제 앱 390px 읽기 전용): 과제 1·3 첫 화면 0탭, 5번 4~5탭. 막힌 곳은 ISSUE-097~101.
+- 재현: 스크래치 `verify-L8\`(precommit_out.txt, neg_scan8.py·txt, neg094.py·txt, broken092.py·txt, int092\, api096.py·txt, dump8.mjs, count8.py·txt, pages390\, pages390dark\, sc_neg*.txt, unused_exports.*), 페르소나 `persona-1\`·`persona-2\`(실제 값이 찍혀 있어 밖으로 옮기지 않음). 임시 서버 8070·5230은 끄고 포트 비었음 확인.
+- 작업 중 변경: 16:40 임시 홈이 home.ts export 누락으로 그려지지 않음(app-fix9 진행 중), 문제로 세지 않음.

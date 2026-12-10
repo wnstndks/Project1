@@ -106,7 +106,8 @@ describe('비중을 바꿔 보면: the form', () => {
     ).toBeInTheDocument()
     expect(input('AAA')).toHaveValue('70')
     expect(input('BBB')).toHaveValue('30')
-    expect(screen.getByText('지금 70.0%')).toBeInTheDocument()
+    // "지금 비중": the one name of a weight that feeds a calculation (ISSUE-104).
+    expect(screen.getByText('지금 비중 70.0%')).toBeInTheDocument()
     expect(screen.getByText('합계 100% · 나머지 0%는 현금으로 계산')).toBeInTheDocument()
     expect(screen.getByText('비중을 고친 뒤 다시 계산을 누르면 지금 비중과 나란히 보여 드려요.')).toBeInTheDocument()
     expect(lastAsked()).toBeUndefined()
@@ -188,10 +189,11 @@ describe('비중을 바꿔 보면: the comparison', () => {
     const year = windowOf('지난 1년')
     expect(within(year).getByRole('heading', { name: '지난 1년' })).toBeInTheDocument()
     const cells = Array.from(year.querySelectorAll('dt'), (dt) => [dt.textContent, dt.nextElementSibling?.textContent])
+    // "지금 비중" beside "바꾼 비중": one name each (ISSUE-104).
     expect(cells).toEqual([
-      ['지금', '±1,000만원연 ±25.0%'],
+      ['지금 비중', '±1,000만원연 ±25.0%'],
       ['바꾼 비중', '±700만원연 ±17.5%'],
-      ['지금', `−18.2%${formatDate('2026-02-01')} → ${formatDate('2026-04-01')}`],
+      ['지금 비중', `−18.2%${formatDate('2026-02-01')} → ${formatDate('2026-04-01')}`],
       ['바꾼 비중', `−12.1%기간 시작부터 ${formatDate('2026-04-01')}까지`],
     ])
     expect(screen.getByText('지금은 투자 100% · 현금 0%, 바꾼 비중은 투자 70% · 현금 30%로 계산했어요.')).toBeInTheDocument()
@@ -214,7 +216,7 @@ describe('비중을 바꿔 보면: the comparison', () => {
     compute()
     const three = windowOf('지난 3년')
     const cells = Array.from(three.querySelectorAll('dt'), (dt) => [dt.textContent, dt.nextElementSibling?.textContent])
-    expect(cells[0]).toEqual(['지금', '±1,080만원연 ±27.0%'])
+    expect(cells[0]).toEqual(['지금 비중', '±1,080만원연 ±27.0%'])
     expect(cells[1]).toEqual(['바꾼 비중', '—계산하지 못했어요: 겹치는 날이 80일로 120일보다 적습니다'])
     expect(cells[3]).toEqual(['바꾼 비중', '—계산하지 못했어요: 겹치는 날이 80일로 120일보다 적습니다'])
     expect(three.textContent).not.toMatch(/±0원|−0\.0%/)

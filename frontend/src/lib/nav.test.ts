@@ -38,6 +38,9 @@ describe('the four destinations', () => {
       '/learn': 'learn',
       '/learn/lesson-one': 'learn',
       '/menu': 'menu',
+      '/my-standard': 'menu',
+      '/review': 'menu',
+      // Old addresses that redirect to "내 기준" (plan N): the same tab until they land.
       '/rules': 'menu',
       '/coach': 'menu',
       '/transactions': 'menu',
@@ -99,8 +102,8 @@ describe('the link back to the tab', () => {
       '/portfolio': ['/', '홈'],
       '/welcome': ['/', '홈'],
       '/learn/lesson-one': ['/learn', '배우기'],
-      '/rules': ['/menu', '전체'],
-      '/coach': ['/menu', '전체'],
+      '/my-standard': ['/menu', '전체'],
+      '/review': ['/menu', '전체'],
       '/transactions': ['/menu', '전체'],
       '/import': ['/menu', '전체'],
       '/compare': ['/menu', '전체'],
@@ -130,18 +133,31 @@ describe('the 전체 page rows', () => {
     expect(MENU_GROUPS.map((g) => g.title)).toEqual(['내 투자', '기록', '더 깊이 보기'])
     expect(MENU_GROUPS[1].links.map((l) => [l.title, l.to])).toEqual([['거래 내역', '/transactions'], ['가져오기', '/import']])
     expect(MENU_GROUPS[2].links.map((l) => [l.title, l.to])).toEqual([
-      ['내 규칙 점검', '/rules'],
-      ['포트폴리오 코치', '/coach'],
       ['투자자 비교', '/compare'],
       ['장기 시뮬레이션', '/projection'],
-      ['내 자산 자세히', '/portfolio'],
     ])
-    expect(MENU_GROUPS[0].links.map((l) => l.to)).toContain('/welcome')
+    // "내 투자 한눈에" folded into home (plan N): no row opens the old page. "내 돈 자세히" (the one
+    // analysis page, four tabs) leads 내 투자; the investor page keeps the investors and members only.
+    // "내 기준" is the one place the limits are changed, and the month review is its own page.
+    expect(MENU_GROUPS[0].links.map((l) => [l.title, l.to])).toEqual([
+      ['내 돈 자세히', '/portfolio'],
+      ['내 기준', '/my-standard'],
+      ['이번 달 돌아보기', '/review'],
+    ])
+    expect(links.map((l) => l.to)).not.toContain('/rules')
+    expect(links.map((l) => l.to)).not.toContain('/coach')
+    expect(MENU_GROUPS[0].links[0].description).toBe('성과·구성·흔들림·앞으로를 봐요')
+    expect(MENU_GROUPS[2].links.find((l) => l.to === '/compare')?.description).toBe('유명 투자자·의원 거래와 내 종목을 견줘요')
+    expect(links.map((l) => l.to)).not.toContain('/welcome')
   })
 
   it('reach every page that is not a tab and has no other way in from the shell', () => {
     const menuTab = PRIMARY_TABS.find((t) => t.id === 'menu')!
-    for (const pattern of menuTab.below) expect(links.map((l) => l.to), pattern).toContain(pattern)
+    // A route that only redirects (`element: <Navigate …>`) is not a page of its own.
+    const redirects = new Set(Array.from(mainSource.matchAll(/path:\s*'([^']+)',\s*element:\s*<Navigate\b/g), (m) => m[1]))
+    expect([...redirects].sort()).toEqual(['/coach', '/rules', '/welcome'])
+    for (const pattern of menuTab.below.filter((p) => !redirects.has(p))) expect(links.map((l) => l.to), pattern).toContain(pattern)
+    for (const link of links) expect(redirects.has(link.to), link.to).toBe(false)
     // Each row opens a page with a link back to a tab, so nobody is stranded there.
     for (const link of links) expect(backLinkOf(link.to), link.to).not.toBeNull()
   })
@@ -166,9 +182,9 @@ describe('shell wording', () => {
 })
 
 describe('app name', () => {
-  it('is Fondly, with its one line and the favicon as its mark', () => {
-    expect(NAV_TEXT.brand).toBe('Fondly')
-    expect(NAV_TEXT.tagline).toBe('돈이랑 친해지기')
+  it('is Know Money, with its one line and the favicon as its mark', () => {
+    expect(NAV_TEXT.brand).toBe('Know Money')
+    expect(NAV_TEXT.tagline).toBe('돈은 아직 없어도, 아는 건 지금부터')
     expect(NAV_TEXT.logoSrc).toBe('/favicon.svg')
   })
 })

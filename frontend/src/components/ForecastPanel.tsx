@@ -455,7 +455,7 @@ function Validation() {
   const n = (v: number, digits = 3) => v.toFixed(digits)
   return (
     <div>
-      <h3 className="mb-2 text-sm font-semibold text-ink-2">검증 성적 (표본 외 · 전체 학습 종목)</h3>
+      <h3 className="mb-2 text-sm font-semibold text-ink-2">검증 성적 (학습에 쓰지 않은 기간 · 전체 학습 종목)</h3>
       <div className={`${CARD_BLEED} overflow-x-auto`}>
         <table className="num w-full min-w-[560px] text-sm">
           <thead>

@@ -4,8 +4,8 @@ import type { BenchmarkSeries, HistoryPoint } from '../api/client'
 import {
   BENCHMARK_ORDER,
   buildBenchmarkRows,
+  dateTicks,
   lastValues,
-  latestPair,
   spreadLabels,
   toggleBenchmark,
 } from './benchmarks'
@@ -84,19 +84,28 @@ describe('spreadLabels', () => {
   })
 })
 
-describe('latestPair', () => {
-  it('pairs my latest value with the benchmark on the same date', () => {
-    expect(latestPair(mine, [spy], 'SPY')).toEqual({
-      date: '2026-01-03',
-      mine: { usd: 110, krw: 150_000 },
-      benchmark: { usd: 105, krw: 145_000 },
-    })
+describe('dateTicks (ISSUE-100: no axis label twice)', () => {
+  const days = (start: string, n: number) =>
+    Array.from({ length: n }, (_, i) => new Date(Date.parse(`${start}T00:00:00Z`) + i * 86_400_000).toISOString().slice(0, 10))
+
+  it('labels a one-month chart by day, each label once', () => {
+    const { ticks, label } = dateTicks(days('2026-11-01', 30))
+    const labels = ticks.map(label)
+    expect(labels.length).toBeLessThanOrEqual(4)
+    expect(new Set(labels).size).toBe(labels.length)
+    expect(labels[0]).toBe('11.1')
   })
 
-  it('is undefined without a shared date or an unknown symbol', () => {
-    expect(latestPair(mine, [spy], 'QQQ')).toBeUndefined()
-    expect(latestPair([], [spy], 'SPY')).toBeUndefined()
-    const other = { ...spy, points: [{ date: '2025-12-31', value: 1, value_krw: 1 }] }
-    expect(latestPair(mine, [other], 'SPY')).toBeUndefined()
+  it('labels a long chart by month, each month once', () => {
+    const { ticks, label } = dateTicks(days('2025-01-01', 700))
+    const labels = ticks.map(label)
+    expect(labels.length).toBe(4)
+    expect(new Set(labels).size).toBe(4)
+    expect(labels[0]).toBe('25.01')
+    for (const l of labels) expect(l).toMatch(/^\d{2}\.\d{2}$/)
+  })
+
+  it('is empty for no dates', () => {
+    expect(dateTicks([]).ticks).toEqual([])
   })
 })

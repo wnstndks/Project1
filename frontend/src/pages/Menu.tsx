@@ -4,18 +4,16 @@ import { Link, useNavigate } from 'react-router-dom'
 import { useAuthSession, useLogout } from '../api/hooks'
 import {
   ChevronRightIcon,
-  CoachIcon,
   CompareIcon,
   CurrencyIcon,
   ImportIcon,
   LogoutIcon,
   PortfolioIcon,
   ProjectionIcon,
-  RulesIcon,
+  ReviewIcon,
   StandardIcon,
   ThemeIcon,
   TransactionsIcon,
-  WelcomeIcon,
 } from '../components/navIcons'
 import { SegmentedControl } from '../components/ui'
 import { AUTH_TEXT, LOGIN_PATH } from '../lib/auth'
@@ -25,12 +23,10 @@ import { isGuestRoom } from '../lib/session'
 import { useTheme } from '../lib/theme'
 
 const LINK_ICONS: Record<MenuIconId, ComponentType<{ className?: string }>> = {
-  welcome: WelcomeIcon,
   standard: StandardIcon,
   transactions: TransactionsIcon,
   import: ImportIcon,
-  rules: RulesIcon,
-  coach: CoachIcon,
+  review: ReviewIcon,
   portfolio: PortfolioIcon,
   compare: CompareIcon,
   projection: ProjectionIcon,

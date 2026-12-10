@@ -4,7 +4,6 @@ import {
   ComposedChart,
   Line,
   ReferenceDot,
-  ReferenceLine,
   ResponsiveContainer,
   Tooltip,
   XAxis,
@@ -15,21 +14,24 @@ import {
 import type { HistoryPoint } from '../api/client'
 import { useMoney } from '../lib/currency'
 import { formatDate } from '../lib/format'
+import { HISTORY_TEXT } from '../lib/home'
 import { Swatch } from './ui'
 
+// The line is named after the hero figure it ends at ("총 자산"), the only place it is drawn.
 const SERIES = [
-  { key: 'value', label: '평가금액', color: 'var(--series-1)', dashed: false },
-  { key: 'cost', label: '투자원금', color: 'var(--series-2)', dashed: true },
+  { key: 'value', label: HISTORY_TEXT.valueSeries, color: 'var(--series-1)', dashed: false },
+  { key: 'cost', label: HISTORY_TEXT.costSeries, color: 'var(--series-2)', dashed: true },
 ] as const
 
 type Row = { date: string; value: number; cost: number }
 
 /**
- * Portfolio value vs. invested cost in the selected currency. No grid or Y axis: the tooltip
- * gives values, and the latest value is written at the end of the line.
+ * Total value vs. the money put in, in the selected currency, on the home hero. No grid or Y axis:
+ * the tooltip gives values. The latest value is not written again at the end of the line: it is
+ * the hero's own "총 자산" right above (one number, one place); a dot marks where the line ends.
  */
 export function ValueHistoryChart({ points }: { points: HistoryPoint[] }) {
-  const { pick, compact } = useMoney()
+  const { pick } = useMoney()
   const rows: Row[] = points.map((p) => ({
     date: p.date,
     value: pick(p.market_value, p.market_value_krw),
@@ -47,7 +49,7 @@ export function ValueHistoryChart({ points }: { points: HistoryPoint[] }) {
           </li>
         ))}
       </ul>
-      <div className="h-56" role="img" aria-label="자산 추이 차트">
+      <div className="h-48 sm:h-56" role="img" aria-label={`${HISTORY_TEXT.title} 차트`}>
         <ResponsiveContainer width="100%" height="100%">
           <ComposedChart data={rows} margin={{ top: 8, right: 4, bottom: 0, left: 4 }}>
             <XAxis
@@ -85,22 +87,7 @@ export function ValueHistoryChart({ points }: { points: HistoryPoint[] }) {
               isAnimationActive={false}
             />
             {last && (
-              <>
-                <ReferenceDot x={last.date} y={last.value} r={3.5} fill="var(--series-1)" stroke="var(--surface)" strokeWidth={2} />
-                {/* An invisible line at the last value carries its label, right-aligned just above the line end. */}
-                <ReferenceLine
-                  y={last.value}
-                  stroke="none"
-                  label={{
-                    value: compact(last.value),
-                    position: 'insideRight',
-                    dy: -10,
-                    fill: 'var(--ink)',
-                    fontSize: 11,
-                    fontWeight: 600,
-                  }}
-                />
-              </>
+              <ReferenceDot x={last.date} y={last.value} r={3.5} fill="var(--series-1)" stroke="var(--surface)" strokeWidth={2} />
             )}
           </ComposedChart>
         </ResponsiveContainer>
@@ -110,18 +97,19 @@ export function ValueHistoryChart({ points }: { points: HistoryPoint[] }) {
 }
 
 /**
- * Shown instead of the chart while the history is shorter than a week. Screenshot imports are
- * dated the day they were imported, so the usual fix is to correct the trade dates.
+ * Shown instead of the chart while the history has a single day (nothing to draw a line through).
+ * An import whose buy date was answered "모름(오늘)" is dated today, so the usual fix is to correct
+ * the trade dates.
  */
 export function HistoryEmpty({ days }: { days: number }) {
   return (
     <p className="py-4 text-[15px] leading-relaxed text-ink-2">
-      거래 기록이 <span className="num font-semibold text-ink">{days}일</span>뿐이라 추이가 아직 없어요. 스크린샷으로
-      가져온 거래는 가져온 날짜로 기록돼요.{' '}
+      거래 기록이 <span className="num font-semibold text-ink">{days}일</span>뿐이라 아직 선을 그릴 수 없어요. 매수일을
+      &quot;모름(오늘)&quot;으로 고른 거래는 오늘 산 것으로 기록돼요.{' '}
       <Link to="/transactions" className="text-accent underline">
-        거래 페이지
+        거래 내역
       </Link>
-      에서 실제 매수일로 고치면 과거 추이가 보여요.
+      에서 실제 매수일로 고치면 지난 추이가 보여요.
     </p>
   )
 }

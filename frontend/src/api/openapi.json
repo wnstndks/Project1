@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "Fondly API",
+    "title": "Know Money API",
     "version": "0.1.0"
   },
   "paths": {
@@ -2103,6 +2103,7 @@
           "coach"
         ],
         "summary": "Get Policy",
+        "description": "The policy form's data. A stored row that cannot be read answers with the defaults and\n`stored_invalid`, so the form can be drawn and saving it repairs the row (ISSUE-092).",
         "operationId": "get_policy_api_coach_policy_get",
         "responses": {
           "200": {
@@ -3535,6 +3536,17 @@
               }
             ],
             "title": "Within Band"
+          },
+          "target_before_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target Before Pct"
           }
         },
         "type": "object",
@@ -7280,6 +7292,22 @@
           "policy_set": {
             "type": "boolean",
             "title": "Policy Set"
+          },
+          "stored_invalid": {
+            "type": "boolean",
+            "title": "Stored Invalid",
+            "default": false
+          },
+          "stored_invalid_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stored Invalid Ko"
           }
         },
         "type": "object",
@@ -7520,6 +7548,38 @@
           "drawdown_tolerance_explain_ko": {
             "type": "string",
             "title": "Drawdown Tolerance Explain Ko"
+          },
+          "stored_invalid": {
+            "type": "boolean",
+            "title": "Stored Invalid",
+            "default": false
+          },
+          "stored_invalid_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stored Invalid Ko"
+          },
+          "stored_cash_invalid": {
+            "type": "boolean",
+            "title": "Stored Cash Invalid",
+            "default": false
+          },
+          "stored_cash_invalid_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Stored Cash Invalid Ko"
           }
         },
         "type": "object",
@@ -7798,6 +7858,34 @@
             ],
             "title": "Room After Krw"
           },
+          "room_withheld": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "below_stop",
+                  "rebalance_reduce",
+                  "class_over",
+                  "crypto_over_cap"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Withheld"
+          },
+          "room_withheld_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Room Withheld Ko"
+          },
           "crypto_before_pct": {
             "type": "number",
             "title": "Crypto Before Pct"
@@ -8064,6 +8152,8 @@
           "cap_pct",
           "room_krw",
           "room_after_krw",
+          "room_withheld",
+          "room_withheld_ko",
           "crypto_before_pct",
           "crypto_after_pct",
           "crypto_cap_pct",
@@ -10200,6 +10290,28 @@
           "kind": {
             "type": "string",
             "title": "Kind"
+          },
+          "run_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Days"
+          },
+          "need_days": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Need Days"
           }
         },
         "type": "object",

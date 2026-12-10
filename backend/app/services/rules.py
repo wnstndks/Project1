@@ -79,7 +79,7 @@ SKIPPED_REASON_KO = (
 )
 STORED_SETTINGS_INVALID_KO = (
     "저장된 규칙 설정을 지금 기준으로 읽을 수 없어요. "
-    "규칙 화면에서 값을 확인하고 다시 저장해 주세요."
+    "내 기준 화면의 세부 조정에서 값을 확인하고 다시 저장해 주세요."
 )
 SETTINGS_INVALID_KO = (
     "{where}맞지 않는 값이 있어요. 퍼센트 칸은 0보다 크고 100보다 작게, "
@@ -87,7 +87,10 @@ SETTINGS_INVALID_KO = (
 )
 # Short average not shorter than the long one (ISSUE-089); `{where}` names the coin rule or a
 # symbol's rule when the clash comes from an override.
-MA_ORDER_KO = "{where}짧은 이동평균 기간({short}일)은 긴 이동평균 기간({long}일)보다 짧아야 해요."
+# Named as the form's fields are ("짧은/긴 평균 가격의 날 수", `lib/rules.ts`), no "이동평균".
+MA_ORDER_KO = (
+    "{where}짧은 평균 가격의 날 수({short})는 긴 평균 가격의 날 수({long})보다 작아야 해요."
+)
 
 GLOBAL_FIELDS = tuple(f.name for f in fields(RuleSettings) if f.name not in ("targets", "crypto"))
 CRYPTO_FIELDS = tuple(f.name for f in fields(AssetClassRule))
@@ -388,9 +391,11 @@ class RuleService:
             "add_cap_krw": check.add_cap_krw,
             "risk_pct_equity": check.risk_pct_equity,
             "weight_room_pt": check.weight_room_pt,
-            # Over the cap is said as such ("최대 비중보다 N%포인트 많아요"), never "0.0 left".
+            # Over the cap is said as such (the weight beside the cap), never "0.0 left".
             "over_cap_pt": check.over_cap_pt,
-            "weight_room_ko": weight_room_ko(check.weight_room_pt, check.over_cap_pt),
+            "weight_room_ko": weight_room_ko(
+                check.weight_room_pt, check.over_cap_pt, float(h.weight)
+            ),
             # The one stop line (`levels.cut_price`) is reached and the position is in a loss:
             # the amber "손절선 아래" chip and every count of it read only this.
             "below_stop": check.below_stop,

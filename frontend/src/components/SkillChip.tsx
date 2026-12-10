@@ -12,7 +12,7 @@ export function SkillChip({ level, label, className = '' }: {
   className?: string
 }) {
   return (
-    <span className={`whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-semibold ${LEVEL_TONE[level]} ${className}`}>
+    <span className={`whitespace-nowrap rounded-md px-2 py-0.5 text-[13px] font-semibold ${LEVEL_TONE[level]} ${className}`}>
       {LEVEL_LABELS_KO[level]} · {label}
     </span>
   )

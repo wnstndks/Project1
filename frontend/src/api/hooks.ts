@@ -98,9 +98,6 @@ export const useUsdKrw = () => useQuery({ queryKey: keys.usdKrw, queryFn: api.us
 export const useAssetInfo = (symbol: string) =>
   useQuery({ queryKey: keys.assetInfo(symbol), queryFn: () => api.assetInfo(symbol), retry: false })
 
-export const useQuote = (symbol: string) =>
-  useQuery({ queryKey: keys.quote(symbol), queryFn: () => api.quote(symbol) })
-
 export const useHistory = (symbol: string, start?: string) =>
   useQuery({
     queryKey: keys.history(symbol, start),
@@ -333,6 +330,9 @@ export function useStandardState(): StandardState {
   const d = useCoachPresets().data
   if (!d) return UNKNOWN_STANDARD
   const label = d.presets.find((p) => p.name === d.default)?.label_ko ?? UNKNOWN_STANDARD.defaultLabel
+  // A stored standard the server could not read (ISSUE-092) is neither "mine" nor the default:
+  // its numbers were not read at all, so no sentence names an owner until one is chosen again.
+  if (d.stored_invalid) return { saved: null, defaultLabel: label }
   return { saved: d.saved, defaultLabel: label }
 }
 
@@ -362,9 +362,6 @@ export const useCoachDiagnosis = (enabled = true) =>
 
 export const useCoachRebalance = (enabled = true) =>
   useQuery({ queryKey: ['coach', 'rebalance'] as const, queryFn: coachApi.rebalance, ...coachQuery, enabled })
-
-export const useCoachPatterns = (enabled = true) =>
-  useQuery({ queryKey: ['coach', 'patterns'] as const, queryFn: coachApi.patterns, ...coachQuery, enabled })
 
 /** One calendar month (`undefined` = this month). Keeps the last month's data while switching. */
 export const useCoachReview = (month?: string, enabled = true) =>
@@ -513,9 +510,6 @@ const compareKeys = {
   guruHoldings: (id: string, top: number) => ['gurus', id, 'holdings', top] as const,
   benchmark: (symbols: string[], start?: string) => ['portfolio', 'benchmark', symbols.join(','), start] as const,
 }
-
-export const useGurus = () =>
-  useQuery({ queryKey: compareKeys.gurus, queryFn: compareApi.gurus, staleTime: 5 * 60_000 })
 
 /**
  * Overlap with each investor. A first visit starts a background sync on the server and answers

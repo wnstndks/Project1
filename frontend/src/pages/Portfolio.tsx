@@ -1,209 +1,447 @@
-import { useState, type ReactNode } from 'react'
-import { Link } from 'react-router-dom'
+import type { UseQueryResult } from '@tanstack/react-query'
+import type { ReactNode } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
 
-import type { HistoryPoint, Holding, Summary } from '../api/client'
-import { useHoldings, usePortfolioHistory, useSummary } from '../api/hooks'
+import type { CoachDiagnosis, Holding, Summary } from '../api/client'
+import { useAssetKinds, useCoachDiagnosis, useCoachStress, useHoldings, useSummary } from '../api/hooks'
 import { AllocationBar } from '../components/AllocationBar'
-import { CompareCard } from '../components/CompareCard'
+import { KindCaution } from '../components/AssetKindBadge'
+import { BenchmarkSection } from '../components/BenchmarkSection'
 import { FundamentalsSummary } from '../components/FundamentalsSummary'
 import { KimchiPremium } from '../components/KimchiPremium'
 import { PortfolioForecastCard } from '../components/PortfolioForecastCard'
 import { StressCard } from '../components/StressCard'
-import { Card, ErrorBox, InfoRow, Muted, PnL, SegmentedControl, Skeleton } from '../components/ui'
-import { HistoryEmpty, ValueHistoryChart } from '../components/ValueHistoryChart'
+import { SwingShare } from '../components/SwingShare'
+import { Term } from '../components/Term'
+import { Card, Disclosure, ErrorBox, InfoRow, PnL, SegmentedControl, Skeleton } from '../components/ui'
+import {
+  ANALYSIS_TAB_OPTIONS,
+  ANALYSIS_TAB_PARAM,
+  ANALYSIS_TEXT as T,
+  analysisTabOf,
+  breakdownNote,
+  coinsTogether,
+  CONCENTRATION_TEXT,
+  DEFAULT_ANALYSIS_TAB,
+  ETF_TEXT,
+  swingFigure,
+  topLine,
+  usdNote,
+  weightFigure,
+  weightsIntro,
+  weightsRest,
+  type AnalysisTab,
+} from '../lib/analysis'
+import { kindsRequest } from '../lib/assetKinds'
 import { useMoney } from '../lib/currency'
-import { MIN_HISTORY_DAYS, historySpanDays, shortestCoveringRange } from '../lib/history'
-import { PORTFOLIO_TEXT } from '../lib/home'
-import { RANGE_OPTIONS, rangeStart, type RangeKey } from '../lib/ranges'
+import { displaySymbol } from '../lib/format'
+import { STRESS_TEXT } from '../lib/stress'
+
+const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+/** Weight rows shown before the fold: a long ledger keeps the tab short. */
+const TOP_WEIGHTS = 8
 
 /**
- * "내 자산 자세히" (`/portfolio`): what left the home page so home stays short. In reading order:
- * the P&L breakdown (open, with the note on what the figures include), the value history, the
- * one-month portfolio forecast, the past crashes applied to today's money, the asset mix and the kimchi premium (only when they say
- * something: two asset classes, or a coin position), the held stocks' published figures and the
- * investor comparison. The shell draws the "‹ 홈" link above the page.
+ * "내 돈 자세히" (`/portfolio`, plan N step 3): the app's one analysis page, in four small tabs.
+ * The chosen tab is in the address (`?tab=composition|swing|future`; the default 성과 has none), so
+ * a link opens it and the back button returns to the tab before. Only the open tab is drawn, so
+ * the heavier queries (the coach's past windows, the past crashes) run only when asked for.
+ *
+ * - 성과: where the P&L comes from (평가·실현·배당·환차; the total, the money put in and the P&L so
+ *   far are the home hero's and are named here in words only) and the "same day, same money"
+ *   curves.
+ * - 구성: each holding's weight, one place too much (한 곳에 몰림), the asset mix and the dollar
+ *   share, my ETFs, the kimchi premium (with a coin) and the held stocks' published figures.
+ * - 흔들림: the one-year swing in won, each holding's share of it, and past crashes on today's
+ *   money (the past-crash card's one place). Past figures: no gain/loss colour, no arrow.
+ * - 앞으로: the one-month forecast of the whole and the way to the long-run simulation.
+ *
+ * Every figure is the server's, picked by the display currency; nothing is recomputed here. The
+ * shell draws the "‹ 홈" link above the page and the one not-advice line under it.
  */
 export function Portfolio() {
+  const [params, setParams] = useSearchParams()
+  const tab = analysisTabOf(params.get(ANALYSIS_TAB_PARAM))
   const summary = useSummary()
-  const holdings = useHoldings()
+  // A new history entry per tab, so "back" returns to the tab before; other parameters are kept.
+  const choose = (next: AnalysisTab) =>
+    setParams((prev) => {
+      const out = new URLSearchParams(prev)
+      if (next === DEFAULT_ANALYSIS_TAB) out.delete(ANALYSIS_TAB_PARAM)
+      else out.set(ANALYSIS_TAB_PARAM, next)
+      return out
+    })
+  const busy = !summary.data && !summary.error
 
-  if (summary.error)
-    return (
-      <Page>
-        <ErrorBox error={summary.error} />
-      </Page>
-    )
-  if (!summary.data)
-    return (
-      <Page busy>
-        <Card title={PORTFOLIO_TEXT.breakdown}>
-          <Skeleton className="h-48" />
-        </Card>
-        <Card title={PORTFOLIO_TEXT.history}>
-          <Skeleton className="h-56" />
-        </Card>
-      </Page>
-    )
-  const s = summary.data
-
-  if (s.holdings_count === 0 && s.realized_pnl === 0) {
-    return (
-      <Page>
-        <Card>
-          <Muted>
-            {PORTFOLIO_TEXT.empty}{' '}
-            <Link to="/" className="font-medium text-accent underline">
-              {PORTFOLIO_TEXT.emptyLink}
-            </Link>
-          </Muted>
-        </Card>
-      </Page>
-    )
-  }
-
-  const classes = s.allocation.filter((a) => a.market_value > 0)
-  const showAllocation = classes.length >= 2
-  const showKimchi = classes.some((a) => a.asset_type === 'crypto')
-  const sideCards = Number(showAllocation) + Number(showKimchi)
-
-  return (
-    <Page>
-      <BreakdownCard s={s} holdings={holdings.data} />
-
-      <HistorySection />
-
-      <Card title={PORTFOLIO_TEXT.forecast}>
-        <PortfolioForecastCard usdKrw={s.usd_krw} />
-      </Card>
-
-      {/* Past crashes on today's money (plan M-B); nothing while loading or on an error. */}
-      <StressCard />
-
-      {sideCards > 0 && (
-        <div className={`grid gap-4 ${sideCards === 2 ? 'lg:grid-cols-2' : ''}`}>
-          {showAllocation && (
-            <Card title={PORTFOLIO_TEXT.allocation}>
-              <AllocationBar allocation={s.allocation} />
-            </Card>
-          )}
-          {showKimchi && (
-            <Card title={PORTFOLIO_TEXT.kimchi}>
-              <KimchiPremium />
-            </Card>
-          )}
-        </div>
-      )}
-
-      {/* Folded; renders nothing while loading, on an error or when no stock is held. */}
-      <FundamentalsSummary />
-
-      <CompareCard />
-    </Page>
-  )
-}
-
-function Page({ children, busy = false }: { children: ReactNode; busy?: boolean }) {
   return (
     <div className="space-y-4" aria-busy={busy || undefined}>
-      <h1 className="text-[22px] font-bold text-ink">{PORTFOLIO_TEXT.title}</h1>
-      {busy && (
-        <p role="status" className="sr-only">
-          불러오는 중
-        </p>
+      <header>
+        <h1 className="text-[22px] font-bold text-ink">{T.title}</h1>
+        <p className="mt-1 text-[15px] text-ink-2">{T.intro}</p>
+      </header>
+      <SegmentedControl fullWidth label={T.tabsLabel} options={ANALYSIS_TAB_OPTIONS} value={tab} onChange={choose} />
+      {summary.error ? (
+        <ErrorBox error={summary.error} />
+      ) : !summary.data ? (
+        <>
+          <p role="status" className="sr-only">
+            {T.loading}
+          </p>
+          <Card>
+            <Skeleton className="h-48" />
+          </Card>
+        </>
+      ) : (
+        <div className="space-y-4" data-tab={tab}>
+          {tab === 'performance' && <PerformanceTab s={summary.data} />}
+          {tab === 'composition' && <CompositionTab s={summary.data} />}
+          {tab === 'swing' && <SwingTab s={summary.data} />}
+          {tab === 'future' && <FutureTab s={summary.data} />}
+        </div>
       )}
-      {children}
     </div>
   )
 }
 
-/**
- * Where the total return comes from, always open here: the backend's total, then its parts, then
- * the note on what each figure includes. `holdings` only counts the coins for the last sentence
- * of the note.
- */
-function BreakdownCard({ s, holdings }: { s: Summary; holdings?: Holding[] }) {
-  const { currency, pick, format } = useMoney()
-  const unrealizedPct = pick(s.unrealized_pct, s.unrealized_pct_krw)
-  // Realized gains and dividends are in the total amount but not in the (unrealized) return rate.
-  const hasOtherPnl = s.realized_pnl !== 0 || s.dividends !== 0
-  const hasStock = s.allocation.some((a) => a.asset_type === 'stock' && a.market_value > 0)
-  // Display only: the coins' combined weight, to read them as one position (they move together).
-  const coinCount = holdings?.filter((h) => h.asset_type === 'crypto').length ?? 0
-  const coinWeight = s.allocation.find((a) => a.asset_type === 'crypto')?.weight ?? 0
+/** A tab with nothing to show: one plain sentence and the way to fix it. */
+function EmptyCard({ text, to, link }: { text: string; to: string; link: string }) {
   return (
-    <Card title={PORTFOLIO_TEXT.breakdown}>
-      <dl className="divide-y divide-line">
-        <InfoRow label="총 수익" value={<PnL value={pick(s.total_pnl, s.total_pnl_krw)} />} />
-        <InfoRow
-          label="평가손익"
-          value={<PnL value={pick(s.unrealized_pnl, s.unrealized_pnl_krw)} pct={unrealizedPct} />}
-        />
-        <InfoRow label="실현손익" value={<PnL value={pick(s.realized_pnl, s.realized_pnl_krw)} />} />
-        <InfoRow label="배당 (세후)" value={format(pick(s.dividends, s.dividends_krw))} />
-        {currency === 'KRW' && <InfoRow label="환차손익" value={<PnL value={s.fx_pnl_krw} />} />}
-        <InfoRow label="투자원금" value={format(pick(s.cost_basis, s.cost_basis_krw))} />
-        <InfoRow label="종목 수" value={`${s.holdings_count}개`} />
-      </dl>
-      <p className="mt-3 text-[13px] text-muted">
-        총 수익은 평가손익 + 실현손익 + 배당입니다.
-        {hasOtherPnl && ' 수익률은 지금 보유 중인 종목의 평가손익 기준이라, 실현손익과 배당은 금액에만 들어 있습니다.'}
-        {currency === 'KRW' && ' 원화 투자원금은 매수일 환율로 계산해 환차손익이 포함됩니다.'}
-        {hasStock &&
-          ' 미국 주식은 한국 시간 밤에 거래되어 낮에는 전날 종가가 최신 시세이고, 변동은 그 종가와 그 전 거래일 종가의 차이입니다.'}
-        {coinCount >= 2 &&
-          ` 코인 ${coinCount}종은 함께 움직이는 편이라 사실상 한 포지션으로 보세요 (비중 합 ${coinWeight.toFixed(1)}%).`}
+    <Card>
+      <p className="py-4 text-center text-[15px] text-ink-2">
+        {text}{' '}
+        <Link to={to} className={`font-semibold text-accent underline ${FOCUS}`}>
+          {link}
+        </Link>
       </p>
     </Card>
   )
 }
 
-/**
- * Loads the full history first: under a week of data it shows a hint instead of a flat line,
- * otherwise the chart opens on the shortest preset range that covers every point.
- */
-function HistorySection() {
-  const full = usePortfolioHistory(undefined)
-  if (full.error)
-    return (
-      <Card title={PORTFOLIO_TEXT.history}>
-        <ErrorBox error={full.error} />
-      </Card>
-    )
-  if (!full.data)
-    return (
-      <Card title={PORTFOLIO_TEXT.history}>
-        <Skeleton className="h-56" />
-      </Card>
-    )
-  const days = historySpanDays(full.data)
-  if (days < MIN_HISTORY_DAYS)
-    return (
-      <Card title={PORTFOLIO_TEXT.history}>
-        <HistoryEmpty days={days} />
-      </Card>
-    )
-  return <HistoryChartCard points={full.data} />
+const NoHoldings = () => <EmptyCard text={T.noHoldings} to="/import" link={T.noHoldingsLink} />
+
+// --- 성과 -----------------------------------------------------------------------------------------
+
+function PerformanceTab({ s }: { s: Summary }) {
+  // Nothing ever bought or received: nothing to take apart.
+  if (s.holdings_count === 0 && s.realized_pnl === 0 && s.dividends === 0) {
+    return <EmptyCard text={T.empty} to="/" link={T.emptyLink} />
+  }
+  return (
+    <>
+      <BreakdownCard s={s} />
+      <BenchmarkSection />
+    </>
+  )
 }
 
-function HistoryChartCard({ points }: { points: HistoryPoint[] }) {
-  const [range, setRange] = useState<RangeKey>(() => shortestCoveringRange(points))
-  // For 'ALL' this is the same query as the full history, so it is served from cache.
-  const history = usePortfolioHistory(rangeStart(range))
+/**
+ * Where the P&L comes from: its parts only. The total P&L, the total and the money put in are the
+ * home hero's figures (plan N, one place each), named in the note in words. Each part is marked
+ * `data-figure` with its name for the screen check.
+ */
+function BreakdownCard({ s }: { s: Summary }) {
+  const { currency, pick, format } = useMoney()
+  const note = breakdownNote({
+    otherPnl: s.realized_pnl !== 0 || s.dividends !== 0,
+    krw: currency === 'KRW',
+    stock: s.allocation.some((a) => a.asset_type === 'stock' && a.market_value > 0),
+  })
   return (
-    <Card
-      title={PORTFOLIO_TEXT.history}
-      actions={<SegmentedControl label="기간" options={RANGE_OPTIONS} value={range} onChange={setRange} />}
-    >
-      {history.error ? (
-        <ErrorBox error={history.error} />
-      ) : history.data ? (
-        <div className={history.isPlaceholderData ? 'opacity-50 transition-opacity' : ''}>
-          <ValueHistoryChart points={history.data} />
-          <p className="mt-2 text-[13px] text-muted">시세 × 보유 수량 기준이며, 받은 배당은 포함하지 않습니다.</p>
-        </div>
-      ) : (
-        <Skeleton className="h-56" />
-      )}
+    <Card title={T.breakdown}>
+      {/* How home's "지금까지" is made, in names only (ISSUE-099): no figure of the hero repeated. */}
+      <p className="text-[14px] font-semibold text-ink-2" data-testid="breakdown-formula">
+        {T.formula}
+      </p>
+      <dl className="mt-1 divide-y divide-line">
+        <InfoRow
+          label={T.unrealized}
+          value={
+            <span data-figure={T.unrealized}>
+              <PnL value={pick(s.unrealized_pnl, s.unrealized_pnl_krw)} />
+            </span>
+          }
+        />
+        {/* Right under 평가손익, as the part of it it is, not a fourth part of the sum. */}
+        {currency === 'KRW' && (
+          <InfoRow
+            label={
+              <>
+                {T.fx}
+                <span className="block text-[13px] text-muted">{T.fxWithin}</span>
+              </>
+            }
+            value={
+              <span data-figure={T.fx}>
+                <PnL value={s.fx_pnl_krw} />
+              </span>
+            }
+          />
+        )}
+        <InfoRow
+          label={T.realized}
+          value={
+            <span data-figure={T.realized}>
+              <PnL value={pick(s.realized_pnl, s.realized_pnl_krw)} />
+            </span>
+          }
+        />
+        {/* A dividend is money received, not a move: a plain figure. */}
+        <InfoRow label={T.dividends} value={<span data-figure={T.dividends}>{format(pick(s.dividends, s.dividends_krw))}</span>} />
+      </dl>
+      {note && <p className="mt-3 text-[13px] leading-5 text-muted">{note}</p>}
     </Card>
+  )
+}
+
+// --- 구성 -----------------------------------------------------------------------------------------
+
+function CompositionTab({ s }: { s: Summary }) {
+  const holdings = useHoldings()
+  if (s.holdings_count === 0) return <NoHoldings />
+  const showKimchi = s.allocation.some((a) => a.asset_type === 'crypto' && a.market_value > 0)
+  return (
+    <>
+      <WeightsCard q={holdings} />
+      <AllocationCard s={s} holdings={holdings.data} />
+      {holdings.data && <EtfCard holdings={holdings.data} />}
+      {showKimchi && (
+        <Card title={T.kimchi}>
+          <KimchiPremium />
+        </Card>
+      )}
+      {/* Folded; renders nothing while loading, on an error or when no stock is held. */}
+      <FundamentalsSummary />
+    </>
+  )
+}
+
+/**
+ * Each holding's weight (the server's `weight`, % of the invested value) as a bar, biggest first,
+ * and under the list what a big one means (한 곳에 몰림). The rows are a list and are not marked as
+ * figures; the line naming the biggest one is.
+ */
+function WeightsCard({ q }: { q: UseQueryResult<Holding[]> }) {
+  if (q.error)
+    return (
+      <Card title={T.weights}>
+        <ErrorBox error={q.error} />
+      </Card>
+    )
+  if (!q.data)
+    return (
+      <Card title={T.weights}>
+        <Skeleton className="h-40" />
+      </Card>
+    )
+  const rows = [...q.data].sort((a, b) => b.weight - a.weight)
+  const top = rows[0]
+  if (!top) return null
+  const line = topLine(displaySymbol(top.symbol))
+  return (
+    <Card title={T.weights}>
+      <p className="text-[13px] leading-5 text-ink-2">{weightsIntro(rows.length)}</p>
+      <ul className="mt-2">
+        {rows.slice(0, TOP_WEIGHTS).map((h, i) => (
+          <WeightRow key={h.symbol} h={h} rank={i + 1} />
+        ))}
+      </ul>
+      {rows.length > TOP_WEIGHTS && (
+        <Disclosure summary={weightsRest(rows.length - TOP_WEIGHTS)}>
+          <ul>
+            {rows.slice(TOP_WEIGHTS).map((h, i) => (
+              <WeightRow key={h.symbol} h={h} rank={TOP_WEIGHTS + i + 1} />
+            ))}
+          </ul>
+        </Disclosure>
+      )}
+      {/* Names the biggest holding without its figure: the top bar has it (ISSUE-104). */}
+      <section aria-label={T.concentrationTitle} className="mt-4 border-t border-line pt-3">
+        <h3 className="text-[15px] font-semibold text-ink">{T.concentrationTitle}</h3>
+        <p className="num mt-1 text-[15px] font-semibold text-ink" data-testid="top-holding">
+          {line.before}
+          <Term id="weight" />
+          {line.after}
+        </p>
+        <p className="mt-1 text-[14px] leading-6 text-ink-2">
+          {CONCENTRATION_TEXT.before}
+          <Term id="diversification">{CONCENTRATION_TEXT.term}</Term>
+          {CONCENTRATION_TEXT.after}
+        </p>
+      </section>
+    </Card>
+  )
+}
+
+function WeightRow({ h, rank }: { h: Holding; rank: number }) {
+  const width = Math.min(100, Math.max(0, h.weight))
+  return (
+    <li className="py-2" data-even-height="weight-rows">
+      <div className="flex items-baseline justify-between gap-3">
+        <Link
+          to={`/assets/${encodeURIComponent(h.symbol)}`}
+          className={`min-w-0 truncate text-[15px] font-semibold text-ink hover:underline ${FOCUS}`}
+        >
+          {displaySymbol(h.symbol)}
+        </Link>
+        {/* Marked by rank (never the ticker) so the screen check catches this weight said twice. */}
+        <span className="num shrink-0 text-[14px] font-semibold text-ink" data-figure={weightFigure(rank)}>
+          {h.weight.toFixed(1)}%
+        </span>
+      </div>
+      {/* Decoration for the eye: the figure is written beside the name. One neutral colour. */}
+      <div aria-hidden="true" className="mt-1.5 h-2 rounded-sm bg-fill">
+        <div className="h-full rounded-r" style={{ width: `${width}%`, background: 'var(--series-1)' }} />
+      </div>
+    </li>
+  )
+}
+
+/** Stocks against coins (the summary's mix), that coins move together, and the dollar share. */
+function AllocationCard({ s, holdings }: { s: Summary; holdings?: Holding[] }) {
+  const diagnosis = useCoachDiagnosis()
+  const coins = holdings?.filter((h) => h.asset_type === 'crypto').length ?? 0
+  return (
+    <Card title={T.allocation}>
+      <AllocationBar allocation={s.allocation} />
+      {coins >= 2 && <p className="mt-3 text-[13px] leading-5 text-ink-2">{coinsTogether(coins)}</p>}
+      <div className="mt-4 border-t border-line pt-3">
+        <UsdShare q={diagnosis} />
+      </div>
+    </Card>
+  )
+}
+
+/** The share held in dollar assets: the coach's `exposure.usd_pct`, with what it is a share of. */
+function UsdShare({ q }: { q: UseQueryResult<CoachDiagnosis> }) {
+  if (q.error) return <p className="text-[14px] text-ink-2">{T.usdFailed}</p>
+  if (!q.data)
+    return (
+      <p role="status" className="text-[14px] text-ink-2">
+        {T.usdLoading}
+      </p>
+    )
+  const exposure = q.data.exposure
+  if (q.data.empty || !exposure) return null
+  return (
+    <>
+      <dl>
+        <InfoRow label={T.usd} value={<span data-figure={T.usd}>{`${exposure.usd_pct.toFixed(1)}%`}</span>} />
+      </dl>
+      <p className="text-[13px] leading-5 text-ink-2">{usdNote(exposure.cash_pct !== null)}</p>
+    </>
+  )
+}
+
+/**
+ * My ETFs and what an ETF is, only when the server's kinds (`/api/fundamentals/kinds`) say a
+ * holding is one. While they load or if they fail, nothing is drawn rather than a guess. Each fund
+ * keeps the server's plain line and, for a leveraged or inverse one, its caution.
+ */
+function EtfCard({ holdings }: { holdings: Holding[] }) {
+  const kinds = useAssetKinds(kindsRequest(holdings.map((h) => h.symbol)))
+  const etfs = (kinds.data ?? []).filter((k) => k.kind === 'etf')
+  if (etfs.length === 0) return null
+  return (
+    <Card title={T.etf}>
+      <ul className="space-y-2">
+        {etfs.map((k) => (
+          <li key={k.symbol}>
+            <p className="text-[15px] text-ink">
+              <span className="font-semibold">{displaySymbol(k.symbol)}</span>
+              {k.one_line_ko && <span className="text-ink-2"> · {k.one_line_ko}</span>}
+            </p>
+            <KindCaution kind={k} className="mt-0.5" />
+          </li>
+        ))}
+      </ul>
+      <p className="mt-3 text-[14px] leading-6 text-ink-2">
+        <Term id="etf" />
+        {ETF_TEXT.after}
+      </p>
+    </Card>
+  )
+}
+
+// --- 흔들림 ---------------------------------------------------------------------------------------
+
+function SwingTab({ s }: { s: Summary }) {
+  if (s.holdings_count === 0) return <NoHoldings />
+  return (
+    <>
+      <SwingCard />
+      <StressSlot />
+    </>
+  )
+}
+
+/**
+ * The one-year swing of today's mix in won, then which holdings make it (`SwingShare`). From the
+ * coach's diagnosis (`/api/coach/diagnosis`), as sent. A past figure: plain ink, no arrow.
+ */
+function SwingCard() {
+  const q = useCoachDiagnosis()
+  let body: ReactNode
+  if (q.error) body = <p className="text-[15px] text-ink-2">{T.swingFailed}</p>
+  else if (!q.data) body = <Skeleton className="h-24" />
+  else if (q.data.empty) body = <p className="text-[15px] text-ink-2">{T.noHoldings}</p>
+  else {
+    const d = q.data
+    const f = swingFigure(d.risk.windows.find((w) => w.name === '1y'))
+    body = (
+      <>
+        <p className="text-[14px] text-ink-2">
+          <Term id="volatility">{T.swingTerm}</Term> · {T.swingLabel}
+        </p>
+        {f.usable && (
+          <p className="num mt-1 text-[28px] leading-tight font-bold text-ink" data-figure={T.swing}>
+            {f.value}
+          </p>
+        )}
+        <p className="num mt-1 text-[14px] leading-6 text-ink-2">{f.sub}</p>
+        <div className="mt-5 border-t border-line pt-4">
+          <SwingShare d={d} />
+        </div>
+      </>
+    )
+  }
+  return <Card title={T.swing}>{body}</Card>
+}
+
+/**
+ * The past-crash card, here and nowhere else on this page. The card draws nothing on an error;
+ * this tab says so in plain words instead of leaving a gap.
+ */
+function StressSlot() {
+  const q = useCoachStress()
+  if (q.error)
+    return (
+      <Card title={STRESS_TEXT.loadingTitle}>
+        <p className="text-[15px] text-ink-2">{T.stressFailed}</p>
+      </Card>
+    )
+  return <StressCard />
+}
+
+// --- 앞으로 ---------------------------------------------------------------------------------------
+
+function FutureTab({ s }: { s: Summary }) {
+  return (
+    <>
+      {s.holdings_count === 0 ? (
+        <NoHoldings />
+      ) : (
+        <Card title={T.forecast}>
+          <PortfolioForecastCard usdKrw={s.usd_krw} />
+        </Card>
+      )}
+      <Card title={T.projectionTitle}>
+        <p className="text-[15px] leading-6 text-ink-2">
+          {T.projectionLead}{' '}
+          <Link to="/projection" className={`font-semibold whitespace-nowrap text-accent hover:underline ${FOCUS}`}>
+            {T.projectionLink} <span aria-hidden="true">›</span>
+          </Link>
+        </p>
+      </Card>
+    </>
   )
 }

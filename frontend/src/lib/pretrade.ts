@@ -29,9 +29,6 @@ import type { TermSegment } from './terms'
 
 export const PRETRADE_TITLE_KO = '사기 전 확인'
 
-/** The page's one-line intro, as plain text (the screen draws `PRETRADE_WHAT_SEGMENTS`, the same line with its terms). */
-export const PRETRADE_INTRO_KO = '넣을 금액이 기준 안에 있는지 계산해요.'
-
 /**
  * The intro with its words as terms (plan L §2, lead review: one short line on the first screen):
  * `넣을 금액이 기준(비중·손절선·평균단가) 안에 있는지 계산해요.` "기준", not "내 기준": until the user
@@ -64,8 +61,16 @@ export const PRETRADE_POLICY_LINK_KO = '내 기준 보기'
  * disagrees.
  */
 export const PRETRADE_ROOM_LABEL_KO = '지금(사기 전) 기준 안에서 더 넣을 수 있는 돈'
-/** The room as a line, from the server's `room_krw` (no sentence is built from it). */
-export function pretradeRoomLine(p: Pick<Pretrade, 'room_krw'>): string | undefined {
+/**
+ * The room as a line, from the server's `room_krw` (no sentence is built from it). When the server
+ * withholds the room (`room_withheld`: the symbol is under its stop line, the standard would reduce
+ * it, its class or the coin total is already over), only its one sentence (`room_withheld_ko`) is
+ * shown, never an amount (ISSUE-097: "더 넣을 수 있는 돈 88만원" beside "줄이기 100만원").
+ */
+export function pretradeRoomLine(
+  p: Pick<Pretrade, 'room_krw'> & Partial<Pick<Pretrade, 'room_withheld' | 'room_withheld_ko'>>,
+): string | undefined {
+  if (p.room_withheld) return p.room_withheld_ko?.trim() || undefined
   if (p.room_krw === null || p.room_krw === undefined) return undefined
   return `${PRETRADE_ROOM_LABEL_KO}: ${p.room_krw > 0 ? formatKrw(p.room_krw) : '없음'}`
 }
@@ -80,7 +85,8 @@ export function pretradeDefaultNoteParts(std: StandardState): { before: string; 
   if (std.saved !== false) return undefined
   return { before: '아직 기준을 고르지 않아 ', term: '기본 기준', after: `(${std.defaultLabel})과 견줬어요.` }
 }
-export const PRETRADE_CASH_LINK_KO = '코치에서 현금 적기'
+/** Cash is written in "내 기준 › 세부 조정" (plan N; the coach page before). */
+export const PRETRADE_CASH_LINK_KO = '내 기준에서 현금 적기'
 /** The link on the asset page that opens this check with the symbol filled in. */
 export const PRETRADE_ENTRY_LINK_KO = '더 사기 전에 확인'
 
@@ -117,6 +123,25 @@ export function parseAmount(text: string): number | null {
 export function formatAmountInput(text: string): string {
   const digits = text.replace(/[^\d]/g, '').replace(/^0+(?=\d)/, '')
   return digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
+}
+
+/**
+ * The typed amount read out the way people say it, under the amount box: `990억원`,
+ * `1억 2,345만 6,789원`, `150만원`, `8,500원`. Exact (no rounding to 2.10억원, no `.00`, ISSUE-096),
+ * in the app's `1,234원` spelling, the same as the server's `won_ko`.
+ */
+export function amountReadKo(amount: number): string {
+  const n = Math.round(Math.abs(amount))
+  if (n < 10_000) return `${n.toLocaleString('ko-KR')}원`
+  const eok = Math.floor(n / 100_000_000)
+  const man = Math.floor((n % 100_000_000) / 10_000)
+  const rest = n % 10_000
+  const parts = [
+    eok > 0 ? `${eok.toLocaleString('ko-KR')}억` : '',
+    man > 0 ? `${man.toLocaleString('ko-KR')}만` : '',
+    rest > 0 ? rest.toLocaleString('ko-KR') : '',
+  ].filter(Boolean)
+  return `${parts.join(' ')}원`
 }
 
 /** The amount after pressing a chip: what is there (blank counts as 0) plus the chip. */
@@ -195,8 +220,11 @@ export function groupChecks(checks: readonly PretradeItem[]): PretradeGroups {
 }
 
 export const PRETRADE_MOVED_TITLE_KO = '이 매수로 달라지는 것'
-/** The first heading inside 자세히 보기: `이 매수로 달라지는 것 3개`. */
-export const pretradeMovedListTitle = (n: number) => `${PRETRADE_MOVED_TITLE_KO} ${n}개`
+/**
+ * The first heading inside 자세히 보기: `이 매수로 달라지는 것 3개`, or `… 2개 더` when the first
+ * screen already shows some of them.
+ */
+export const pretradeMovedListTitle = (n: number, more = false) => `${PRETRADE_MOVED_TITLE_KO} ${n}개${more ? ' 더' : ''}`
 export const PRETRADE_FIGURES_TITLE_KO = '숫자로 보면'
 export const PRETRADE_NOTHING_MOVED_KO = '이 매수로 달라지는 항목이 없어요.'
 export const pretradeOutsideTitle = (n: number) => `이미 기준 밖이던 것 ${n}개`
@@ -215,9 +243,11 @@ export const pretradeUnchangedTitle = (n: number) => `이 매수로 달라지지
  * The sentence at the top, about this buy alone (`status_from_buy`, not the overall worst): what
  * the buy itself does to the lines that could be compared. It says nothing on what to do.
  */
-export function pretradeBuyVerdict(status: PretradeStatus): string {
-  if (status === 'over') return '이 매수로 기준을 벗어나거나 기준에서 더 멀어지는 항목이 있어요.'
-  if (status === 'warn') return '이 매수로 한도에 가까워지는 항목이 있어요.'
+export function pretradeBuyVerdict(status: PretradeStatus, n?: number): string {
+  // With the count of the lines drawn right under it, so the sentence and the screen agree (ISSUE-097 c).
+  const count = n !== undefined && n > 0 ? ` ${n}개` : ''
+  if (status === 'over') return `이 매수로 기준을 벗어나거나 기준에서 더 멀어지는 항목이${count} 있어요.`
+  if (status === 'warn') return `이 매수로 한도에 가까워지는 항목이${count} 있어요.`
   if (status === 'unknown') return '이 매수가 바꾸는 것을 확인하지 못했어요.'
   return '이 매수 때문에 기준을 벗어나거나 한도에 가까워지는 항목은 없어요.'
 }
@@ -225,20 +255,45 @@ export function pretradeBuyVerdict(status: PretradeStatus): string {
 export const PRETRADE_MORE_TITLE_KO = '자세히 보기'
 
 /**
- * The summary of the one fold that holds everything but the first screen: `자세히 보기 · 이미 기준
- * 밖이던 것 2개 · 확인하지 못한 것 1개`. The counts are on the fold's own label, so the first screen
- * never points at a line it does not show.
+ * The summary of the one fold that holds everything but the first screen, named by what is in it
+ * (ISSUE-097 c: "확인하지 못한 것 1개" over a fold holding four "기준 넘음"): `자세히 보기 · 기준 넘는 것
+ * 2개 더 · 확인하지 못한 것 1개`. Counted from the very groups the fold draws (`foldGroups`), so the
+ * label and the contents cannot disagree; "더" only when the first screen already shows some.
  */
-export function pretradeMoreSummary(p: Pick<Pretrade, 'already_outside' | 'counts'>): string {
+export function pretradeMoreSummary(fold: PretradeGroups, shownOnFirstScreen: number): string {
+  const inFold = [...fold.moved, ...fold.outside, ...fold.unchanged]
+  const over = inFold.filter((i) => i.status === 'over').length
   const parts = [
     PRETRADE_MORE_TITLE_KO,
-    p.already_outside > 0 ? pretradeOutsideTitle(p.already_outside) : '',
-    p.counts.unknown > 0 ? pretradeUnknownTitle(p.counts.unknown) : '',
+    over > 0 ? `기준 넘는 것 ${over}개${shownOnFirstScreen > 0 ? ' 더' : ''}` : '',
+    fold.unknown.length > 0 ? pretradeUnknownTitle(fold.unknown.length) : '',
   ].filter(Boolean)
   return parts.join(' · ')
 }
 
 const STATUS_RANK: Record<PretradeStatus, number> = { ok: 0, unknown: 1, warn: 2, over: 3 }
+
+/**
+ * The lines the first screen shows, outside every fold (ISSUE-097): every line this buy makes
+ * worse at the level of `status_from_buy` (all of them, not one), and the "already under the stop
+ * line" line whenever there is one. Server order; read from the server's fields only. Empty when the
+ * buy makes nothing worse (then the first screen says where the symbol ends up instead).
+ */
+export function pretradeBuyLines(p: Pick<Pretrade, 'checks' | 'status_from_buy'>): PretradeItem[] {
+  const fromBuy = p.checks.filter(
+    (c) => c.status !== 'unknown' && (c.effect === 'worse' || STATUS_RANK[c.status] > STATUS_RANK[c.status_before]),
+  )
+  const atLevel =
+    p.status_from_buy === 'over' || p.status_from_buy === 'warn' ? fromBuy.filter((c) => c.status === p.status_from_buy) : []
+  const stop = p.checks.find((c) => c.code === 'below_stop')
+  return stop && !atLevel.includes(stop) ? [stop, ...atLevel] : atLevel
+}
+
+/** The fold's groups: everything but the lines already on the first screen. */
+export function foldGroups(groups: PretradeGroups, shown: readonly PretradeItem[]): PretradeGroups {
+  const keep = (items: PretradeItem[]) => items.filter((i) => !shown.includes(i))
+  return { moved: keep(groups.moved), outside: keep(groups.outside), unknown: keep(groups.unknown), unchanged: keep(groups.unchanged) }
+}
 
 /**
  * The line the first screen explains: among the lines this buy makes worse (the server's own rule
@@ -248,15 +303,7 @@ const STATUS_RANK: Record<PretradeStatus, number> = { ok: 0, unknown: 1, warn: 2
  * beyond picking.
  */
 export function pretradeReasonLine(p: Pick<Pretrade, 'checks' | 'status_from_buy'>): PretradeItem | undefined {
-  const fromBuy = p.checks.filter(
-    (c) =>
-      c.status !== 'unknown' &&
-      (c.effect === 'worse' || STATUS_RANK[c.status] > STATUS_RANK[c.status_before]),
-  )
-  return (
-    (p.status_from_buy === 'ok' ? undefined : fromBuy.find((c) => c.status === p.status_from_buy)) ??
-    p.checks.find((c) => c.code === 'position_cap')
-  )
+  return pretradeBuyLines(p)[0] ?? p.checks.find((c) => c.code === 'position_cap')
 }
 
 /**
@@ -270,7 +317,15 @@ export function pretradeReason(
   std: StandardState = UNKNOWN_STANDARD,
 ): string | undefined {
   const item = pretradeReasonLine(p)
-  if (!item) return undefined
+  return item ? pretradeItemSentence(item, p, std) : undefined
+}
+
+/** One line of the check in one plain sentence, each number with its own name (see `pretradeReason`). */
+export function pretradeItemSentence(
+  item: PretradeItem,
+  p: Pick<Pretrade, 'classes'>,
+  std: StandardState = UNKNOWN_STANDARD,
+): string {
   const { value, limit } = item
   if (value === null || limit === null) return item.detail_ko
   // "내가 정한" only once the user chose a standard; before that it is the default's.
@@ -445,8 +500,11 @@ export const BELOW_STOP_VALUE_KO = '지금 이미 손절선 아래'
  */
 function buyRiskFigure(p: Pretrade, std: StandardState): PretradeFigure[] {
   if (p.below_stop_before) {
-    const line = p.checks.find((c) => c.code === 'below_stop') ?? p.checks.find((c) => c.code === 'total_risk')
-    return [{ key: 'buy_risk', label: BUY_RISK_LABEL_KO, value: BELOW_STOP_VALUE_KO, note: line?.detail_ko }]
+    // The "already under the stop line" sentence is on the first screen (`pretradeBuyLines`): it is
+    // not said a second time here (ISSUE-097 e). Without that line, the stop-line total's sentence.
+    const below = p.checks.some((c) => c.code === 'below_stop')
+    const note = below ? undefined : p.checks.find((c) => c.code === 'total_risk')?.detail_ko
+    return [{ key: 'buy_risk', label: BUY_RISK_LABEL_KO, value: BELOW_STOP_VALUE_KO, note }]
   }
   if (p.buy_risk_krw === null || p.buy_risk_krw === undefined) return []
   const stop = `${stopOwner(std)}손절선`
@@ -486,7 +544,7 @@ export function pretradeFigures(p: Pretrade, std: StandardState = UNKNOWN_STANDA
 export const SWING_SHARE_TITLE_KO = '어느 종목이 흔들림을 만드나'
 
 export const SWING_SHARE_INTRO_KO =
-  '내 자산이 오르내린 폭을 종목별로 나눈 몫이에요. 몫은 모두 더하면 100%이고, 비중은 현금을 뺀 투자금 기준이에요.'
+  '내 자산이 오르내린 폭을 종목별로 나눈 몫이에요. 몫은 모두 더하면 100%이고, 비중은 현금을 뺀 지금 가치 기준이에요.'
 
 export const SWING_NEGATIVE_KO = '다른 종목과 반대로 움직여 전체 흔들림을 줄였어요'
 
@@ -514,7 +572,7 @@ export function swingScale(items: readonly Pick<CoachContribution, 'contribution
 export const PAST_ONLY_KO = '과거 구간으로 계산한 값이며, 과거는 미래를 보장하지 않습니다.'
 
 /** What the row's two marks are: the bar and the tick are never left to be guessed. */
-export const SWING_BAR_KEY_KO = '막대는 흔들림 몫, 세로선은 비중이에요.'
+export const SWING_BAR_KEY_KO = '막대는 흔들림 몫, 세로선은 지금 비중이에요.'
 
 export const SWING_WINDOW_LABEL_KO = '흔들림 몫을 계산한 기간'
 
@@ -535,10 +593,17 @@ export function swingWindowPhrase(name: string, c: Pick<CoachContributions, 'row
   return `지난 ${windowLabel(name)} (${c.rows}일) 기준`
 }
 
-/** `비중 10.0% · 흔들림 몫 25.0%`: both of the invested part, so the two can be read side by side. */
+/**
+ * `지금 비중 10.0% · 흔들림 몫 25.0%`: both of the invested part, so the two can be read side by
+ * side. "지금 비중" is the one name a weight has where it is an input of a calculation (ISSUE-104):
+ * here, in "비중 맞추기" and in "비중을 바꿔 보면".
+ */
 export function sharePhrase(i: Pick<CoachContribution, 'invested_weight_pct' | 'contribution_pct'>): string {
-  return `비중 ${pct1(i.invested_weight_pct)} · 흔들림 몫 ${signedPct(i.contribution_pct)}`
+  return `${NOW_WEIGHT_KO} ${pct1(i.invested_weight_pct)} · 흔들림 몫 ${signedPct(i.contribution_pct)}`
 }
+
+/** The name of today's weight where it is an input of a calculation (swing share, rebalance, what-if). */
+export const NOW_WEIGHT_KO = '지금 비중'
 
 const signedPct = (v: number) => `${v < 0 ? '−' : ''}${Math.abs(v).toFixed(1)}%`
 
@@ -556,15 +621,15 @@ export function mismatchPhrase(items: readonly CoachContribution[]): string | un
     (a, b) => b.contribution_pct - b.invested_weight_pct - (a.contribution_pct - a.invested_weight_pct),
   )[0]
   const gap = top.contribution_pct - top.invested_weight_pct
-  if (gap < 5) return '종목마다 흔들림 몫이 비중과 비슷해요.'
-  return `${displaySymbol(top.symbol)}는 비중은 ${Math.round(top.invested_weight_pct)}%인데 흔들림의 ${Math.round(top.contribution_pct)}%를 만들어요.`
+  if (gap < 5) return '종목마다 흔들림 몫이 지금 비중과 비슷해요.'
+  return `${displaySymbol(top.symbol)}는 지금 비중은 ${Math.round(top.invested_weight_pct)}%인데 흔들림의 ${Math.round(top.contribution_pct)}%를 만들어요.`
 }
 
 /** `AAA (이력 35일)`: a holding left out of the window for a short history. Never given a share. */
 export function excludedPhrase(excluded: CoachContributions['excluded']): string | undefined {
   if (excluded.length === 0) return undefined
   const names = excluded.map((e) => `${displaySymbol(e.symbol)} (이력 ${e.bars}일)`).join(', ')
-  return `이력이 짧아 몫을 계산하지 않은 종목: ${names}. 남은 종목이 투자금 전체를 대신한 것으로 계산했어요.`
+  return `이력이 짧아 몫을 계산하지 않은 종목: ${names}. 남은 종목이 가진 종목 전체를 대신한 것으로 계산했어요.`
 }
 
 // --- what-if weights ------------------------------------------------------------------------------------
@@ -668,7 +733,7 @@ export function whatIfDrawdown(side: WhatIfSide): WhatIfFigure {
 export const WHAT_IF_ROW_LABELS_KO = {
   swing: '1년에 보통 이만큼 오르내렸어요',
   drawdown: '가장 깊은 하락',
-  current: '지금',
+  current: '지금 비중',
   whatIf: '바꾼 비중',
 } as const
 

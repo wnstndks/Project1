@@ -118,7 +118,7 @@ export function ImportIcon(props: IconProps) {
   )
 }
 
-/** 내 자산 자세히: a pie with one slice marked. */
+/** 내 돈 자세히: a pie with one slice marked. */
 export function PortfolioIcon(props: IconProps) {
   return (
     <Icon {...props}>
@@ -154,13 +154,13 @@ export function ProjectionIcon(props: IconProps) {
   )
 }
 
-/** 내 투자 한눈에: a card with a big figure and two short lines. */
-export function WelcomeIcon(props: IconProps) {
+/** 이번 달 돌아보기: a month page with a check mark, looking back rather than ahead. */
+export function ReviewIcon(props: IconProps) {
   return (
     <Icon {...props}>
-      <rect x="3.5" y="5" width="17" height="14" rx="2" />
-      <path d="M7 10h6" />
-      <path d="M7 14h10" />
+      <rect x="4" y="5" width="16" height="15" rx="2" />
+      <path d="M8 3.5v3M16 3.5v3M4 9.5h16" />
+      <path d="m9 14.5 2 2 4-4" />
     </Icon>
   )
 }
@@ -173,27 +173,6 @@ export function StandardIcon(props: IconProps) {
       <circle cx="5" cy="14" r="2" />
       <circle cx="12" cy="9" r="2" />
       <circle cx="19" cy="15.5" r="2" />
-    </Icon>
-  )
-}
-
-/** 내 규칙 점검: a ruler. */
-export function RulesIcon(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <rect x="3.5" y="8" width="17" height="8" rx="1.5" />
-      <path d="M7.5 8v3M11 8v4M14.5 8v3M18 8v4" />
-    </Icon>
-  )
-}
-
-/** 포트폴리오 코치: a target, the policy I wrote down. */
-export function CoachIcon(props: IconProps) {
-  return (
-    <Icon {...props}>
-      <circle cx="12" cy="12" r="8" />
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 12h.01" />
     </Icon>
   )
 }

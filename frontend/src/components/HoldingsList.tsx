@@ -1,17 +1,14 @@
 import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 
-import type { AssetKind, Holding, RuleCheck, Sparkline as SparklineData } from '../api/client'
-import { useAssetKinds, useRuleCheck, useStandardState } from '../api/hooks'
+import type { AssetKind, Holding, Sparkline as SparklineData } from '../api/client'
+import { useAssetKinds } from '../api/hooks'
 import { kindsBySymbol, kindsRequest, shortKindLine } from '../lib/assetKinds'
 import { useMoney } from '../lib/currency'
 import { displaySymbol } from '../lib/format'
-import { HOLDING_SORT_OPTIONS, isSuspiciousCost, sortHoldings, type HoldingSort } from '../lib/holdings'
-import { HOLDINGS_COST_NOTE, HOLDINGS_TEXT as T, weightText } from '../lib/home'
-import { ruleChip } from '../lib/rules'
-import type { StandardState } from '../lib/standard'
+import { costVsPrice, costVsPriceSame, HOLDING_SORT_OPTIONS, isSuspiciousCost, sortHoldings, type HoldingSort } from '../lib/holdings'
+import { HOLDINGS_COST_NOTE, HOLDINGS_TEXT as T } from '../lib/home'
 import { KindBadge, KindCaution } from './AssetKindBadge'
-import { RuleStatusChip } from './RuleStatusChip'
 import { Sparkline } from './Sparkline'
 import { TermText } from './Term'
 import { Card, PnL, SegmentedControl } from './ui'
@@ -20,9 +17,8 @@ import { Card, PnL, SegmentedControl } from './ui'
 const CHECK_LINK = '/transactions?check=1'
 
 const SPARK_COL = 'hidden w-24 shrink-0 lg:block'
-const WEIGHT_COL = 'w-12 shrink-0 text-right'
-const COST_COL = 'shrink-0 text-right sm:min-w-[6.5rem]'
-const VALUE_COL = 'shrink-0 text-right sm:min-w-[10.25rem]'
+const COST_COL = 'shrink-0 text-right sm:min-w-[11rem]'
+const VALUE_COL = 'shrink-0 text-right sm:min-w-[9.5rem]'
 const CHEVRON_COL = 'hidden size-4 shrink-0 lg:block'
 
 // The phone row is four lines of fixed height that never wrap, so every row has the same shape.
@@ -30,10 +26,10 @@ const PHONE_LINE = 'flex items-center justify-between gap-x-3 whitespace-nowrap'
 
 /**
  * The home card "보유 종목": the list with a small sort control on the title's line. The order is
- * a display choice only (`sortHoldings`), by weight until the user picks another.
+ * a display choice only (`sortHoldings`), by 평가금액 until the user picks another.
  */
 export function HoldingsCard({ holdings, sparklines }: { holdings: Holding[]; sparklines?: SparklineData[] }) {
-  const [sort, setSort] = useState<HoldingSort>('weight')
+  const [sort, setSort] = useState<HoldingSort>('value')
   return (
     <Card
       title={T.title}
@@ -46,33 +42,27 @@ export function HoldingsCard({ holdings, sparklines }: { holdings: Holding[]; sp
 }
 
 /**
- * One row per holding in the chosen order, kept to what a beginner reads first (plan L §3): the
- * name, what it is worth now (평가금액), the P&L (amount with its rate), its share of the
- * total ("비중 41%", the server's `weight`, persona review), and what I paid on average
- * (평균단가) beside the price now (현재가), so "what did I buy it at" is answered on the home
- * screen (user request 2026-12-02). The quantity and the money put in are on the asset page the
- * row opens. Under the name: the kind badge (주식/ETF/코인) and the server's one plain line.
+ * One row per holding in the chosen order, kept to what a holder looks for first (plan N): the
+ * name with its kind and one plain line, what it is worth now (평가금액), the P&L amount, and what
+ * I paid on average (평균단가) beside the price now (현재가) with how far apart they are
+ * ("▲25.0% 높아요", the server's rate in the display currency, `costVsPrice`). The quantity, the
+ * share of the total and the stop line are on the asset page the row opens (one place each).
  *
  * All figures are the backend's, picked by the display currency; nothing is recomputed, so the
  * won P&L and the won average cost keep each trade date's exchange rate (the same pair the asset
- * page's "내 보유" shows). The average cost is a fact, not a gain or loss: no P&L colour, no ▲▼.
- * On a phone every row is the same four lines (name and value · weight and P&L · average cost
- * and price · kind); from `sm` up it is a table row under column names, with the 30-day
- * sparkline from `lg`.
- * Rule checks and kinds are one request each for the whole list, joined by symbol. Of the rule
- * chips only the stop line ("손절선 아래") is shown here (lead review): the trend-only reviews stay on the asset and
- * rules pages, so the home list carries one amber thing, not three shades of maybe.
+ * page's "내 보유" shows). The average cost and the price are facts with no colour; the rate
+ * between them carries the gain/loss colour with its sign and arrow, like any P&L rate.
+ * On a phone every row is the same four lines (name and value · kind line on its own, so it is
+ * never cut · the two prices · the P&L amount, with the rate between the prices under 현재가);
+ * from `sm` up it is a table row under column names, with the 30-day sparkline from `lg`.
  */
-export function HoldingsList({ holdings, sparklines, sort = 'weight' }: {
+export function HoldingsList({ holdings, sparklines, sort = 'value' }: {
   holdings: Holding[]
   sparklines?: SparklineData[]
   sort?: HoldingSort
 }) {
   const { currency } = useMoney()
   const closes = new Map(sparklines?.map((s) => [s.symbol, s.closes]))
-  const rules = useRuleCheck()
-  const std = useStandardState()
-  const checks = new Map(rules.data?.checks.filter((c) => ruleChip(c).kind === 'stop').map((c) => [c.symbol, c]))
   const kinds = kindsBySymbol(useAssetKinds(kindsRequest(holdings.map((h) => h.symbol))).data)
   const rows = sortHoldings(holdings, sort, currency)
   return (
@@ -80,7 +70,6 @@ export function HoldingsList({ holdings, sparklines, sort = 'weight' }: {
       {/* Visual column names. Each cell repeats its name for screen readers, so this is hidden from them. */}
       <div aria-hidden="true" className="hidden items-center gap-x-3 pb-1 text-[13px] text-muted sm:flex">
         <span className="min-w-0 flex-1">{T.nameColumn}</span>
-        <span className={WEIGHT_COL}>{T.weightColumn}</span>
         <span className={COST_COL}>{T.costColumn}</span>
         <span className={SPARK_COL}>{T.sparkColumn}</span>
         <span className={VALUE_COL}>{T.valueColumn}</span>
@@ -89,7 +78,7 @@ export function HoldingsList({ holdings, sparklines, sort = 'weight' }: {
       <ul aria-label={T.title}>
         {rows.map((h) => (
           <li key={h.symbol}>
-            <HoldingRow holding={h} closes={closes.get(h.symbol) ?? []} check={checks.get(h.symbol)} kind={kinds.get(h.symbol)} std={std} />
+            <HoldingRow holding={h} closes={closes.get(h.symbol) ?? []} kind={kinds.get(h.symbol)} />
           </li>
         ))}
       </ul>
@@ -115,53 +104,53 @@ function KindSlot({ holding: h, kind, short = false }: { holding: Holding; kind?
   return (
     <>
       {kind && <KindBadge kind={kind} />}
-      {/* Between `sm` and `md` the name column is narrowest (the 평균단가 column beside it), so the
+      {/* Between `sm` and `md` the name column is narrowest (the price column beside it), so the
           longest catalog lines may take a third line there rather than end in "…". */}
-      {line && <span className={short ? 'min-w-0 truncate' : 'min-w-0 break-keep line-clamp-3 md:line-clamp-2'}>{line}</span>}
+      {line && (
+        <span
+          className={short ? 'min-w-0 truncate' : 'min-w-0 break-keep line-clamp-3 md:line-clamp-2'}
+          // The provider's name standing in for the line is a company name, not our words (ISSUE-102).
+          data-company-name={line === name ? '' : undefined}
+        >
+          {line}
+        </span>
+      )}
     </>
   )
 }
 
-function HoldingRow({
-  holding: h,
-  closes,
-  check,
-  kind,
-  std,
-}: {
-  holding: Holding
-  closes: number[]
-  check?: RuleCheck
-  kind?: AssetKind
-  std: StandardState
-}) {
-  const { pick, format } = useMoney()
+/**
+ * `▼−18.7%`: the rate between the two prices with its colour, sign and arrow, and no word after it
+ * (ISSUE-100); `같아요` when it rounds to zero. On the phone row the lead is visible
+ * (`평균단가보다 ▼−18.7%`, under 현재가); in the wide row the column name says it and a screen reader
+ * hears the lead. Empty (but present, so every phone row keeps the same cells) when the average
+ * cost looks misread.
+ */
+function CostRate({ pct, lead }: { pct: number | undefined; lead: 'visible' | 'hidden' }) {
+  if (pct === undefined) return <span className="whitespace-nowrap" data-slot="cost-rate" />
+  const same = costVsPriceSame(pct)
+  const leadText = lead === 'visible' ? (same ? T.costSameShort : T.costLeadShort) : same ? T.costSameLead : T.costLead
+  return (
+    <span className="whitespace-nowrap" data-slot="cost-rate">
+      <span className={lead === 'visible' ? 'text-muted' : 'sr-only'}>{leadText} </span>
+      {same ? <span className="text-ink-2">{T.costSame}</span> : <PnL pctOnly value={0} pct={pct} digits={1} />}
+    </span>
+  )
+}
+
+function HoldingRow({ holding: h, closes, kind }: { holding: Holding; closes: number[]; kind?: AssetKind }) {
+  const { currency, pick, format } = useMoney()
   const ticker = displaySymbol(h.symbol)
   const suspicious = isSuspiciousCost(h.avg_cost, h.price)
 
   // The backend's figures in the display currency. Won values are never USD x today's rate.
   const value = format(pick(h.market_value, h.market_value_krw))
-  // The same pair as the asset page's "내 보유": the won average cost is the won cost at each
-  // trade date's rate divided by the quantity (the server's `avg_cost_krw`), not dollars x today.
-  const avgCost = format(pick(h.avg_cost, h.avg_cost_krw))
-  const price = format(pick(h.price, h.price_krw))
-  // Named on the phone line itself: `비중 41%`.
-  const weight = `${T.weight} ${weightText(h.weight)}`
-  const pnl = (
-    <PnL
-      digits={1}
-      value={pick(h.unrealized_pnl, h.unrealized_pnl_krw)}
-      pct={pick(h.unrealized_pct, h.unrealized_pct_krw)}
-    />
-  )
-
-  // Chips never shrink or get clipped: in a narrow column they wrap under the ticker.
-  const title = (
-    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[15px] font-semibold text-ink">
-      <span className="min-w-0 truncate">{ticker}</span>
-      {check && <RuleStatusChip check={check} className="shrink-0" std={std} />}
-    </div>
-  )
+  // The same pair as the asset page's "내 보유" (`costVsPrice`): the won average cost is the won
+  // cost at each trade date's rate divided by the quantity, not dollars x today.
+  const pair = costVsPrice(h, currency)
+  const avgCost = format(pair.avgCost)
+  const price = format(pair.price)
+  const pnl = <PnL value={pick(h.unrealized_pnl, h.unrealized_pnl_krw)} />
 
   return (
     <>
@@ -172,23 +161,19 @@ function HoldingRow({
         {/* Phone: four lines, the same four in every row (24 + 20 + 20 + 20 = 84px). */}
         <div data-layout="phone" data-even-height="holdings-phone" className="num sm:hidden">
           <div className={`${PHONE_LINE} h-6`}>
-            <span className="flex min-w-0 items-center gap-x-1.5 text-[15px] font-semibold text-ink">
-              <span>{ticker}</span>
-              {check && <RuleStatusChip check={check} std={std} />}
-            </span>
+            <span className="min-w-0 text-[15px] font-semibold text-ink">{ticker}</span>
             <span className="text-[15px] font-semibold text-ink">
               <span className="sr-only">{T.value} </span>
               {value}
             </span>
           </div>
+          {/* The kind line has the whole width, so its short form is never cut. */}
           <div className={`${PHONE_LINE} h-5 text-[13px] text-muted`}>
-            <span data-slot="weight">{weight}</span>
-            <span className="font-semibold">
-              <span className="sr-only">{T.pnl} </span>
-              {pnl}
+            <span className="flex min-w-0 items-center gap-x-1.5" data-slot="kind">
+              <KindSlot holding={h} kind={kind} short />
             </span>
           </div>
-          {/* What I paid on average and the price now, each named; neutral, never a P&L colour. */}
+          {/* What I paid on average and the price now, each named. */}
           <div className={`${PHONE_LINE} h-5 text-[13px] text-muted`}>
             <span data-slot="avg-cost">
               {T.avgCost} <span className="text-ink-2">{avgCost}</span>
@@ -197,10 +182,12 @@ function HoldingRow({
               {T.price} <span className="text-ink-2">{price}</span>
             </span>
           </div>
+          {/* The P&L amount, and under the price how far it is from the average ("평균단가보다 ▼−18.7%"). */}
           <div className={`${PHONE_LINE} h-5 text-[13px] text-muted`}>
-            <span className="flex min-w-0 items-center gap-x-1.5" data-slot="kind">
-              <KindSlot holding={h} kind={kind} short />
+            <span>
+              <span>{T.pnl}</span> <span className="font-semibold">{pnl}</span>
             </span>
+            <CostRate pct={pair.pct} lead="visible" />
           </div>
         </div>
 
@@ -216,24 +203,33 @@ function HoldingRow({
             {ticker.charAt(0)}
           </span>
           <div className="min-w-0 flex-1">
-            {title}
+            <div className="text-[15px] font-semibold text-ink">
+              <span className="min-w-0 truncate">{ticker}</span>
+            </div>
             <div className="mt-0.5 flex min-w-0 items-start gap-x-1.5 text-[13px] leading-5 text-muted" data-slot="kind">
               <KindSlot holding={h} kind={kind} />
             </div>
           </div>
-          <span className={`${WEIGHT_COL} text-[14px] text-ink-2`} data-slot="weight">
-            <span className="sr-only">{T.weight} </span>
-            {weightText(h.weight)}
-          </span>
           <div className={COST_COL}>
-            <div className="text-[14px] text-ink-2" data-slot="avg-cost">
-              <span className="sr-only">{T.avgCost} </span>
-              {avgCost}
+            {/* The eye reads the names in the column name ("평균단가 → 현재가"); a screen reader hears them here. */}
+            <div className="text-[14px] text-ink-2">
+              <span data-slot="avg-cost">
+                <span className="sr-only">{T.avgCost} </span>
+                {avgCost}
+              </span>
+              <span aria-hidden="true" className="mx-1 text-muted">
+                →
+              </span>
+              <span data-slot="price">
+                <span className="sr-only">{T.price} </span>
+                {price}
+              </span>
             </div>
-            <div className="mt-0.5 text-[13px] text-muted" data-slot="price">
-              <span className="sr-only">{T.price} </span>
-              {price}
-            </div>
+            {pair.pct !== undefined && (
+              <div className="mt-0.5 text-[13px]">
+                <CostRate pct={pair.pct} lead="hidden" />
+              </div>
+            )}
           </div>
           <span className={SPARK_COL}>
             <Sparkline closes={closes} />

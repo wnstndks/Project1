@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import type { LearnSkills, LearnWatchItem, LearnWeek, LessonDetail, LessonList } from '../api/client'
+import type { LearnSkills, LearnWeek, LessonDetail, LessonList } from '../api/client'
 import {
   BANNED_WORDS_RE,
   EMPTY_WEEK_KO,
@@ -9,11 +9,10 @@ import {
   FIRST_TOPICS_DEFAULT_NOTE_KO,
   FIRST_TOPICS_NOTE_KO,
   GRADE_WORDS_RE,
-  LEARN_CARD_NOTE_KO,
+  isEmptyEvidence,
   LEARN_FOOTER_KO,
   LEARN_HONESTY_KO,
   LEARN_INTRO_KO,
-  learnAttention,
   LESSON_LEVEL_LABELS_KO,
   LEVEL_LABELS_KO,
   LEVEL_TONE,
@@ -29,7 +28,9 @@ import {
   SKILL_LABELS_KO,
   skillLine,
   skillLineFull,
+  skillSampleLabel,
   skillsHeaderPhrase,
+  uniqueLessonIds,
   skillWindowNote,
   skillWindowPhrase,
   lessonLinkLabels,
@@ -39,7 +40,6 @@ import {
   sharedSkillCaveats,
   WATCH_KIND_LABELS_KO,
   watchItemPhrase,
-  watchRows,
 } from './learn'
 
 // Synthetic values only (public repo): AAA/BBB.
@@ -91,8 +91,8 @@ const week: LearnWeek = {
   start: '2026-11-02',
   end: '2026-11-09',
   items: [
-    { kind: 'earnings', severity: 'soon', title_ko: '실적 발표 예정일', detail_ko: '그 전에 내 손절선을 확인해 두기', route: '/rules', date: '2026-11-03', symbol: 'AAA', lesson_id: 'earnings-week', estimated: true },
-    { kind: 'kill_switch', severity: 'now', title_ko: '킬스위치 켜짐', detail_ko: '', route: '/coach', date: null, symbol: null, lesson_id: 'stop-loss-and-rules', estimated: false },
+    { kind: 'earnings', severity: 'soon', title_ko: '실적 발표 예정일', detail_ko: '그 전에 내 손절선을 확인해 두기', route: '/assets/AAA', date: '2026-11-03', symbol: 'AAA', lesson_id: 'earnings-week', estimated: true },
+    { kind: 'kill_switch', severity: 'now', title_ko: '킬스위치 켜짐', detail_ko: '', route: '/my-standard', date: null, symbol: null, lesson_id: 'stop-loss-and-rules', estimated: false },
   ],
   stale_symbols: [],
   errors: [],
@@ -129,7 +129,6 @@ describe('learn wording: fixed sentences and labels', () => {
     EMPTY_WEEK_KO,
     EXTERNAL_LINK_NOTE_KO,
     EVIDENCE_NOTE_KO,
-    LEARN_CARD_NOTE_KO,
     ...Object.values(LEVEL_LABELS_KO),
     ...Object.values(SKILL_LABELS_KO),
     ...Object.values(LESSON_LEVEL_LABELS_KO),
@@ -156,6 +155,9 @@ describe('learn wording: fixed sentences and labels', () => {
     expect(Object.keys(WATCH_KIND_LABELS_KO)).toHaveLength(12)
     expect(Object.values(WATCH_KIND_LABELS_KO).join(' ')).not.toMatch(/근접|미설정|미입력/)
     expect(WATCH_KIND_LABELS_KO.ex_dividend).toBe('배당락')
+    // Not "내 규칙": the same words before and after a standard is saved (ISSUE-105).
+    expect(WATCH_KIND_LABELS_KO.rule_triggered).toBe('기준에 걸림')
+    expect(Object.values(WATCH_KIND_LABELS_KO).join(' ')).not.toMatch(/내 규칙|내가 정한/)
     expect(SEVERITY_LABELS_KO).toEqual({ now: '지금 확인', soon: '이번 주', setup: '준비' })
     // Red is a gain in this app: the strongest level and "지금 확인" use the amber warn tone, never red.
     expect(LEVEL_TONE.strong).toBe('bg-warn-soft text-warn')
@@ -177,7 +179,8 @@ describe('learn wording: generated sentences', () => {
     expect(skillLine({ text_ko: '메모 없음', n: 0 })).toBe('메모 없음 (0건)')
     expect(skillLine({ text_ko: '평가액 기준', n: null })).toBe('평가액 기준')
     for (const s of skills.skills) for (const l of s.lines) if (l.n !== null) expect(skillLine(l)).toMatch(/\(\d+건\)$/)
-    expect(skillLineFull(skills.skills[0].lines[0])).toBe('봉이 있던 매수 5건 중 2건이 급등 뒤 매수 · 표본 5건')
+    // "기록", not the statistics word "표본" (ISSUE-100).
+    expect(skillLineFull(skills.skills[0].lines[0])).toBe('봉이 있던 매수 5건 중 2건이 급등 뒤 매수 · 기록 5건')
     expect(skillLineFull({ text_ko: '평가액 기준', n: null })).toBe('평가액 기준')
   })
 
@@ -185,61 +188,15 @@ describe('learn wording: generated sentences', () => {
     expect(skillWindowPhrase(skills.skills[0])).toBe('2025년 11월 2일부터 2026년 11월 2일까지')
     expect(skillWindowPhrase(skills.skills[1])).toBe('오늘 기준')
     expect(skillsHeaderPhrase(skills)).toBe(
-      '기간은 따로 적지 않으면 2025년 11월 2일부터 2026년 11월 2일까지예요. 괄호 안 숫자는 그 줄을 센 거래 수(표본)예요.',
+      '기간은 따로 적지 않으면 2025년 11월 2일부터 2026년 11월 2일까지예요. 괄호 안 숫자는 그 줄을 센 거래 수예요.',
     )
     expect(skillWindowNote(skills.skills[0], skills)).toBeUndefined()
     expect(skillWindowNote(skills.skills[1], skills)).toBe('오늘 기준')
   })
 
-  it('folds rule items into one line per kind, dated events first, and keeps a group of one as it is', () => {
-    const item = (kind: string, sym: string | null, title: string, extra: Partial<LearnWatchItem> = {}): LearnWatchItem => ({
-      kind, severity: 'soon', title_ko: title, detail_ko: 'd', route: '/rules', date: null, symbol: sym, lesson_id: null, estimated: false, ...extra,
-    })
-    const rows = watchRows([
-      item('kill_switch', null, '킬스위치가 켜져 있어요', { severity: 'now', route: '/coach' }),
-      item('rule_triggered', 'AAA', 'AAA 손절선 아래', { severity: 'now' }),
-      item('rule_near_cut', 'BBB', 'BBB 손절선까지 3.0%'),
-      item('rule_triggered', 'CCC', 'CCC 손절선 아래', { severity: 'now' }),
-      item('rule_near_cut', 'DDD-USD', 'DDD-USD 손절선까지 1.0%', { detail_ko: 'other' }),
-      item('near_cap', 'EEE', 'EEE 한 종목 최대 비중까지 1.5%포인트', { severity: 'setup' }),
-      item('earnings', 'AAA', 'AAA 실적 발표 예정일', { date: '2026-11-05' }),
-      item('market_closure', null, '미국 휴장', { date: '2026-11-03', route: null }),
-    ])
-    expect(rows.map((r) => (r.type === 'item' ? r.item.title_ko : r.title))).toEqual([
-      '미국 휴장',
-      'AAA 실적 발표 예정일',
-      '킬스위치가 켜져 있어요',
-      '손절선 아래 종목 2개: AAA, CCC',
-      '손절선 가까운 종목 2개: BBB, DDD',
-      'EEE 한 종목 최대 비중까지 1.5%포인트',
-    ])
-    const near = rows[4]
-    expect(near).toMatchObject({ type: 'group', kind: 'rule_near_cut', severity: 'soon', route: '/rules', symbols: ['BBB', 'DDD'] })
-    // Different details: none is shown for the group rather than one member's.
-    expect(near.type === 'group' && near.detail).toBeUndefined()
-    expect(rows[3]).toMatchObject({ type: 'group', severity: 'now', detail: 'd' })
-    expect(watchRows([])).toEqual([])
-  })
-
   it('reads a week item with its date, or "이번 주" without one', () => {
     expect(watchItemPhrase(week.items[0], TODAY)).toMatch(/^11월 3일 \(.\) · 실적 발표 예정일$/)
     expect(watchItemPhrase(week.items[1], TODAY)).toBe('이번 주 · 킬스위치 켜짐')
-  })
-
-  it('gives the home row its parts only when all three responses are there', () => {
-    expect(learnAttention(undefined, skills, lessons)).toBeUndefined()
-    expect(learnAttention(week, undefined, lessons)).toBeUndefined()
-    expect(learnAttention(week, skills, undefined)).toBeUndefined()
-    const caption = '내 기록으로 고른 읽는 순서예요.'
-    expect(LEARN_CARD_NOTE_KO).toBe(caption)
-    expect(learnAttention(week, skills, lessons)).toEqual({ name: '이번 주 볼 것', count: 2, unit: '개', caption })
-    // An empty week is nothing to check: no "0개" row (the study list is still in the 공부 tab).
-    expect(learnAttention({ items: [] }, skills, lessons)).toBeUndefined()
-    // No trade record: the number of lessons instead of the week.
-    const noRecord: LearnSkills = { ...skills, empty: true, first_topics: [], first_topics_source: 'default' }
-    expect(learnAttention({ items: [] }, noRecord, lessons)).toEqual({ name: '공부 목록', count: 3, unit: '개', caption })
-    // ... unless there is no lesson to count either.
-    expect(learnAttention({ items: [] }, noRecord, { total: 0 })).toBeUndefined()
   })
 
   it('labels progress in its four shapes and counts the list', () => {
@@ -278,13 +235,13 @@ describe('learn wording: generated sentences', () => {
     const out = ownExamples(lesson, skills, week)
     expect(out).toHaveLength(2)
     expect(out[0]).toEqual({
-      text: '봉이 있던 매수 5건 중 2건이 급등 뒤 매수 · 표본 5건',
+      text: '봉이 있던 매수 5건 중 2건이 급등 뒤 매수 · 기록 5건',
       symbol: 'AAA',
       symbols: ['AAA'],
       tradeIds: [3, 7],
     })
     expect(out[1].text).toMatch(/^11월 3일 \(.\) · 실적 발표 예정일 — 그 전에 내 손절선을 확인해 두기$/)
-    expect(out[1]).toMatchObject({ symbol: 'AAA', tradeIds: [], route: '/rules' })
+    expect(out[1]).toMatchObject({ symbol: 'AAA', tradeIds: [], route: '/assets/AAA' })
     // A line about several symbols links each, with no single `symbol`.
     const multi = ownExamples({ skill_codes: ['concentration'], watch_kinds: [] }, skills, week)
     expect(multi).toHaveLength(1)
@@ -301,10 +258,6 @@ describe('learn wording: generated sentences', () => {
       skillWindowPhrase(skills.skills[0]),
       skillWindowPhrase(skills.skills[1]),
       ...week.items.map((i) => watchItemPhrase(i, TODAY)),
-      ...[learnAttention(week, skills, lessons), learnAttention(week, { empty: true }, lessons)].flatMap((row) => [
-        row?.name ?? '',
-        row?.caption ?? '',
-      ]),
       progressLabel(lessons.lessons[1].progress),
       progressTotal(lessons.lessons),
       ...ownExamples(lesson, skills, week).map((e) => e.text),
@@ -323,6 +276,7 @@ describe('habit notes said once and lesson links told apart', () => {
   const habit = (code: string, level: LearnSkills['skills'][number]['level'], caveat_ko: string | null) => ({
     ...skills.skills[0],
     code,
+    label_ko: SKILL_LABELS_KO[code] ?? code,
     level,
     lines: [],
     caveat_ko,
@@ -341,8 +295,10 @@ describe('habit notes said once and lesson links told apart', () => {
     expect(shared).toHaveLength(1)
     expect(shared[0].codes).toEqual(['chasing', 'oversizing', 'no_journal'])
     expect(sharedSkillCaveatPhrase(shared[0])).toBe(
-      '가져오기로 넣은 보유는 그날 가진 것을 옮겨 적은 기록이라 거래 습관을 따질 때 쓰지 않아요. 앞으로 직접 기록한 거래가 쌓이면 볼 수 있어요. 그래서 아래 3개 습관은 아직 기록 부족이에요.',
+      // The habits are named, not counted (ISSUE-100: a count beside more "기록 부족" rows misled).
+      '가져오기로 넣은 보유는 그날 가진 것을 옮겨 적은 기록이라 거래 습관을 따질 때 쓰지 않아요. 앞으로 직접 기록한 거래가 쌓이면 볼 수 있어요. 그래서 이 습관들은 아직 기록 부족이에요: 급등 뒤 매수 · 한 번에 크게 걸기 · 메모 없는 거래.',
     )
+    expect(sharedSkillCaveatPhrase(shared[0])).not.toMatch(/\d+개/)
     // Under each habit only what is its own is left.
     expect(ownSkillCaveat(s.skills[0], s)).toBeUndefined()
     expect(ownSkillCaveat(s.skills[2], s)).toBe('날짜를 추정한 거래 2건은 뺐어요.')
@@ -351,7 +307,20 @@ describe('habit notes said once and lesson links told apart', () => {
     expect(sharedSkillCaveats({ skills: [s.skills[3]] })).toEqual([])
     // Not all insufficient: the top line says which habits it is about, not "기록 부족".
     const mixed = sharedSkillCaveats({ skills: [habit('a', 'insufficient', IMPORT_NOTE), habit('b', 'some', IMPORT_NOTE)] })
-    expect(sharedSkillCaveatPhrase(mixed[0])).toMatch(/\(아래 2개 습관에 해당해요\.\)$/)
+    expect(sharedSkillCaveatPhrase(mixed[0])).toMatch(/\(해당하는 습관: a · b\)$/)
+  })
+
+  it('hides an empty evidence line and links each lesson once (ISSUE-100)', () => {
+    expect(isEmptyEvidence({ text_ko: '손실 매도 뒤 10일 안에 다시 산 것 0번', n: null })).toBe(true)
+    expect(isEmptyEvidence({ text_ko: '수수료 비중 0.00%', n: null })).toBe(true)
+    expect(isEmptyEvidence({ text_ko: '메모 없음', n: 0 })).toBe(true)
+    expect(isEmptyEvidence({ text_ko: '최근 10일 안에 2번', n: 3 })).toBe(false)
+    expect(isEmptyEvidence({ text_ko: '손실 매도 뒤 10일 안 재매수 1번', n: 4 })).toBe(false)
+    expect(
+      uniqueLessonIds([{ lesson_ids: ['a', 'b'] }, { lesson_ids: ['b', 'c'] }, { lesson_ids: ['a'] }]),
+    ).toEqual([['a', 'b'], ['c'], []])
+    expect(skillSampleLabel(5)).toBe('기록 5건')
+    expect(LEARN_INTRO_KO).not.toMatch(/이번 주/)
   })
 
   it('names each lesson link by the lesson, so two links never read the same', () => {
@@ -365,22 +334,5 @@ describe('habit notes said once and lesson links told apart', () => {
     // Before the list loads (or for an id it lacks) a number keeps two links apart.
     expect(lessonLinkLabels(['costs', 'holding'], undefined)).toEqual(['관련 주제 1 →', '관련 주제 2 →'])
     expect(lessonLinkLabels(['costs'], undefined)).toEqual(['관련 주제 →'])
-  })
-
-  it('groups coin rule items whose titles use the short name, and lists them by it', () => {
-    const item = (symbol: string): LearnWatchItem => ({
-      kind: 'rule_triggered',
-      severity: 'now',
-      title_ko: `${symbol.replace(/-USD$/, '')} 60일 평균 아래`,
-      detail_ko: '같은 설명',
-      route: '/rules',
-      date: null,
-      symbol,
-      lesson_id: null,
-      estimated: false,
-    })
-    const rows = watchRows([item('BBB-USD'), item('CCC-USD'), item('AAA')])
-    expect(rows).toHaveLength(1)
-    expect(rows[0]).toMatchObject({ type: 'group', title: '60일 평균 아래 종목 3개: BBB, CCC, AAA' })
   })
 })

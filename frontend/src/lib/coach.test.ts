@@ -5,8 +5,6 @@ import {
   CASH_LABELS_KO,
   CASH_NOTE_KO,
   COACH_FOOTER_KO,
-  coachIntro,
-  coachRowCaption,
   defaultsToForm,
   formToPolicyPayload,
   killSwitchChip,
@@ -16,13 +14,9 @@ import {
   manwonToKrw,
   POLICY_LABELS_KO,
   policyToForm,
+  REVIEW_TEXT,
   targetSum,
 } from './coach'
-import { type StandardState, UNKNOWN_STANDARD } from './standard'
-
-// `GET /api/coach/presets`' `saved`: a chosen standard, the default one, and not known yet.
-const MINE: StandardState = { saved: true, defaultLabel: '보통' }
-const DEFAULT: StandardState = { saved: false, defaultLabel: '보통' }
 
 // Synthetic policy only (public repo): nothing from a real account.
 const fields: CoachPolicy['policy'] = {
@@ -57,6 +51,7 @@ const stored: CoachPolicy = {
   updated_at: '2026-10-25T01:02:03',
   cash_stale: false,
   policy_set: true,
+  stored_invalid: false,
 }
 
 describe('만원 conversion', () => {
@@ -71,9 +66,11 @@ describe('만원 conversion', () => {
   })
 
   it('refuses negatives, text and sub-won fractions with the field named', () => {
-    expect(() => manwonToKrw('목표 금액 (만원)', '-5')).toThrow('목표 금액 (만원): 0 이상의 숫자를 입력하세요')
+    // The server's sentence shape (ISSUE-096): the label without its unit, "~에는 … 적어 주세요".
+    expect(() => manwonToKrw('목표 금액 (만원)', '-5')).toThrow('목표 금액에는 0 이상의 숫자를 적어 주세요')
     expect(() => manwonToKrw('목표 금액 (만원)', 'abc')).toThrow('숫자')
     expect(() => manwonToKrw('목표 금액 (만원)', '1.00001')).toThrow('원 단위')
+    expect(() => manwonToKrw('목표 금액 (만원)', '-5')).not.toThrow('(만원)')
   })
 })
 
@@ -126,7 +123,7 @@ describe('form round trip', () => {
   it('needs the cash date once an amount is typed, and fills a blank amount with 0', () => {
     const form = policyToForm({ ...stored, cash: null })
     form.cash.krw = '500000'
-    expect(() => formToPolicyPayload(form)).toThrow(`${CASH_LABELS_KO.as_of}: 값을 입력하세요`)
+    expect(() => formToPolicyPayload(form)).toThrow('현금 기준일 칸을 채워 주세요')
     form.cash.as_of = '2026-10-20'
     expect(formToPolicyPayload(form).cash).toEqual({ krw: '500000', usd: '0', as_of: '2026-10-20' })
   })
@@ -134,9 +131,9 @@ describe('form round trip', () => {
   it('names an empty or non-numeric field', () => {
     const form = policyToForm(stored)
     form.policy.drawdown_tolerance_pct = ''
-    expect(() => formToPolicyPayload(form)).toThrow(`${POLICY_LABELS_KO.drawdown_tolerance_pct}: 값을 입력하세요`)
+    expect(() => formToPolicyPayload(form)).toThrow('견딜 수 있는 하락 칸을 채워 주세요')
     form.policy.drawdown_tolerance_pct = '15%'
-    expect(() => formToPolicyPayload(form)).toThrow('숫자를 입력하세요')
+    expect(() => formToPolicyPayload(form)).toThrow('견딜 수 있는 하락에는 숫자를 적어 주세요')
   })
 })
 
@@ -151,7 +148,7 @@ describe('asset-class sum', () => {
   it('refuses a sum other than 100 with the sum in the message (the server repeats this check)', () => {
     const form = policyToForm(stored)
     form.policy.target_stock_pct = '70'
-    expect(() => formToPolicyPayload(form)).toThrow('자산군 목표 비중(주식·코인·현금)의 합이 100이어야 합니다 (지금 110%)')
+    expect(() => formToPolicyPayload(form)).toThrow('주식·코인·현금 목표 비중의 합이 지금 110%예요. 합이 100이 되게 적어 주세요')
     form.policy.target_stock_pct = '59.99'
     expect(() => formToPolicyPayload(form)).toThrow('지금 99.99%')
     // Within the backend's 1e-6 tolerance: accepted, like the server would.
@@ -164,15 +161,20 @@ describe('wording', () => {
   it('names the states in text and never recommends anything', () => {
     expect(killSwitchChip(true).label).toBe('킬스위치 켜짐')
     expect(killSwitchChip(false).label).toBe('킬스위치 꺼짐')
-    expect(liveTradingChip(false).label).toBe('실매매 꺼짐')
-    // Plain words, never the setting's name (ISSUE-077).
-    expect(liveTradingChip(false).description).toContain('실제 주문은 꺼져 있어요')
-    expect(liveTradingChip(false).description).not.toMatch(/AM_/)
-    expect(liveTradingChip(true).label).toBe('실매매 켜짐')
+    expect(liveTradingChip(false).label).toBe('실제 주문 꺼짐')
+    // Plain words, never the setting's name (ISSUE-077), nor "실매매·모의투자" (ISSUE-100).
+    expect(liveTradingChip(false).description).toContain('이 앱은 주문을 내지 않아요')
+    expect(liveTradingChip(true).label).toBe('실제 주문 켜짐')
+    for (const on of [true, false]) {
+      const chip = liveTradingChip(on)
+      expect(`${chip.label} ${chip.description}`).not.toMatch(/AM_|실매매|모의투자/)
+    }
+    // Shown, never switched: both states say it cannot be changed here.
+    expect(liveTradingChip(true).description).toContain('여기서는 바꿀 수 없어요')
+    expect(liveTradingChip(false).description).toContain('여기서는 켤 수 없어요')
     const banned = /사세요|파세요|오를|예상 수익/
-    const intros = [MINE, DEFAULT, UNKNOWN_STANDARD].map(coachIntro)
     const sentences = [
-      ...intros,
+      ...Object.values(REVIEW_TEXT).map((v) => (typeof v === 'function' ? v(2) : v)),
       COACH_FOOTER_KO,
       CASH_NOTE_KO,
       KILL_SWITCH_RESET_CONFIRM_KO,
@@ -182,26 +184,11 @@ describe('wording', () => {
       ...Object.values(CASH_LABELS_KO),
     ]
     for (const s of sentences) expect(s).not.toMatch(banned)
-    // "추천" appears only in the disclaimer that says there is none.
-    for (const s of sentences.filter((s) => !intros.includes(s))) expect(s).not.toContain('추천')
-    for (const s of intros) expect(s).toContain('예측이나 종목 추천이 아니며')
+    for (const s of sentences) expect(s).not.toContain('추천')
+    // The month review names nobody's policy: it is the ledger's own record (D-040).
+    for (const s of sentences) expect(s).not.toMatch(/내가 정한|내 정책|내 규칙/)
     // "Not advice" is the frame footer's, once per screen (ISSUE-077); the page keeps its fee note.
     expect(COACH_FOOTER_KO).not.toContain('투자 조언')
     expect(COACH_FOOTER_KO).toContain('수수료·세금')
-  })
-})
-
-describe('whose policy the coach names (D-040)', () => {
-  it('says "내가 정한" only once a standard was saved, the default name before that, nobody while unknown', () => {
-    const tail = ' 예측이나 종목 추천이 아니며, 모든 숫자는 근거를 함께 적습니다.'
-    expect(coachIntro(MINE)).toBe(`내가 정한 정책을 기준으로 지금 상태를 점검합니다.${tail}`)
-    expect(coachIntro(DEFAULT)).toBe(`기본 기준(보통)으로 지금 상태를 점검합니다.${tail}`)
-    expect(coachIntro(UNKNOWN_STANDARD)).toBe(`점검 기준과 지금 상태를 견줘 봅니다.${tail}`)
-    expect(coachRowCaption(MINE)).toBe('내가 정한 정책 기준의 점검이에요.')
-    expect(coachRowCaption(DEFAULT)).toBe('기본 기준(보통)으로 본 점검이에요.')
-    expect(coachRowCaption(UNKNOWN_STANDARD)).toBe('정책 기준의 점검이에요.')
-    for (const s of [coachIntro(DEFAULT), coachIntro(UNKNOWN_STANDARD), coachRowCaption(DEFAULT), coachRowCaption(UNKNOWN_STANDARD)]) {
-      expect(s).not.toContain('내가 정한')
-    }
   })
 })

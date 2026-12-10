@@ -54,7 +54,7 @@ const week: LearnWeek = {
   start: '2026-11-02',
   end: '2026-11-09',
   items: [
-    { kind: 'earnings', severity: 'soon', title_ko: 'AAA 실적 발표 예정일', detail_ko: '그 전에 내 손절선을 확인해 두기', route: '/rules', date: '2026-11-03', symbol: 'AAA', lesson_id: 'earnings-week', estimated: true },
+    { kind: 'earnings', severity: 'soon', title_ko: 'AAA 실적 발표 예정일', detail_ko: '그 전에 내 손절선을 확인해 두기', route: '/assets/AAA', date: '2026-11-03', symbol: 'AAA', lesson_id: 'earnings-week', estimated: true },
     { kind: 'market_closure', severity: 'setup', title_ko: '미국 휴장', detail_ko: '', route: null, date: '2026-11-26', symbol: null, lesson_id: null, estimated: false },
   ],
   stale_symbols: [],
@@ -136,27 +136,15 @@ describe('Learn page', () => {
       '/learn/chasing-buys',
       '/learn/earnings-week',
     ])
-    // The failure is said in plain words in each section, apart from the basics list.
-    expect(within(card('이번 주 볼 것')).getByRole('alert')).toHaveTextContent(ERROR_TEXT.upstream)
+    // The failure is said in plain words in the habits section, apart from the basics list.
     expect(within(card('내 기록으로 본 습관')).getByRole('alert')).toHaveTextContent(ERROR_TEXT.upstream)
     expect(document.body.textContent).not.toMatch(/거래 기록이 없어/)
   })
 
-  it('renders the week list and the habit evidence in server order when they are there', () => {
+  it('renders the habit evidence in server order when it is there', () => {
     state.skills = { data: skills }
     state.week = { data: week }
     renderPage()
-    const weekCard = card('이번 주 볼 것')
-    expect(within(weekCard).getByText('이번 주')).toBeInTheDocument()
-    expect(within(weekCard).getByText('준비')).toBeInTheDocument()
-    expect(within(weekCard).getByText(/11월 3일 \(.\) · AAA 실적 발표 예정일/)).toBeInTheDocument()
-    expect(within(weekCard).getByText('(추정)')).toBeInTheDocument()
-    expect(within(weekCard).getByText('그 전에 내 손절선을 확인해 두기')).toBeInTheDocument()
-    expect(within(weekCard).getByRole('link', { name: 'AAA 보기' })).toHaveAttribute('href', '/assets/AAA')
-    expect(within(weekCard).getByRole('link', { name: '보기' })).toHaveAttribute('href', '/rules')
-    expect(within(weekCard).getByRole('link', { name: '관련 주제' })).toHaveAttribute('href', '/learn/earnings-week')
-    expect(within(weekCard).getByText('휴장·조기 폐장')).toBeInTheDocument()
-
     const habits = card('내 기록으로 본 습관')
     const chips = within(habits).getAllByText(/^(뚜렷함|조금 보임|걸린 것 없음|기록 부족) · /)
     expect(chips.map((c) => c.textContent)).toEqual(['뚜렷함 · 급등 뒤 매수', '기록 부족 · 메모 없는 거래'])
@@ -164,8 +152,10 @@ describe('Learn page', () => {
     // The shared period is said once in the header, not beside every habit; each habit keeps its sample.
     expect(within(habits).getByTestId('skills-header')).toHaveTextContent('2025년 11월 2일부터 2026년 11월 2일까지')
     expect(within(habits).getAllByText(/2025년 11월 2일부터/)).toHaveLength(1)
-    expect(within(habits).getByText('표본 5건')).toBeInTheDocument()
-    expect(within(habits).getByText('표본 2건')).toBeInTheDocument()
+    // "기록 N건", never the statistics word "표본" (ISSUE-100).
+    expect(within(habits).getByText('기록 5건')).toBeInTheDocument()
+    expect(within(habits).getByText('기록 2건')).toBeInTheDocument()
+    expect(habits.textContent).not.toMatch(/표본/)
     // Every evidence line still carries its own sample.
     for (const s of skills.skills) for (const l of s.lines) expect(within(habits).getByText(new RegExp(`\\(${l.n}건\\)$`))).toBeInTheDocument()
     expect(within(habits).getByText('거래가 5건보다 적어요.')).toBeInTheDocument()
@@ -180,7 +170,7 @@ describe('Learn page', () => {
     ])
   })
 
-  it('shows the holdings count as the sample of a today-only habit, never "표본 0건"', () => {
+  it('shows the holdings count as the sample of a today-only habit, never "기록 0건"', () => {
     state.skills = {
       data: {
         ...skills,
@@ -199,55 +189,23 @@ describe('Learn page', () => {
     renderPage()
     const habits = card('내 기록으로 본 습관')
     // Its period differs from the section's, so it is said beside it.
-    expect(within(habits).getByText('표본 3건 · 오늘 기준')).toBeInTheDocument()
+    expect(within(habits).getByText('기록 3건 · 오늘 기준')).toBeInTheDocument()
     expect(within(habits).getByText('지금 주식 70.0% · 코인 30.0% (3건)')).toBeInTheDocument()
     expect(within(habits).getByText('아직 목표 비중을 고르지 않았어요')).toBeInTheDocument()
-    expect(within(habits).queryByText(/표본 0건/)).not.toBeInTheDocument()
+    expect(within(habits).queryByText(/기록 0건|표본/)).not.toBeInTheDocument()
   })
 
-  it('folds the rule items into one line per kind and puts dated events first', () => {
-    const near = (sym: string, pct: string) => ({
-      kind: 'rule_near_cut', severity: 'soon' as const, title_ko: `${sym} 손절선까지 ${pct}%`,
-      detail_ko: '내가 정한 손절선에 가까워요. 발동가와 그때의 손실액을 미리 봐 두기', route: '/rules', date: null,
-      symbol: sym, lesson_id: 'stop-loss-and-rules', estimated: false,
-    })
-    const fired = (sym: string, words: string) => ({
-      kind: 'rule_triggered', severity: 'now' as const, title_ko: `${sym} ${words}`,
-      detail_ko: '내가 정한 규칙의 조건에 들어왔어요.', route: '/rules', date: null, symbol: sym, lesson_id: null, estimated: false,
-    })
+  it('has no week list: this week\'s dates are in home\'s one "지금 확인할 것" list (plan N)', () => {
     state.skills = { data: skills }
-    state.week = {
-      data: {
-        ...week,
-        items: [
-          fired('AAA', '손절선 아래'), fired('BBB', '손절선 아래'), fired('CCC', '한 종목 최대 비중 넘음'),
-          near('DDD', '3.0'), near('EEE', '4.1'), near('FFF', '1.2'),
-          ...week.items,
-        ],
-      },
-    }
+    state.week = { data: week }
     renderPage()
-    const weekCard = card('이번 주 볼 것')
-    const lines = within(weekCard).getAllByRole('listitem')
-    // Dated events first (earnings, then the closure), then the rule lines.
-    expect(lines[0]).toHaveTextContent('AAA 실적 발표 예정일')
-    expect(lines[1]).toHaveTextContent('미국 휴장')
-    expect(lines).toHaveLength(5)
-    expect(lines[2]).toHaveTextContent('손절선 아래 종목 2개: AAA, BBB')
-    // A group of one stays the server's own item.
-    expect(lines[3]).toHaveTextContent('CCC 한 종목 최대 비중 넘음')
-    expect(lines[4]).toHaveTextContent('손절선 가까운 종목 3개: DDD, EEE, FFF')
-    expect(within(lines[4]).getByText('내가 정한 손절선에 가까워요. 발동가와 그때의 손실액을 미리 봐 두기')).toBeInTheDocument()
-    expect(within(lines[4]).getByRole('link', { name: '규칙 점검에서 보기' })).toHaveAttribute('href', '/rules')
-    // Over the cap is never called "near".
-    expect(weekCard.textContent).not.toMatch(/근접/)
+    expect(screen.queryByRole('heading', { name: '이번 주 볼 것' })).toBeNull()
+    expect(document.body.textContent).not.toMatch(/실적 발표 예정일|미국 휴장|이번 주에 확인할 항목/)
   })
 
-  it('says so when the week has nothing, and keeps the empty-record note for habits', () => {
+  it('keeps the empty-record note for habits', () => {
     state.skills = { data: { ...skills, empty: true, skills: skills.skills.map((s) => ({ ...s, level: 'insufficient' as const, lines: [] })), first_topics: [], first_topics_source: 'default' } }
-    state.week = { data: { ...week, items: [] } }
     renderPage()
-    expect(within(card('이번 주 볼 것')).getByText('이번 주에 확인할 항목이 없어요.')).toBeInTheDocument()
     const habits = card('내 기록으로 본 습관')
     expect(within(habits).getByText(/거래 기록이 없어/)).toBeInTheDocument()
     expect(within(habits).getAllByText(/^기록 부족 · /)).toHaveLength(2)
@@ -289,29 +247,6 @@ describe('Learn page', () => {
     expect(document.body.querySelector('[class*="text-gain"], [class*="text-loss"]')).toBeNull()
   })
 
-  it('calls a fired rule the default standard until one is saved, and hides raw calendar errors (ISSUE-081, ISSUE-079)', () => {
-    const fired = {
-      kind: 'rule_triggered',
-      severity: 'now' as const,
-      title_ko: 'AAA 손절선 아래',
-      detail_ko: '기본 기준(보통)의 조건에 들어왔어요. 규칙 페이지에서 무엇이 걸렸는지와 발동가를 확인하기',
-      route: '/rules',
-      date: null,
-      symbol: 'AAA',
-      lesson_id: null,
-      estimated: false,
-    }
-    state.week = { data: { ...week, items: [fired], errors: ['AAA: calendar request failed: 503'], standard_saved: false } }
-    renderPage()
-    const text = card('이번 주 볼 것').textContent ?? ''
-    expect(text).toContain('기본 기준에 걸림')
-    expect(text).not.toContain('내 규칙에 걸림')
-    expect(text).not.toContain('request failed')
-    cleanup()
-    state.week = { data: { ...week, items: [fired], standard_saved: true } }
-    renderPage()
-    expect(card('이번 주 볼 것').textContent).toContain('내 규칙에 걸림')
-  })
 })
 
 describe('Learn page: loading, failure and no standard (ISSUE-081, ISSUE-084)', () => {
@@ -335,20 +270,11 @@ describe('Learn page: loading, failure and no standard (ISSUE-081, ISSUE-084)', 
   })
 
   it('claims no rule as the reader\'s own before a standard was chosen', () => {
-    const fired = {
-      kind: 'rule_triggered',
-      severity: 'now' as const,
-      title_ko: 'AAA 손절선 아래',
-      detail_ko: '기본 기준(보통)의 조건에 들어왔어요. 규칙 페이지에서 무엇이 걸렸는지와 발동가를 확인하기',
-      route: '/rules',
-      date: null,
-      symbol: 'AAA',
-      lesson_id: null,
-      estimated: false,
-    }
     state.skills = { data: skills }
-    state.week = { data: { ...week, items: [...week.items, fired], standard_saved: false } }
+    state.week = { data: { ...week, standard_saved: false } }
     renderPage()
-    expect(ownStandardClaims(card('이번 주 볼 것').textContent ?? '')).toEqual([])
+    // The page's own words (the lesson summaries are the server's and checked there).
+    expect(ownStandardClaims(card('내 기록으로 본 습관').textContent ?? '')).toEqual([])
+    expect(ownStandardClaims(screen.getByRole('heading', { level: 1 }).parentElement!.textContent ?? '')).toEqual([])
   })
 })

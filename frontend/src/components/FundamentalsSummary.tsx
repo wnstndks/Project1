@@ -31,7 +31,7 @@ export function FundamentalsSummary() {
                 to={`/assets/${encodeURIComponent(row.symbol)}`}
                 chevron
                 title={row.ticker}
-                subtitle={row.name}
+                subtitle={row.name ? <span data-company-name="">{row.name}</span> : undefined}
                 footer={
                   row.missing ? (
                     <p className="text-xs text-muted">{NO_FIGURES_KO}</p>

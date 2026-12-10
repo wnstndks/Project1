@@ -76,4 +76,11 @@ describe('words on screen', () => {
     // Every allowed file still exists and still carries its phrase, so the list cannot go stale.
     for (const a of ALLOWED_NAMES) for (const f of a.files) expect(sources[f], `${f} (${a.why})`).toContain(a.phrase)
   })
+
+  it('keeps the old names of the whole out of every string (ISSUE-106, plan N principle 2)', () => {
+    // "총 자산" is what I hold now (home's name), "투자원금" the money put in. "총자산" (the coach's
+    // old name, cash included) and "투자금" (used for both) are gone from the screens; the old
+    // screen name "내 규칙 점검" too (ISSUE-105).
+    expect(offenders(/총자산|투자금|내 규칙 점검/, (_, text) => withoutComments(text))).toEqual([])
+  })
 })

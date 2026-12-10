@@ -7,7 +7,7 @@
  * Not a recommendation: none of the three is called better, "보통" is only the app's starting
  * point. Same wording rules as every other text file (`standardPhrases.test.ts`).
  */
-import type { CoachPresetName } from '../api/client'
+import type { CoachRiskWindow } from '../api/client'
 
 export const STANDARD_PATH = '/my-standard'
 
@@ -33,11 +33,158 @@ export const STANDARD_TEXT = {
   alreadyCurrent: '지금 쓰는 기준이에요',
   /** What stays when a preset is chosen. */
   keeps: '목표 금액, 월 적립, 현금 목표 비중, 적어 둔 현금, 종목별로 정한 규칙은 그대로예요.',
-  byHand: '숫자를 하나씩 바꾸려면',
-  rulesLink: '내 규칙 점검',
-  coachLink: '포트폴리오 코치',
+  /** The three folds under the presets (plan N: the one place the limits are changed). */
+  fineTune: '세부 조정',
+  rebalance: '비중 맞추기',
+  whatIf: '비중을 바꿔 보면',
   footer: '고른 기준과 견줘 보는 도구이며 투자 조언이 아닙니다.',
 } as const
+
+/**
+ * The words of "세부 조정" (`components/StandardFineTune.tsx`): the rule and policy fields of the old
+ * rules and coach pages, in one fold of "내 기준". Field names are in `lib/rules.ts` (`GLOBAL_LABELS`
+ * …) and `lib/coach.ts` (`POLICY_LABELS_KO`), which also word the form's own refusals.
+ */
+export const FINE_TUNE_TEXT = {
+  intro:
+    '숫자를 하나씩 바꾸고 싶을 때만 열어요. 두 묶음은 따로 저장해요. 여기서 바꿔 저장하면 위의 셋 대신 바꾼 숫자로 점검해요.',
+  rulesTitle: '손절선과 추가 매수',
+  stopGroup: '손절선',
+  stopNote:
+    "둘 중 하나라도 닿으면 '팔지 다시 볼 때'로 알려 줘요. 손절선은 다시 볼 때를 알려 주는 기준이지 그 가격에 팔린다는 뜻이 아니에요.",
+  trendGroup: '평균 가격 아래',
+  trendNote: "긴 평균 가격 아래에서 이만큼 이어지면 '60일 평균 아래'처럼 알려 줘요. 날 수는 마감된 날로 세요.",
+  addGroup: '추가 매수',
+  addNote: "평균단가보다 정한 만큼 내릴 때마다, 또는 목표 비중보다 모자랄 때 '더 살지 볼 때'로 알려 줘요. 한 종목 최대 비중을 넘으면 알리지 않아요.",
+  riskGroup: '한 종목 손실 한도',
+  riskNote: '한 종목이 손절선까지 내려갈 때 잃는 돈이 이보다 크면 추가 매수를 알리지 않아요.',
+  cryptoGroup: '코인만 따로',
+  cryptoNote: '코인은 주식보다 많이 오르내려서 따로 정할 수 있어요. 비우면 위의 값을 써요.',
+  blankUses: '비우면',
+  symbolGroup: '종목마다 따로',
+  symbolNote: '비우면 위의 값을 써요. 목표 비중은 종목마다만 정하고, 비우면 그 종목에는 목표 비중을 보지 않아요.',
+  noHoldings: '가진 종목이 없어요. 종목을 넣으면 여기서 종목마다 따로 정할 수 있어요.',
+  notHeld: '지금 없음',
+  none: '없음',
+  rulesQuiet: '서로 어긋나는 규칙은 없어요.',
+  policyTitle: '비중·목표·현금',
+  limitGroup: '한도',
+  limitNote:
+    '손절선 손실 한도는 지금 가격에서 모든 종목이 손절선까지 내려갔을 때 더 잃는 돈의 한도예요(이미 손절선 아래인 종목은 0으로 세요).',
+  targetGroup: '주식·코인·현금 목표 비중',
+  sum: '합',
+  sumMust: '(100이어야 해요)',
+  targetNote: '종목마다의 목표 비중은 위의 "종목마다 따로"에서 정해요.',
+  goalGroup: '목표',
+  goalNote: '목표는 닿는 데 필요한 연 수익률을 산수로 계산하는 데만 써요. 그 숫자는 예측이 아니에요.',
+  goalBlank: '비우면 목표 없음',
+  manwonHint: '1000 = 1,000만원',
+  cashGroup: '현금',
+  policyQuiet: '눈여겨볼 점은 없어요.',
+  save: '저장',
+  saving: '저장 중…',
+  reset: '기본값으로 되돌리기',
+  resetHint: '기본값을 채웠어요. 저장을 눌러야 바뀌어요.',
+  lastSaved: '마지막 저장',
+  saved: '저장했어요.',
+} as const
+
+/** "비중 맞추기" (`components/RebalanceList.tsx`): no "%p", no "정책대로라면", no order words. */
+export const REBALANCE_TEXT = {
+  /** The allowed gap as two weights side by side, never "%포인트" (ISSUE-100). */
+  band: (pt: number) =>
+    `목표와 ${pt}만큼 벌어지기 전까지는 그대로 둬요 (목표 20%면 ${Math.max(0, 20 - pt)}~${20 + pt}%는 그대로).`,
+  classTargets: '목표 비중',
+  unknown: '확인 못 함',
+  /** A class nothing is held of: no target for it in this plan (the server's `class_targets` null). */
+  noTarget: '목표 없음',
+  unallocated: (pct: string) => `가진 종목이 없어 나누지 못한 목표 ${pct}%`,
+  keep: '그대로',
+  /** Today's weight, by the one name it has where it feeds a calculation (ISSUE-104). */
+  now: '지금 비중',
+  target: '기준대로면',
+  capped: '최대 비중에 맞춤',
+  blocked: '막힌 이유',
+  ifSold: '줄이면 생기는 실현손익(가정)',
+  after: '모두 맞추면',
+  leftover: '남는 돈',
+} as const
+
+/** The kill switch and real-trading lines of "내 기준" (read-only; the switch can be turned off). */
+export const SAFETY_TEXT = {
+  since: '부터',
+  reset: '해제',
+  resetting: '해제 중…',
+  confirm: '해제 확인',
+  cancel: '취소',
+  confirmGroup: '킬스위치 해제 확인',
+} as const
+
+/** The 3-year past fall beside "견딜 수 있는 하락" on "내 기준" (from the coach diagnosis). */
+export const PAST_DRAWDOWN_TEXT = {
+  name: '지금 구성이었다면 지난 3년 가장 깊은 하락',
+  unusable: '계산하지 못했어요',
+  past: '과거는 미래를 보장하지 않아요.',
+} as const
+
+/** `2023-10-16` → `2023년 10월`. */
+const yearMonth = (iso: string | null | undefined) => {
+  const m = /^(\d{4})-(\d{2})/.exec(iso ?? '')
+  return m ? `${m[1]}년 ${Number(m[2])}월` : ''
+}
+
+/**
+ * The figure and its note: `−31.4%` and `2023년 10월~2026년 10월 시세로 본 값이에요. 견딜 수 있는
+ * 하락 20%보다 깊어요. 과거는 미래를 보장하지 않아요.` A past figure: no colour, no arrow; the
+ * tolerance is written without a minus, as everywhere (`standardFigure`).
+ */
+export function pastDrawdownLine(
+  w: Pick<CoachRiskWindow, 'usable' | 'max_drawdown_pct' | 'start' | 'end'>,
+  tolerancePct: number,
+): { value: string; note: string } {
+  if (!w.usable) return { value: '—', note: `${PAST_DRAWDOWN_TEXT.unusable}. 시세가 짧은 종목이 많으면 계산하지 않아요.` }
+  const dd = Number(w.max_drawdown_pct.toFixed(1))
+  const span = w.start && w.end ? `${yearMonth(w.start)}~${yearMonth(w.end)} 시세로 본 값이에요. ` : ''
+  const against = dd > tolerancePct + 1e-9 ? '보다 깊어요' : ' 안이에요'
+  return {
+    value: `−${dd}%`,
+    note: `${span}${STANDARD_FIGURE_LABELS.drawdown_tolerance_pct} ${Number(tolerancePct.toFixed(1))}%${against}. ${PAST_DRAWDOWN_TEXT.past}`,
+  }
+}
+
+/**
+ * "지금 쓰는 숫자" under the title of "내 기준" (ISSUE-101): the four numbers every screen checks
+ * against now, from the stored policy and rule settings (their defaults while nothing was saved),
+ * named exactly as the fields of "세부 조정" are (`POLICY_LABELS_KO`, `GLOBAL_LABELS` without their
+ * units). Nothing is computed: the server's values, written as percentages.
+ */
+export const NOW_FIGURES_TEXT = {
+  title: '지금 쓰는 숫자',
+  maxPosition: '한 종목 최대 비중',
+  stop: '손절선',
+  maxCrypto: '코인 전체 최대 비중',
+  drawdown: '견딜 수 있는 하락',
+} as const
+
+export type NowFigure = { key: 'maxPosition' | 'stop' | 'maxCrypto' | 'drawdown'; name: string; value: string }
+
+const pctText = (v: number) => `${Number(v.toFixed(1))}%`
+
+export function nowFigures(
+  policy: { max_position_weight_pct: number; max_crypto_weight_pct: number; drawdown_tolerance_pct: number },
+  rules: { global: { cut_loss_pct: number }; crypto?: { cut_loss_pct?: number | null } },
+): NowFigure[] {
+  const stock = rules.global.cut_loss_pct
+  const coin = rules.crypto?.cut_loss_pct
+  // Coins have their own stop line when set; said beside the other one, never as a second row.
+  const coinPart = typeof coin === 'number' && coin !== stock ? ` (코인은 ${pctText(coin)} 아래)` : ''
+  return [
+    { key: 'maxPosition', name: NOW_FIGURES_TEXT.maxPosition, value: pctText(policy.max_position_weight_pct) },
+    { key: 'stop', name: NOW_FIGURES_TEXT.stop, value: `평균단가보다 ${pctText(stock)} 아래${coinPart}` },
+    { key: 'maxCrypto', name: NOW_FIGURES_TEXT.maxCrypto, value: pctText(policy.max_crypto_weight_pct) },
+    { key: 'drawdown', name: NOW_FIGURES_TEXT.drawdown, value: pctText(policy.drawdown_tolerance_pct) },
+  ]
+}
 
 /** `'조심스럽게' 기준으로 정했어요.` */
 export const appliedLine = (label: string) => `'${label}' 기준으로 정했어요.`
@@ -107,5 +254,3 @@ export function standardFigure(key: StandardFigureKey, value: number): string {
   const n = `${Number(value.toFixed(1))}%`
   return key === 'cut_loss_pct' || key === 'crypto_cut_loss_pct' ? `−${n}` : n
 }
-
-export const PRESET_ORDER: readonly CoachPresetName[] = ['careful', 'normal', 'bold']

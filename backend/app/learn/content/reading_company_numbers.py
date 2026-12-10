@@ -69,9 +69,9 @@ LESSON = Lesson(
         Section(
             heading_ko="이 앱에서는",
             kind="app",
-            route="/portfolio",
+            route="/portfolio?tab=composition",
             paragraphs=(
-                "종목 화면의 '기업 재무' 카드와 내 자산 자세히 화면의 '보유 주식 재무 "
+                "종목 화면의 '기업 재무' 카드와 '내 돈 자세히' 구성 탭의 '보유 주식 재무 "
                 "한눈에'는 회사가 낸 손익계산서로 숫자를 다시 계산해 보여 줍니다. PER은 "
                 "주가를 최근 4개 분기 1주당 순이익의 합으로 나눈 값이고, 그 합이 0 이하면 "
                 "숫자를 비우고 '적자라 PER을 계산할 수 없어요'라고 적습니다. 영업이익률은 "

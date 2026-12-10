@@ -2,30 +2,21 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 
 import type { Guru, GuruCompare } from '../api/client'
-import { useBenchmark, useGuruCompare, useGuruHoldings, useHoldings, usePortfolioHistory, useSyncGurus } from '../api/hooks'
-import { BenchmarkChart } from '../components/BenchmarkChart'
+import { useGuruCompare, useGuruHoldings, useHoldings, useSyncGurus } from '../api/hooks'
 import { CONGRESS_DAYS, CongressTrades } from '../components/CongressTrades'
 import { GuruOverlap } from '../components/GuruOverlap'
-import { Card, ErrorBox, Muted, SegmentedControl, Skeleton } from '../components/ui'
+import { Card, ErrorBox, Muted, Skeleton } from '../components/ui'
 import { AUTH_TEXT } from '../lib/auth'
-import {
-  BENCHMARK_ORDER,
-  benchmarkLabel,
-  benchmarkStyle,
-  DEFAULT_BENCHMARKS,
-  toggleBenchmark,
-} from '../lib/benchmarks'
 import { ERROR_TEXT } from '../lib/errorText'
 import { displaySymbol } from '../lib/format'
 import { isLoaded, needsSecUserAgent, pct, SEC_SETUP_KO, sourceLabel } from '../lib/gurus'
-import { MIN_HISTORY_DAYS, historySpanDays } from '../lib/history'
-import { RANGE_OPTIONS, rangeStart, type RangeKey } from '../lib/ranges'
 import { useDemoMode } from '../lib/session'
 
 /**
- * Compare page: my value against benchmarks fed with my own cash flows, which of my tickers each
- * well-known investor holds, and one investor's top positions. Limits of the sources are stated up
- * front; nothing here is investment advice.
+ * Compare page: which of my tickers each well-known investor holds, the House members who traded
+ * them, and one investor's top positions. Limits of the sources are stated up front; nothing here
+ * is investment advice. The "same day, same money" benchmark curves moved to "내 돈 자세히 › 성과"
+ * (`components/BenchmarkSection.tsx`, plan N: one place for each comparison).
  */
 export function Compare() {
   return (
@@ -39,7 +30,6 @@ export function Compare() {
           거래는 하원 공시만 보여 줍니다. 공개 자료를 그대로 옮긴 참고 정보예요.
         </p>
       </header>
-      <BenchmarkSection />
       <OverlapSection />
       <CongressSection />
       <HoldingsSection />
@@ -48,7 +38,7 @@ export function Compare() {
 }
 
 /**
- * Section 3: House members' filings naming my stock tickers. `#congress` (linked from the asset
+ * Section 2: House members' filings naming my stock tickers. `#congress` (linked from the asset
  * page) scrolls here once the card is on screen; the router does not handle hashes itself.
  */
 function CongressSection() {
@@ -67,82 +57,7 @@ function CongressSection() {
   )
 }
 
-/** Section 1: the same won flows into each benchmark. Needs a week of history to say anything. */
-function BenchmarkSection() {
-  const full = usePortfolioHistory(undefined)
-  const days = full.data ? historySpanDays(full.data) : undefined
-  const enough = days !== undefined && days >= MIN_HISTORY_DAYS
-  const [range, setRange] = useState<RangeKey>('1Y')
-  const [selected, setSelected] = useState<string[]>(DEFAULT_BENCHMARKS)
-  // All five come in one request (the server caches each symbol); toggling is then instant.
-  const benchmark = useBenchmark(BENCHMARK_ORDER, rangeStart(range), enough)
-
-  return (
-    <Card
-      title="같은 날 같은 돈을 넣었다면"
-      actions={enough && <SegmentedControl label="기간" options={RANGE_OPTIONS} value={range} onChange={setRange} />}
-    >
-      {full.error ? (
-        <ErrorBox error={full.error} />
-      ) : days === undefined ? (
-        <Skeleton className="h-64" />
-      ) : !enough ? (
-        <p className="py-4 text-[15px] leading-relaxed text-ink-2">
-          거래일이 쌓이면 비교할 수 있어요 —{' '}
-          <Link to="/transactions" className="text-accent underline">
-            가져온 거래의 매수일
-          </Link>
-          을 실제 날짜로 고치면 바로 보여요.
-        </p>
-      ) : (
-        <>
-          <div role="group" aria-label="벤치마크" className="mb-3 flex flex-wrap gap-1.5">
-            {BENCHMARK_ORDER.map((symbol) => {
-              const on = selected.includes(symbol)
-              const style = benchmarkStyle(symbol)
-              return (
-                <button
-                  key={symbol}
-                  type="button"
-                  aria-pressed={on}
-                  onClick={() => setSelected((prev) => toggleBenchmark(prev, symbol))}
-                  className={`flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[12px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-accent ${
-                    on ? 'bg-accent-soft text-accent' : 'bg-fill text-ink-2 hover:text-ink'
-                  }`}
-                >
-                  <span
-                    aria-hidden="true"
-                    className="inline-block w-3 border-t-2"
-                    style={{
-                      borderColor: on ? `var(${style.cssVar})` : 'var(--axis)',
-                      borderStyle: style.dash ? 'dashed' : 'solid',
-                    }}
-                  />
-                  {benchmarkLabel(symbol)}
-                </button>
-              )
-            })}
-          </div>
-          {benchmark.error ? (
-            <ErrorBox error={benchmark.error} />
-          ) : benchmark.data ? (
-            <div className={benchmark.isPlaceholderData ? 'opacity-50 transition-opacity' : ''}>
-              <BenchmarkChart data={benchmark.data} selected={selected} />
-            </div>
-          ) : (
-            <Skeleton className="h-64" />
-          )}
-          <p className="mt-3 text-xs text-muted">
-            내 매수·매도 날짜와 금액을 그대로 그 종목에 넣었다고 가정한 비교입니다. 수수료·세금은 뺐고, 과거 성과는
-            미래를 보장하지 않습니다.
-          </p>
-        </>
-      )}
-    </Card>
-  )
-}
-
-/** Section 2: one card per investor with their overlap with my holdings. */
+/** Section 1: one card per investor with their overlap with my holdings. */
 function OverlapSection() {
   const compare = useGuruCompare()
   const sync = useSyncGurus()
@@ -256,7 +171,7 @@ function GuruHeader({ guru }: { guru: Guru }) {
   )
 }
 
-/** Section 4: pick an investor, see their twenty largest positions. */
+/** Section 3: pick an investor, see their twenty largest positions. */
 function HoldingsSection() {
   const compare = useGuruCompare()
   const mine = useHoldings()

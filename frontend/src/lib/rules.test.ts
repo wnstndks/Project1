@@ -7,26 +7,24 @@ import {
   alreadyBelowStop,
   OFF_HIGH_IN_PROFIT_KO,
   offHighInProfit,
-  stopInUse,
   weightRoomPhrase,
   blockedPhrase,
+  CRYPTO_LABELS,
   defaultsToForm,
+  GLOBAL_LABELS,
   distancePhrase,
   formatInCurrency,
   formToPayload,
   probPhrase,
-  reviewGroupPhrase,
   reviewGroups,
   ruleChip,
   ruleChipKind,
   ruleChipTitle,
-  rulesAttention,
   rulesFootnote,
   rulesRowCaption,
   settingsToForm,
-  STOP_DISTANCE_NOTE_KO,
   STOP_LINE_CODE,
-  stopDistancePhrase,
+  SYMBOL_LABELS,
 } from './rules'
 import { type StandardState, UNKNOWN_STANDARD } from './standard'
 
@@ -169,96 +167,9 @@ describe('counting reviews', () => {
     expect(tie).toEqual(reviewGroups([trendCheck, profitCheck]))
   })
 
-  it('is empty when nothing is under review, and writes a group as "words N종목"', () => {
+  it('is empty when nothing is under review', () => {
     expect(reviewGroups([])).toEqual([])
     expect(reviewGroups([holdCheck, holdCheck])).toEqual([])
-    expect(reviewGroupPhrase({ label: '손절선 아래', count: 3 })).toBe('손절선 아래 3종목')
-  })
-})
-
-describe('the stop-distance sentence', () => {
-  it('says the loss is the further fall from here to the stops, not a total', () => {
-    expect(stopDistancePhrase(4.25)).toBe('손절선까지 다 내리면 총자산의 4.3%를 더 잃어요')
-    expect(stopDistancePhrase(0)).toBe('손절선까지 다 내리면 총자산의 0.0%를 더 잃어요')
-    // "더": on top of what is already lost. The old sentence read like the whole loss.
-    expect(stopDistancePhrase(1)).toContain('더 잃어요')
-    expect(stopDistancePhrase(1)).not.toContain('모든 손절이 걸리면')
-    // Where there is room the page also says a holding already under its stop adds nothing.
-    expect(STOP_DISTANCE_NOTE_KO).toContain('지금 가격에서')
-    expect(STOP_DISTANCE_NOTE_KO).toContain('이미 손절선 아래인 종목은 0으로')
-    for (const s of [stopDistancePhrase(3), STOP_DISTANCE_NOTE_KO]) {
-      expect(s).not.toMatch(/추천|사세요|파세요|오를|예상 수익|반드시|확실히|무조건|틀림없이|신호|예측/)
-    }
-  })
-})
-
-describe('home row', () => {
-  // Without a known standard (the default argument) the caption names nobody's rules (D-040).
-  const CAPTION = '규칙 점검 결과예요'
-
-  it('leads with the holdings past the stop line, in the warning tone, and names the rest in the caption', () => {
-    expect(
-      rulesAttention({ checks: [stopCheck, stopCheck, stopCheck, trendCheck, trendCheck, profitCheck, holdCheck], total_risk_pct_equity: 4.25 }),
-    ).toEqual({
-      name: '손절선 아래',
-      count: 3,
-      unit: '종목',
-      warn: true,
-      // The chips' own words: a review off the recent high is not counted as 60일 평균 아래.
-      caption: `60일 평균 아래 2종목 · 고점에서 내려옴 1종목 · ${CAPTION}`,
-      note: '손절선까지 다 내리면 총자산의 4.3%를 더 잃어요',
-    })
-    // Only the stop line: the caption is the fixed sentence alone.
-    expect(rulesAttention({ checks: [stopCheck, holdCheck], total_risk_pct_equity: 1 })).toMatchObject({
-      name: '손절선 아래',
-      count: 1,
-      warn: true,
-      caption: CAPTION,
-    })
-    expect(rulesAttention({ checks: [stopCheck, trendCheck, addCheck] })?.caption).toBe(
-      `60일 평균 아래 1종목 · 더 살지 볼 때 1종목 · ${CAPTION}`,
-    )
-  })
-
-  it('is neutral when nothing is past the stop line: the trend reviews lead, then the buy-more ones', () => {
-    expect(
-      rulesAttention({ checks: [trendCheck, trendCheck, profitCheck, addCheck, holdCheck], total_risk_pct_equity: 0 }),
-    ).toEqual({
-      name: '60일 평균 아래',
-      count: 2,
-      unit: '종목',
-      warn: false,
-      caption: `고점에서 내려옴 1종목 · 더 살지 볼 때 1종목 · ${CAPTION}`,
-      note: '손절선까지 다 내리면 총자산의 0.0%를 더 잃어요',
-    })
-    // Only holdings off their recent high are flagged: the row says what their chips say.
-    expect(rulesAttention({ checks: [profitCheck, holdCheck] })).toMatchObject({
-      name: '고점에서 내려옴',
-      count: 1,
-      warn: false,
-      caption: CAPTION,
-    })
-    expect(rulesAttention({ checks: [addCheck, holdCheck] })).toMatchObject({
-      name: '더 살지 볼 때',
-      count: 1,
-      unit: '종목',
-      warn: false,
-      caption: CAPTION,
-    })
-  })
-
-  it('leaves the total out when the backend has none, and never calls the row a signal', () => {
-    const row = rulesAttention({ checks: [stopCheck, trendCheck], total_risk_pct_equity: null })
-    expect(row?.note).toBeUndefined()
-    expect(row?.caption).toContain(rulesRowCaption(UNKNOWN_STANDARD))
-    expect(rulesRowCaption(UNKNOWN_STANDARD)).toBe(CAPTION)
-    expect(`${row?.name} ${row?.caption}`).not.toMatch(/신호|예측/)
-  })
-
-  it('is hidden while loading and when nothing is under review', () => {
-    expect(rulesAttention(undefined)).toBeUndefined()
-    expect(rulesAttention({ checks: [] })).toBeUndefined()
-    expect(rulesAttention({ checks: [holdCheck, holdCheck], total_risk_pct_equity: 3 })).toBeUndefined()
   })
 })
 
@@ -331,7 +242,8 @@ describe('probability wording', () => {
 
 describe('weight room wording', () => {
   it("shows the backend's sentence as it is and builds none of its own", () => {
-    expect(weightRoomPhrase({ weight_room_ko: '최대 비중보다 3.0%포인트 많아요' })).toBe('최대 비중보다 3.0%포인트 많아요')
+    const over = '지금 비중 23.0%예요. 최대 비중 20%보다 많아요'
+    expect(weightRoomPhrase({ weight_room_ko: over })).toBe(over)
     expect(weightRoomPhrase({ weight_room_ko: null })).toBeUndefined()
     expect(weightRoomPhrase({ weight_room_ko: ' ' })).toBeUndefined()
     expect(weightRoomPhrase({})).toBeUndefined()
@@ -339,12 +251,6 @@ describe('weight room wording', () => {
 })
 
 describe('the stop line in use', () => {
-  it("names the backend's choice: the higher of the two stops, the stop line on a tie", () => {
-    expect(stopInUse({ cut_price: 85, cut_loss_price: 85, trailing_stop_price: 80 })).toBe('cost')
-    expect(stopInUse({ cut_price: 90, cut_loss_price: 85, trailing_stop_price: 90 })).toBe('high')
-    expect(stopInUse({ cut_price: 85, cut_loss_price: 85, trailing_stop_price: 85 })).toBe('cost')
-  })
-
   it("reads \"already under the stop\" from the server's below_stop alone (ISSUE-073)", () => {
     expect(alreadyBelowStop({ below_stop: true })).toBe(true)
     expect(alreadyBelowStop({ below_stop: false })).toBe(false)
@@ -401,13 +307,25 @@ describe('settings form', () => {
   it('rejects blanks and non-integers with a Korean message naming the field', () => {
     const form = settingsToForm(settings, [])
     form.global.cut_loss_pct = ''
-    expect(() => formToPayload(form)).toThrow('손절선 (평균단가 대비 −%): 값을 입력하세요')
+    expect(() => formToPayload(form)).toThrow('손절선 (평균단가보다 −%): 값을 입력하세요')
     form.global.cut_loss_pct = '15'
     form.global.ma_long = '60.5'
-    expect(() => formToPayload(form)).toThrow('장기 이동평균 (주식은 거래일, 코인은 일): 정수를 입력하세요')
+    expect(() => formToPayload(form)).toThrow('긴 평균 가격의 날 수 (60이면 60일 평균 가격, 주식은 거래일·코인은 일): 정수를 입력하세요')
     form.global.ma_long = '60'
     form.targets.OLD.add_max_steps = 'x'
-    expect(() => formToPayload(form)).toThrow('OLD 최대 횟수: 정수를 입력하세요')
+    expect(() => formToPayload(form)).toThrow('OLD 추가 매수 최대 횟수: 정수를 입력하세요')
+  })
+
+  it('names every field in the plain names of the easy screens (plan N)', () => {
+    const labels = [...Object.values(GLOBAL_LABELS), ...Object.values(CRYPTO_LABELS), ...Object.values(SYMBOL_LABELS)]
+    for (const label of labels) expect(label).not.toMatch(/추매|%p|봉|장기선|단기선|포지션|총자산|AM_/)
+  })
+
+  it('names the averages the way the asset page does, and no "%포인트" (ISSUE-099, ISSUE-100)', () => {
+    const labels = [...Object.values(GLOBAL_LABELS), ...Object.values(CRYPTO_LABELS), ...Object.values(SYMBOL_LABELS)]
+    for (const label of labels) expect(label).not.toMatch(/이동평균|포인트/)
+    expect(GLOBAL_LABELS.ma_short).toContain('평균 가격')
+    expect(GLOBAL_LABELS.ma_long).toContain('평균 가격')
   })
 })
 
@@ -415,20 +333,20 @@ describe('whose rules the check names (D-040)', () => {
   it('says "내가 정한" only once a standard was saved, the default name before that, nobody while unknown', () => {
     expect(rulesRowCaption(MINE)).toBe('내가 정한 규칙의 점검 결과예요')
     expect(rulesRowCaption(DEFAULT)).toBe('기본 기준(보통)으로 점검한 결과예요')
-    expect(rulesRowCaption(UNKNOWN_STANDARD)).toBe('규칙 점검 결과예요')
+    // No screen named "규칙 점검" any more (ISSUE-105): the limits live on "내 기준".
+    expect(rulesRowCaption(UNKNOWN_STANDARD)).toBe('기준으로 점검한 결과예요')
     expect(ruleChipTitle(MINE)).toBe('내가 정한 규칙의 점검 결과예요. 예측이 아닙니다.')
     expect(ruleChipTitle(DEFAULT)).toBe('기본 기준(보통)으로 점검한 결과예요. 예측이 아닙니다.')
-    expect(ruleChipTitle(UNKNOWN_STANDARD)).toBe('규칙 점검 결과예요. 예측이 아닙니다.')
-    expect(rulesFootnote(MINE)).toMatch(/^규칙 점검은 예측이 아니라 내가 정한 규칙의 결과예요\. /)
-    expect(rulesFootnote(DEFAULT)).toMatch(/^규칙 점검은 예측이 아니라 기본 기준\(보통\)으로 점검한 결과예요\. /)
-    expect(rulesFootnote(UNKNOWN_STANDARD)).toMatch(/^규칙 점검은 예측이 아니라 정해 둔 손절·추매 규칙의 결과예요\. /)
+    expect(ruleChipTitle(UNKNOWN_STANDARD)).toBe('기준으로 점검한 결과예요. 예측이 아닙니다.')
+    expect(rulesFootnote(MINE)).toMatch(/^이 카드는 예측이 아니라 내가 정한 규칙의 결과예요\. /)
+    expect(rulesFootnote(DEFAULT)).toMatch(/^이 카드는 예측이 아니라 기본 기준\(보통\)으로 점검한 결과예요\. /)
+    expect(rulesFootnote(UNKNOWN_STANDARD)).toMatch(/^이 카드는 예측이 아니라 정해 둔 손절·추가 매수 기준의 결과예요\. /)
+    for (const std of [MINE, DEFAULT, UNKNOWN_STANDARD]) {
+      for (const s of [rulesRowCaption(std), ruleChipTitle(std), rulesFootnote(std)]) expect(s).not.toMatch(/규칙 점검|추매|총자산/)
+    }
   })
 
-  it('puts the same words in the home row caption, and never "내가 정한" for the default', () => {
-    expect(rulesAttention({ checks: [stopCheck] }, MINE)?.caption).toBe('내가 정한 규칙의 점검 결과예요')
-    expect(rulesAttention({ checks: [stopCheck, trendCheck] }, DEFAULT)?.caption).toBe(
-      '60일 평균 아래 1종목 · 기본 기준(보통)으로 점검한 결과예요',
-    )
+  it('never says "내가 정한" for the default', () => {
     for (const s of [rulesRowCaption(DEFAULT), ruleChipTitle(DEFAULT), rulesFootnote(DEFAULT), rulesFootnote(UNKNOWN_STANDARD)]) {
       expect(s).not.toContain('내가 정한')
     }

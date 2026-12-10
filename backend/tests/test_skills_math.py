@@ -1491,11 +1491,13 @@ def test_day_unit_is_calendar_days_for_coins():
     e = rule_breaking_evidence(
         [], [], coin_lag, 1, True, True, D0, TODAY, asset_classes={"CCC-USD": "crypto"}
     )
-    assert e.lines[0].text_ko == "손절선 아래에 머문 채 들고 있는 종목 1개 (CCC 7일)"
+    assert e.lines[0].text_ko == "손절선 아래로 내려간 뒤 며칠째 계속 들고 있는 종목 1개 (CCC 7일)"
     assert e.lines[0].symbols == ("CCC-USD",)  # the field keeps the ticker
     # no mapping and no trade: the "-USD" ticker form alone says coin
     bare = rule_breaking_evidence([], [], coin_lag, 1, True, True, D0, TODAY)
-    assert bare.lines[0].text_ko == "손절선 아래에 머문 채 들고 있는 종목 1개 (CCC 7일)"
+    assert (
+        bare.lines[0].text_ko == "손절선 아래로 내려간 뒤 며칠째 계속 들고 있는 종목 1개 (CCC 7일)"
+    )
     # a stock and a coin together, each in its own unit; the class of a plain ticker comes
     # from its trades in `recent` (here a coin bought under the name DDD)
     mixed = rule_breaking_evidence(
@@ -1509,7 +1511,8 @@ def test_day_unit_is_calendar_days_for_coins():
         TODAY,
     )
     assert (
-        mixed.lines[0].text_ko == "손절선 아래에 머문 채 들고 있는 종목 2개 (AAA 7거래일 · DDD 3일)"
+        mixed.lines[0].text_ko
+        == "손절선 아래로 내려간 뒤 며칠째 계속 들고 있는 종목 2개 (AAA 7거래일 · DDD 3일)"
     )
     # the run-up line for coin-only buys: "매수 전 20일 동안"
     chase = chasing_evidence([flag("chasing_buy", 1, "CCC-USD")], 5, WINDOW, TODAY, day_unit="일")

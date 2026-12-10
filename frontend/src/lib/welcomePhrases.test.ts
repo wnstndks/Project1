@@ -11,33 +11,17 @@ import {
 } from './importDates'
 import { BANNED_WORDS_RE, GRADE_WORDS_RE } from './learn'
 import { againstLimit, FROM_PRETRADE, pretradeStatusWord, STATUS_CHIP_TONE, STATUS_CODE_ORDER, STATUS_WORDS_KO } from './status'
-import { GLOSSARY_TEXT, searchGlossary, segmentsText, TERM_TEXT, TERMS, type TermSegment } from './terms'
-import { asOfLine, estimatedDateNote, sameMoneyParts, WELCOME_TEXT } from './welcome'
+import { sameMoneyParts } from './home'
+import { GLOSSARY_TEXT, searchGlossary, segmentsText, TERM_TEXT, TERMS } from './terms'
 import { IMPORT_TEXT } from './importPage'
 
-/** Every string a text object holds, functions called with synthetic values, segments joined. */
-function strings(obj: Record<string, unknown>): string[] {
-  const out: string[] = []
-  for (const v of Object.values(obj)) {
-    if (typeof v === 'string') out.push(v)
-    else if (typeof v === 'function') {
-      const r = (v as (...a: unknown[]) => unknown)('AAA', '42%')
-      if (typeof r === 'string') out.push(r)
-      else if (r && typeof r === 'object') out.push(...Object.values(r as Record<string, string>))
-    } else if (Array.isArray(v)) out.push(segmentsText(v as TermSegment[]))
-  }
-  return out
-}
+// "내 투자 한눈에" (`/welcome`) folded into home (plan N) and its page and words are gone; this file
+// keeps the beginner-layer wording it shared: the S&P500 line, terms, import dates, status words.
 
 /** Words a beginner screen does not use (plan L §7) and arrows that would read as gain/loss. */
 const JARGON_RE = /AM_|봉|%p|창 시작|실질 종목 수/
 
-const welcome = [
-  ...strings(WELCOME_TEXT),
-  ...Object.values(sameMoneyParts('1,234,000원')),
-  asOfLine('11월 26일'),
-  estimatedDateNote([{ trade_date: '2026-08-27', note: '스크린샷 가져오기 · 매수일 추정' }], (d) => d, new Date(2026, 10, 26)) ?? '',
-]
+const welcome = [...Object.values(sameMoneyParts('1,234,000원'))]
 const terms = [...Object.values(TERMS).flatMap((t) => [t.name, t.short]), ...Object.values(TERM_TEXT)]
 const importDates = [
   ...DATE_ESTIMATES.map((e) => e.label),
@@ -59,17 +43,10 @@ describe('welcome, term and import-date wording', () => {
     }
   })
 
-  it('says a past comparison is past and the page is not advice', () => {
-    expect(segmentsText(WELCOME_TEXT.spNote)).toContain('과거는 미래를 보장하지 않습니다')
-    expect(segmentsText(WELCOME_TEXT.spNote)).toContain('수수료·세금은 빼고')
-    expect(WELCOME_TEXT.footer).toContain('투자 조언이 아닙니다')
-  })
-
   it('builds the S&P500 line around the term, and joins segments by the term names', () => {
     const p = sameMoneyParts('1,000원')
     expect(`${p.before}${TERMS.sp500.name}${p.after}`).toBe('같은 돈을 S&P500에 넣었다면 지금 1,000원')
     expect(segmentsText(['한 종목 ', { term: 'weight' }, ' · ', { term: 'stop-loss-line' }])).toBe('한 종목 비중 · 손절선')
-    expect(segmentsText(WELCOME_TEXT.spNote)).toMatch(/^S&P500을 따라가는 ETF인 SPY를/)
   })
 })
 
@@ -96,7 +73,7 @@ describe('terms', () => {
     // The ids of app.learn.glossary (backend), in its order; a renamed id would orphan a fallback.
     const server = [
       'stock', 'etf', 'index', 'sp500', 'nasdaq100', 'leveraged-inverse-etf', 'diversification', 'principal',
-      'average-cost', 'return-rate', 'stop-loss-line', 'weight', 'max-single-weight', 'fx-gain-loss', 'dividend',
+      'average-cost', 'return-rate', 'total-pnl', 'stop-loss-line', 'weight', 'max-single-weight', 'fx-gain-loss', 'dividend',
       'ex-dividend', 'stock-split', 'volatility', 'drawdown', 'revenue-and-profit', 'market-cap', 'per',
       'earnings-release', 'coin', 'kimchi-premium', 'rebalancing', 'regular-investing', 'fees-and-taxes',
       'chasing-buy', 'past-and-future',
@@ -197,22 +174,6 @@ describe('"대략 언제 샀어요?"', () => {
     expect(isEstimate('unknown')).toBe(false)
     expect(isEstimate(null)).toBe(false)
     expect(IMPORT_DATE_TEXT.hint).toContain('매수일 추정')
-  })
-
-  it('names the rough start date on the S&P500 card, and only for trades marked as estimated', () => {
-    const est = '스크린샷 가져오기 · 매수일 추정'
-    const day = (d: string) => d
-    expect(estimatedDateNote([{ trade_date: '2026-08-27', note: est }], day, today)).toBe(
-      '고른 날짜(대략 3개월 전, 2026-08-27)에 같은 돈을 넣었다고 가정했어요.',
-    )
-    expect(estimatedDateNote([{ trade_date: '2026-11-11', note: est }], day, today)).toContain('대략 한 달 전')
-    expect(estimatedDateNote([{ trade_date: '2025-11-26', note: est }], day, today)).toContain('대략 1년 전')
-    // Two groups picked apart: both dates, oldest first.
-    expect(
-      estimatedDateNote([{ trade_date: '2026-11-11', note: est }, { trade_date: '2026-05-28', note: est }], day, today),
-    ).toBe('고른 날짜(대략 6개월 전, 2026-05-28 · 대략 한 달 전, 2026-11-11)에 같은 돈을 넣었다고 가정했어요.')
-    expect(estimatedDateNote([{ trade_date: '2026-08-27', note: '스크린샷 가져오기' }], day, today)).toBeUndefined()
-    expect(estimatedDateNote(undefined, day, today)).toBeUndefined()
   })
 })
 

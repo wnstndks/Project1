@@ -57,7 +57,8 @@ const stock: RuleCheck = {
   risk_pct_equity: 1.9,
   weight_room_pt: 7.5,
   over_cap_pt: 0,
-  weight_room_ko: '최대 비중까지 7.5%포인트 남았어요',
+  // The server's sentence (`strategy/rules.weight_room_ko`): two weights side by side, no "%포인트".
+  weight_room_ko: '지금 비중 12.5%예요. 최대 비중은 20%예요',
   below_stop: false,
   stop_basis: 'avg_cost',
   stop_basis_ko: '평균단가 기준',
@@ -102,7 +103,8 @@ const trend: RuleCheck = {
   status: 'cut',
   label_ko: '60일 평균 아래',
   chip_ko: SELL,
-  triggers: [{ code: 'below_ma', label_ko: '60일 평균 아래', detail: '종가가 60일 이동평균 아래 7일 연속 (기준 5일)', kind: 'cut' }],
+  // The server's sentence (`strategy/rules.py`).
+  triggers: [{ code: 'below_ma', label_ko: '60일 평균 아래', detail: '60일 평균 가격 아래로 7거래일째예요 (5거래일 이어지면 알려요)', kind: 'cut', run_days: 7, need_days: 5 }],
 }
 // Off its recent high: the stop from the high ($90) is above the stop line ($85), so it is the one in use.
 const profit: RuleCheck = {
@@ -134,7 +136,7 @@ const overCap: RuleCheck = {
   weight_pct: 23,
   weight_room_pt: 0,
   over_cap_pt: 3,
-  weight_room_ko: '최대 비중보다 3.0%포인트 많아요',
+  weight_room_ko: '지금 비중 23.0%예요. 최대 비중 20%보다 많아요',
 }
 // In profit (bought at 100, now 119) and under the stop from the recent high (150 − 20% = 120):
 // the server says not below_stop, so the chip is the grey "고점에서 내려옴" (ISSUE-073).
@@ -206,14 +208,19 @@ describe('RuleCard', () => {
     expect(screen.getByText('다음 추가 매수 가격까지 −5.0%')).toBeInTheDocument()
     expect(screen.getByText('$95.00')).toBeInTheDocument()
     expect(screen.getByText('추가 매수 1/2번째 · 평균단가보다 5% 낮을 때 · 20일 평균 가격 위일 때만')).toBeInTheDocument()
-    expect(screen.getByText('20일 평균 가격 · 60일 평균 가격')).toBeInTheDocument()
+    // One figure, one name per row: the two averages are two rows (ISSUE-100, split at 390px).
+    expect(screen.getByText('20일 평균 가격', { selector: 'dt' })).toBeInTheDocument()
+    expect(screen.getByText('60일 평균 가격')).toBeInTheDocument()
+    expect(screen.queryByText(/20일 평균 가격 · 60일 평균 가격/)).toBeNull()
     const card = document.body.textContent ?? ''
     expect(card).not.toMatch(/일선|이동평균|회차|추매가/)
     expect(screen.getByText('가격 기록 부족')).toBeInTheDocument()
-    expect(screen.getByText('최대 비중까지 7.5%포인트 남았어요')).toBeInTheDocument()
+    expect(screen.getByText('지금 비중 12.5%예요. 최대 비중은 20%예요')).toBeInTheDocument()
     // Loss at the stop: $150 × 1400 = 210,000원 → 21만원, and the share of equity.
     expect(screen.getByText(/약 21만원/)).toBeInTheDocument()
-    expect(screen.getByText('총자산의 1.9%')).toBeInTheDocument()
+    // Home's name for the whole, "총 자산" (ISSUE-106).
+    expect(screen.getByText('총 자산의 1.9%')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/총자산/)
   })
 
   it('uses the backend probability text with its caveat and lists notes and the link', () => {
@@ -225,8 +232,9 @@ describe('RuleCard', () => {
     expect(screen.getByText('없음')).toBeInTheDocument() // no fired condition
     expect(screen.getByText('이력 부족')).toBeInTheDocument()
     expect(screen.getByText('현금 기록이 없어 추매 가능 금액을 확인하지 못했습니다')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: '규칙 바꾸기 →' })).toHaveAttribute('href', '/rules')
-    expect(screen.getByText(/규칙 점검은 예측이 아니라 내가 정한 규칙의 결과예요/)).toBeInTheDocument()
+    // Named after where it goes, like every link to "내 기준" (ISSUE-098).
+    expect(screen.getByRole('link', { name: '기준 바꾸기 ›' })).toHaveAttribute('href', '/my-standard')
+    expect(screen.getByText(/이 카드는 예측이 아니라 내가 정한 규칙의 결과예요/)).toBeInTheDocument()
     // "Not advice" is the page footer's, once per screen: not repeated in the card.
     expect(document.body.textContent).not.toContain('투자 조언')
     // The won figures beside a dollar position are today's-rate conversions, and the card says so.
@@ -290,10 +298,10 @@ describe('RuleCard', () => {
     expect(screen.getByText(/^고점 기준 · /)).toBeInTheDocument()
   })
 
-  it("says how far over the one-stock cap a holding is in the server's words, never \"0.0%포인트\"", () => {
+  it("says a holding over the one-stock cap in the server's words, the two weights side by side", () => {
     renderCard('FFF', 1400)
-    expect(screen.getByText('최대 비중보다 3.0%포인트 많아요')).toBeInTheDocument()
-    expect(document.body.textContent).not.toContain('0.0%포인트')
+    expect(screen.getByText('지금 비중 23.0%예요. 최대 비중 20%보다 많아요')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/포인트/)
   })
 
   it('reports a skipped symbol in plain words, never the engine reason (ISSUE-084)', () => {
@@ -317,7 +325,7 @@ describe('RuleCard', () => {
 
   it('drops "더" from the link for a symbol that is not held yet', () => {
     renderCard('ZZZ')
-    expect(screen.getByText('이 종목의 규칙 점검 결과가 없어요.')).toBeInTheDocument()
+    expect(screen.getByText('이 종목은 기준으로 점검한 결과가 없어요.')).toBeInTheDocument()
     expect(screen.getByRole('link', { name: '사기 전에 확인 ›' })).toHaveAttribute('href', '/pretrade?symbol=ZZZ')
     expect(screen.queryByRole('link', { name: '더 사기 전에 확인 ›' })).toBeNull()
   })
@@ -352,14 +360,14 @@ describe('RuleCard', () => {
     try {
       standard.state = { saved: false, defaultLabel: '보통' }
       renderCard('AAA', 1400)
-      expect(screen.getByText(/규칙 점검은 예측이 아니라 기본 기준\(보통\)으로 점검한 결과예요/)).toBeInTheDocument()
+      expect(screen.getByText(/이 카드는 예측이 아니라 기본 기준\(보통\)으로 점검한 결과예요/)).toBeInTheDocument()
       expect(screen.getByText('그대로 두기')).toHaveAttribute('title', '기본 기준(보통)으로 점검한 결과예요. 예측이 아닙니다.')
       expect(document.body.textContent).not.toContain('내가 정한')
       cleanup()
       standard.state = { saved: null, defaultLabel: '보통' }
       renderCard('AAA', 1400)
-      expect(screen.getByText(/규칙 점검은 예측이 아니라 정해 둔 손절·추매 규칙의 결과예요/)).toBeInTheDocument()
-      expect(screen.getByText('그대로 두기')).toHaveAttribute('title', '규칙 점검 결과예요. 예측이 아닙니다.')
+      expect(screen.getByText(/이 카드는 예측이 아니라 정해 둔 손절·추가 매수 기준의 결과예요/)).toBeInTheDocument()
+      expect(screen.getByText('그대로 두기')).toHaveAttribute('title', '기준으로 점검한 결과예요. 예측이 아닙니다.')
       expect(document.body.textContent).not.toContain('내가 정한')
       cleanup()
       standard.state = { saved: true, defaultLabel: '보통' }
@@ -400,5 +408,54 @@ describe('RuleCard problem lines (ISSUE-084)', () => {
     } finally {
       standard.state = { saved: true, defaultLabel: '보통' }
     }
+  })
+})
+
+describe('RuleCard: what is put forward (ISSUE-097 d, ISSUE-100)', () => {
+  afterEach(() => cleanup())
+  const rowNames = () => Array.from(document.querySelectorAll('dl > div > dt'), (dt) => dt.textContent ?? '')
+  const inFold = (el: Element) => el.closest('details') !== null
+
+  it('under the stop line, keeps the next add-on price out of the first rows and in a fold', () => {
+    renderCard('BBB-USD', 1400)
+    const addName = screen.getByText('다음 추가 매수 가격', { selector: 'dt *, dt' })
+    expect(inFold(addName)).toBe(true)
+    expect(screen.getByText('다음 추가 매수 가격 보기')).toBeInTheDocument()
+    cleanup()
+    // Above the stop line it stays a first row.
+    renderCard('AAA', 1400)
+    expect(inFold(screen.getByText('다음 추가 매수 가격', { selector: 'dt *, dt' }))).toBe(false)
+    expect(screen.queryByText('다음 추가 매수 가격 보기')).toBeNull()
+  })
+
+  it('folds the forecast line with "참고만" unless the forecast leads', () => {
+    renderCard('AAA', 1400)
+    const prob = screen.getByTestId('prob-no-edge')
+    expect(inFold(prob)).toBe(true)
+    expect(prob).toHaveTextContent('예측은 아직 못 미더워요(우위 없음). 참고로만 보세요.')
+    expect(screen.getByText('예측으로 본 손절선 가능성 (참고만)')).toBeInTheDocument()
+    cleanup()
+    render(
+      <MemoryRouter>
+        <RuleCard symbol="AAA" fx={1400} forecastTrusted />
+      </MemoryRouter>,
+    )
+    expect(screen.queryByTestId('prob-no-edge')).toBeNull()
+    expect(inFold(screen.getByText(/1개월 뒤 손절선 아래로 끝날 가능성/))).toBe(false)
+  })
+
+  it('says the 60-day condition in the server’s plain words, as sent: how many days under, and when it is told', () => {
+    renderCard('DDD', 1400)
+    expect(screen.getByText('60일 평균 가격 아래로 7거래일째예요 (5거래일 이어지면 알려요)')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/\(기준 5/)
+  })
+
+  it('gives each average its own row and keeps the one-stock cap name whole above its sentence', () => {
+    renderCard('AAA', 1400)
+    expect(rowNames()).toContain('20일 평균 가격')
+    expect(rowNames().some((n) => n.startsWith('60일 평균 가격'))).toBe(true)
+    const cap = screen.getByTestId('cap-room')
+    expect(cap.querySelector('dt')).toHaveClass('whitespace-nowrap')
+    expect(cap.querySelector('dd')).toHaveTextContent('지금 비중 12.5%예요. 최대 비중은 20%예요')
   })
 })

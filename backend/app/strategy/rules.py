@@ -68,6 +68,10 @@ SELL_CHIP_KO = "팔지 다시 볼 때"
 CUT_LOSS_LABEL_KO = "손절선 아래"
 TRAILING_LABEL_KO = "고점에서 내려옴"
 BELOW_MA_LABEL_KO = "{ma}일 평균 아래"
+# The `below_ma` detail in plain words, numbers named (no "(기준 N거래일)"): how many daily
+# closes in a row so far and how many the rule waits for. `unit` is "거래일" for a stock and
+# "일" for a coin (`day_unit_ko`).
+BELOW_MA_DETAIL_KO = "{ma}일 평균 가격 아래로 {run}{unit}째예요 ({need}{unit} 이어지면 알려요)"
 # Which of the two stop lines is the one stop line (`Levels.cut_price`, the higher one):
 # `RuleCheck.stop_basis` and the prefix of the stop triggers' detail.
 StopBasisName = Literal["avg_cost", "trailing"]
@@ -113,10 +117,14 @@ PROB_BUCKETS_KO: tuple[tuple[float, str], ...] = (
 PROB_BELOW_RANGE_KO = "아주 낮은 편(10번 중 1번 미만)"
 PROB_ABOVE_RANGE_KO = "아주 높은 편(10번 중 9번 넘게)"
 PROB_SENTENCE_KO = "{horizon} {level} 아래로 끝날 가능성: {bucket}"
-# The symbol's room under its weight cap (`weight_room_ko`).
-WEIGHT_ROOM_KO = "최대 비중까지 {pt}%포인트 남았어요"
-WEIGHT_OVER_KO = "최대 비중보다 {pt}%포인트 많아요"
+# The symbol's weight against its cap (`weight_room_ko`): the two values side by side, never a
+# gap in "%포인트" (ISSUE-100).
+WEIGHT_ROOM_KO = "지금 비중 {weight}%예요. 최대 비중은 {cap}%예요"
+WEIGHT_OVER_KO = "지금 비중 {weight}%예요. 최대 비중 {cap}%보다 많아요"
 WEIGHT_AT_CAP_KO = "최대 비중에 딱 닿아 있어요"
+# Without the weight itself (an older row): the same verdicts in words only.
+WEIGHT_ROOM_BARE_KO = "최대 비중보다 적어요"
+WEIGHT_OVER_BARE_KO = "최대 비중보다 많아요"
 NO_CASH_NOTE_KO = "현금 기록이 없어 추가로 살 수 있는 금액을 확인하지 못했어요"
 
 
@@ -397,6 +405,10 @@ class RuleTrigger:
     label_ko: str
     detail: str
     kind: TriggerKind
+    # `below_ma` only: the run of daily closes under the long average so far and the run the
+    # rule waits for (both in the symbol's daily-close unit, `day_unit_ko`); None elsewhere.
+    run_days: int | None = None
+    need_days: int | None = None
 
 
 @dataclass(frozen=True)
@@ -444,8 +456,8 @@ class RuleCheck:
     # Plain-language caveats about what could not be checked.
     notes: tuple[str, ...] = ()
     # How far the weight is above its cap, in percentage points (0 when at or under it), so
-    # the screen can say "최대 비중보다 N%포인트 많아요" where `weight_room_pt` is clipped
-    # at 0. `weight_room_ko` words both.
+    # the screen can tell "over the cap" from "at it" where `weight_room_pt` is clipped at 0.
+    # `weight_room_ko` words both, as the weight beside the cap.
     over_cap_pt: float = 0.0
     # The one field the chip and the home count read: the price is at or under the one stop
     # line (`levels.cut_price`, whichever basis set it) AND under the average cost (a loss).
@@ -624,17 +636,38 @@ def over_cap_pt(position: PositionView, limits: LimitState) -> float:
     return max(position.weight_pct - cap, 0.0)
 
 
-def weight_room_ko(weight_room: float | None, over_cap: float) -> str | None:
-    """The room under the weight cap in words: "최대 비중까지 7.5%포인트 남았어요", "최대
-    비중보다 3.0%포인트 많아요" or "최대 비중에 딱 닿아 있어요" (both under 0.05). None when
-    the room is unknown."""
+def weight_cap_texts(weight_pct: float, cap_pct: float, *, over: bool) -> tuple[str, str]:
+    """The weight and its cap as the sentences print them (no "%"), so the two read the way
+    the verdict says: `over` → the weight reads above the cap, else below it. The weight gets
+    one decimal, or two (then three) when one would read level with the cap; the cap is
+    printed as set ("20", "12.5")."""
+    cap_text = f"{cap_pct:.10g}"
+    cap_value = float(cap_text)
+    for digits in (1, 2, 3):
+        text = f"{weight_pct:.{digits}f}"
+        if (float(text) > cap_value) if over else (float(text) < cap_value):
+            return text, cap_text
+    return f"{weight_pct:.1f}", cap_text
+
+
+def weight_room_ko(
+    weight_room: float | None, over_cap: float, weight_pct: float | None = None
+) -> str | None:
+    """The symbol's weight against its cap, two values side by side (ISSUE-100): "지금 비중
+    12.5%예요. 최대 비중은 20%예요", "지금 비중 23.0%예요. 최대 비중 20%보다 많아요", or "최대
+    비중에 딱 닿아 있어요" (room and excess both under 0.05). The cap is `weight_pct +
+    weight_room − over_cap`. Without `weight_pct` the verdict in words only. None when the
+    room is unknown."""
     if weight_room is None:
         return None
-    if over_cap >= 0.05:
-        return WEIGHT_OVER_KO.format(pt=f"{over_cap:.1f}")
-    if weight_room < 0.05:
+    if over_cap < 0.05 and weight_room < 0.05:
         return WEIGHT_AT_CAP_KO
-    return WEIGHT_ROOM_KO.format(pt=f"{weight_room:.1f}")
+    over = over_cap >= 0.05
+    if weight_pct is None:
+        return WEIGHT_OVER_BARE_KO if over else WEIGHT_ROOM_BARE_KO
+    cap = weight_pct + weight_room - over_cap
+    weight, cap_text = weight_cap_texts(weight_pct, cap, over=over)
+    return (WEIGHT_OVER_KO if over else WEIGHT_ROOM_KO).format(weight=weight, cap=cap_text)
 
 
 def evaluate(
@@ -739,9 +772,12 @@ def evaluate(
                 RuleTrigger(
                     "below_ma",
                     BELOW_MA_LABEL_KO.format(ma=rule.ma_long),
-                    f"최근 {below}{unit} 종가가 {rule.ma_long}일 평균 가격보다 낮게 "
-                    f"머물렀어요(기준 {rule.below_ma_days}{unit})",
+                    BELOW_MA_DETAIL_KO.format(
+                        ma=rule.ma_long, run=below, need=rule.below_ma_days, unit=unit
+                    ),
                     "cut",
+                    run_days=below,
+                    need_days=rule.below_ma_days,
                 )
             )
 
@@ -773,8 +809,8 @@ def evaluate(
                 RuleTrigger(
                     "below_target",
                     "목표 비중 미달",
-                    f"비중 {position.weight_pct:.1f}% ≤ 목표 {target:g}% "
-                    f"− {rule.target_weight_gap_pt:g}%포인트",
+                    f"지금 비중 {position.weight_pct:.1f}% · 목표 {target:g}%보다 "
+                    f"{rule.target_weight_gap_pt:g}% 이상 적어요",
                     "add",
                 )
             )

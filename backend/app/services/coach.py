@@ -14,6 +14,7 @@ like the ledger. Validation goes through the engine's `Policy` / `CashRecord` da
 their ValueError becomes a 422.
 """
 
+import json
 import logging
 import math
 import re
@@ -23,7 +24,7 @@ from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 
 import pandas as pd
-from sqlalchemy import select
+from sqlalchemy import Text, insert, select, type_coerce, update
 from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
@@ -97,6 +98,10 @@ PATTERN_WINDOW_DAYS = 365
 PATTERN_BARS_MARGIN = timedelta(days=45)
 REVIEW_BENCHMARKS = ("SPY", "BTC-USD")
 MONTH_RE = re.compile(r"^(\d{4})-(\d{2})$")
+# The review's month refusals; `api/validation.py` says the first one for a month the route's
+# own pattern refuses, so both shapes read the same (ISSUE-096).
+MONTH_FORMAT_KO = "달은 2026-01처럼 연도-월로 골라 주세요"
+MONTH_NOT_YET_KO = "아직 오지 않은 달이에요. 이번 달이나 지난달을 골라 주세요"
 # A trade whose unit price is this many times away from the close of its day was almost
 # certainly imported wrong (a won amount, a total or a return read as the price). Same 20x rule
 # as `statement_import.SUSPICIOUS_RATIO` and `frontend/src/lib/holdings.ts` (`단가 확인`); it is
@@ -150,7 +155,8 @@ PRETRADE_BAD_SYMBOL_KO = "'{symbol}'는 올바른 티커가 아닙니다 (미국
 PRETRADE_UNKNOWN_SYMBOL_KO = "{symbol} 시세를 찾을 수 없습니다. 티커를 확인하세요"
 PRETRADE_NO_PRICE_KO = "{symbol} 현재가가 0 이하이거나 숫자가 아니라 계산할 수 없습니다"
 PRETRADE_SKIPPED_KO = (
-    "규칙 점검이 건너뛴 종목({symbols})이 있어 지금의 손절선 손실이 실제보다 작게 잡혔을 수 있어요"
+    "손절선을 계산하지 못한 종목({symbols})이 있어 지금의 손절선 손실이 실제보다 작게 잡혔을 수 "
+    "있어요"
 )
 PRETRADE_CASH_STALE_KO = "현금을 적은 지 {days}일 지났어요. 지금 잔고와 다를 수 있어요"
 # The policy's symbol cap above the app's own safety cap (`AM_RISK_MAX_POSITION_WEIGHT`): said
@@ -165,14 +171,38 @@ WHAT_IF_MAX_SYMBOLS = 200
 WHAT_IF_COUNT_KO = "종목과 비중의 개수가 같아야 합니다 (종목 {symbols}개, 비중 {weights}개)"
 WHAT_IF_TOO_MANY_KO = "종목은 {n}개까지 넣을 수 있습니다"
 WHAT_IF_DUPLICATE_KO = "{symbol}: 같은 종목이 두 번 들어왔습니다"
-WHAT_IF_RANGE_KO = "{symbol}: 비중은 0 이상 100 이하의 숫자여야 합니다"
+# The same shape as the other input sentences (ISSUE-096).
+WHAT_IF_RANGE_KO = "{symbol} 비중에는 0 이상 100 이하의 숫자를 적어 주세요"
 WHAT_IF_EMPTY_KO = "보유 종목이 없어 바꿔 볼 비중이 없습니다"
 WHAT_IF_INVALID_KO = "바꿔 볼 비중을 계산하지 못했습니다. 넣은 비중을 다시 확인해 주세요"
 # Refusals in place of an exception's own text (ISSUE-090): the user's input is refused with the
 # engine's `InputError.message_ko`; anything else is logged and answered with one of these.
 FIELD_FALLBACK_KO = "입력한 값"
+POLICY_MISSING_KO = "{label} 칸을 채워 주세요"
 STORED_POLICY_INVALID_KO = "저장된 기준을 읽지 못했어요. 내 기준 화면에서 다시 골라 주세요."
-STORED_CASH_INVALID_KO = "저장된 현금 기록을 읽지 못했어요. 코치 화면에서 현금을 다시 적어 주세요."
+# Choosing a preset keeps the cash column (ISSUE-092): the one path that rewrites it is the
+# "비중·목표·현금" form under "세부 조정" of "내 기준", so the sentence names that path.
+STORED_CASH_INVALID_KO = (
+    "저장된 현금 기록을 읽지 못했어요. 내 기준 화면의 세부 조정에서 현금을 다시 적고 저장해 주세요."
+)
+# `GET /api/coach/presets` when only the cash record cannot be read: the first screen of "내
+# 기준" says where to fix it (choosing a preset does not).
+STORED_CASH_PRESET_KO = (
+    "저장된 현금 기록을 읽지 못했어요. 기준을 다시 골라도 현금은 그대로라, 아래 세부 조정에서 "
+    "현금을 다시 적고 저장해 주세요."
+)
+# The policy form and "내 기준" while the stored row cannot be read (ISSUE-092): they answer
+# with the defaults so the screen can draw the form, and saving replaces the row.
+STORED_POLICY_RESET_KO = (
+    "저장된 기준을 읽지 못해 기본값을 채워 두었어요. 숫자를 확인하고 저장하면 고쳐져요."
+)
+STORED_CASH_RESET_KO = (
+    "저장된 현금 기록을 읽지 못해 비워 두었어요. 현금을 다시 적고 저장하면 고쳐져요."
+)
+STORED_BOTH_RESET_KO = (
+    "저장된 기준과 현금 기록을 읽지 못해 기본값을 채워 두었어요. 확인하고 저장하면 고쳐져요."
+)
+STORED_PRESET_RESET_KO = "저장된 기준을 읽지 못했어요. 아래에서 하나를 골라 정하면 고쳐져요."
 PRESET_INVALID_KO = "이 기준을 지금 설정에 맞추지 못했어요. 잠시 뒤 다시 골라 주세요."
 POLICY_INVALID_KO = "넣은 값 가운데 맞지 않는 것이 있어요. 칸마다 값을 다시 확인해 주세요."
 CASH_INVALID_KO = "현금 기록의 값을 다시 확인해 주세요."
@@ -183,7 +213,10 @@ WHAT_IF_ONLY_SWING_KO = (
     "수익은 계산하지 않습니다"
 )
 NO_RETURNS_KO = "과거 수익률이 없어 계산하지 못했습니다"
-WINDOW_ERROR_KO = "창 안의 수익률을 계산할 수 없습니다 ({error})"
+# A window the engine refuses (`_check_returns` and friends), said by kind; the engine's own
+# English reason goes to the log only (ISSUE-094).
+WINDOW_NO_ROWS_KO = "이 기간 안에 과거 수익률이 없어 흔들림을 계산하지 못했어요"
+WINDOW_FAILED_KO = "이 기간의 과거 수익률로 흔들림을 계산하지 못했어요"
 # A figure that is NaN or infinite never reaches the response: the window is reported as not
 # usable instead (e.g. every column constant, where the correlation is 0/0).
 NON_FINITE_KO = "창 안의 수익률로 흔들림을 계산할 수 없습니다(값이 숫자로 나오지 않음)"
@@ -312,6 +345,55 @@ def _non_finite(value: object, path: str = "") -> str | None:
     return None
 
 
+def _window_problem_ko(cut: pd.DataFrame, exc: ValueError, name: str) -> str:
+    """The plain sentence for a window the engine refused, chosen by looking at the frame
+    itself (never by reading the engine's English text, which goes to the log only)."""
+    log.warning("Coach: the %s window could not be computed: %s", name, exc)
+    try:
+        frame = cut.astype(float)
+    except (TypeError, ValueError):
+        return WINDOW_FAILED_KO
+    if frame.empty or frame.dropna(how="all").empty:
+        return WINDOW_NO_ROWS_KO
+    if bool((frame.abs() == float("inf")).to_numpy().any()):
+        return NON_FINITE_KO
+    return WINDOW_FAILED_KO
+
+
+def _decode_json_object(raw: object) -> dict | None:
+    """A stored JSON column as a dict: `{}` for null, None when the text is not JSON or not an
+    object (ISSUE-092). The caller logs and reports it; nothing raw reaches the screen."""
+    if raw is None:
+        return {}
+    if isinstance(raw, dict):
+        return raw
+    if isinstance(raw, bytes | bytearray):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    if not isinstance(raw, str):
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return None
+    if value is None:
+        return {}
+    return value if isinstance(value, dict) else None
+
+
+@dataclass(frozen=True)
+class StoredPolicyRow:
+    """The `policy_settings` row read without the ORM's JSON decoding, so a row that is not
+    JSON cannot fail the request (ISSUE-092). `policy` / `cash` are None when that column is not
+    a JSON object."""
+
+    policy: dict | None
+    cash: dict | None
+    updated_at: datetime | None
+
+
 def _origin(note: str | None) -> str:
     """Where a trade record came from, judged from the note the writer left: the screenshot
     import's fixed note, the demo seed's, or the user's own entry (D-034). The pure modules
@@ -384,73 +466,157 @@ class CoachService:
             out[key] = Decimal(str(getattr(policy, key)))
         return out
 
-    def _row(self) -> PolicySettingsRow | None:
-        return self.db.get(PolicySettingsRow, 1)
+    def _stored(self) -> StoredPolicyRow | None:
+        """The stored row, or None while nothing is stored. The JSON columns are read as text
+        and decoded here (`_decode_json_object`), never by the ORM: a row that is not JSON
+        would otherwise fail every coach and learn request with a 500 (ISSUE-092)."""
+        table = PolicySettingsRow.__table__
+        row = self.db.execute(
+            select(
+                type_coerce(table.c.policy_json, Text),
+                type_coerce(table.c.cash_json, Text),
+                table.c.updated_at,
+            ).where(table.c.id == 1)
+        ).first()
+        if row is None:
+            return None
+        return StoredPolicyRow(
+            policy=_decode_json_object(row[0]),
+            cash=_decode_json_object(row[1]),
+            updated_at=row[2],
+        )
+
+    def policy_set(self) -> bool:
+        """A policy row is stored (readable or not)."""
+        table = PolicySettingsRow.__table__
+        return self.db.execute(select(table.c.id).where(table.c.id == 1)).first() is not None
+
+    def _save_row(self, policy_json: dict, cash_json: dict | None = None) -> None:
+        """Write the row with plain column updates, so a stored row that cannot be read is
+        replaced rather than loaded first (ISSUE-092). `cash_json=None` keeps the stored cash
+        column as it is (a preset changes the limits only)."""
+        table = PolicySettingsRow.__table__
+        values: dict = {"policy_json": policy_json, "updated_at": self.now()}
+        if cash_json is not None:
+            values["cash_json"] = cash_json
+        if self.policy_set():
+            self.db.execute(update(table).where(table.c.id == 1).values(**values))
+        else:
+            values.setdefault("cash_json", {})
+            self.db.execute(insert(table).values(id=1, **values))
+        self.db.commit()
 
     def standard_saved(self) -> bool:
         """The user saved a standard of their own (a preset, the policy form or the rule form).
         False means every number on screen is the app's default ("기본 기준"), so a screen must
         not call it "내가 정한 기준" (D-040, ISSUE-081). `presets()["saved"]` and the learn
-        page's week list both read this."""
-        return self._row() is not None or self.db.get(RuleSettingsRow, 1) is not None
+        page's week list both read this. Only the ids are read, so a stored row that cannot be
+        decoded does not fail it."""
+        if self.policy_set():
+            return True
+        rules = RuleSettingsRow.__table__
+        return self.db.execute(select(rules.c.id).where(rules.c.id == 1)).first() is not None
 
-    def get_policy(self) -> dict:
-        """The stored policy, or the defaults while nothing is stored. Keys missing from an
-        older row take their default; a value the current engine cannot read is reported,
-        not silently replaced."""
-        row = self._row()
-        if row is None:
-            return self.defaults()
+    def _read_policy(self, stored: StoredPolicyRow | None) -> tuple[dict, bool]:
+        """The stored policy (the defaults while nothing is stored) and whether the stored row
+        could be read. Keys missing from an older row take their default. An unreadable row
+        gives the defaults and False; the reason is logged, never shown."""
         values = self.defaults()
-        stored = dict(row.policy_json or {})
+        if stored is None:
+            return values, True
+        if stored.policy is None:
+            log.warning("Stored policy is not a JSON object")
+            return self.defaults(), False
+        raw = stored.policy
         try:
             for key in POLICY_DECIMAL_KEYS:
-                if stored.get(key) is not None:
-                    values[key] = _dec(stored[key], key)
-            if stored.get("goal_krw") is not None:
-                values["goal_krw"] = _dec(stored["goal_krw"], "goal_krw")
-            if stored.get("goal_date"):
-                values["goal_date"] = _date(stored["goal_date"], "goal_date")
+                if raw.get(key) is not None:
+                    values[key] = _dec(raw[key], key)
+            if raw.get("goal_krw") is not None:
+                values["goal_krw"] = _dec(raw["goal_krw"], "goal_krw")
+            if raw.get("goal_date"):
+                values["goal_date"] = _date(raw["goal_date"], "goal_date")
             # A goal date that has since passed is a warning, not a reason to refuse the read.
             self._validate_policy(values, today=None)
-        except DomainError as exc:
+        except (DomainError, ValueError, TypeError) as exc:
             log.warning("Stored policy rejected: %s", exc)
-            raise DomainError(STORED_POLICY_INVALID_KO, code="invalid_policy_settings") from exc
+            return self.defaults(), False
+        return values, True
+
+    def _read_cash(self, stored: StoredPolicyRow | None) -> tuple[dict | None, bool]:
+        """The stored cash record (None while none was entered) and whether it could be read.
+        Values the engine refuses (a negative amount) count as unreadable: the reader never
+        typed them, so the input sentence would mislead (ISSUE-092 c)."""
+        if stored is None:
+            return None, True
+        if stored.cash is None:
+            log.warning("Stored cash record is not a JSON object")
+            return None, False
+        if not stored.cash:
+            return None, True
+        raw = stored.cash
+        try:
+            cash = {
+                "krw": _dec(raw.get("krw", 0), "krw"),
+                "usd": _dec(raw.get("usd", 0), "usd"),
+                "as_of": _date(raw.get("as_of"), "as_of"),
+            }
+            self._cash_record(cash)
+        except (DomainError, ValueError, TypeError) as exc:
+            log.warning("Stored cash record rejected: %s", exc)
+            return None, False
+        return cash, True
+
+    def get_policy(self) -> dict:
+        """The stored policy, or the defaults while nothing is stored. A stored row the current
+        engine cannot read is reported (422 naming where to fix it), not silently replaced."""
+        values, readable = self._read_policy(self._stored())
+        if not readable:
+            raise DomainError(STORED_POLICY_INVALID_KO, code="invalid_policy_settings")
         return values
 
     def get_cash(self) -> dict | None:
         """`{"krw", "usd", "as_of"}` as Decimal/date, or None while no cash was entered."""
-        row = self._row()
-        stored = dict(row.cash_json or {}) if row is not None else {}
-        if not stored:
-            return None
-        try:
-            return {
-                "krw": _dec(stored.get("krw", 0), "krw"),
-                "usd": _dec(stored.get("usd", 0), "usd"),
-                "as_of": _date(stored.get("as_of"), "as_of"),
-            }
-        except DomainError as exc:
-            log.warning("Stored cash record rejected: %s", exc)
-            raise DomainError(STORED_CASH_INVALID_KO, code="invalid_policy_settings") from exc
+        cash, readable = self._read_cash(self._stored())
+        if not readable:
+            raise DomainError(STORED_CASH_INVALID_KO, code="invalid_policy_settings")
+        return cash
 
     def cash_stale(self, cash: Mapping[str, object] | None) -> bool:
         if cash is None:
             return False
         return (self.today() - _date(cash["as_of"], "as_of")).days > CASH_STALE_DAYS
 
-    def policy_payload(self) -> dict:
-        row = self._row()
-        policy = self.get_policy()
-        cash = self.get_cash()
+    def policy_payload(self, *, recover: bool = False) -> dict:
+        """The policy form's data. Strict by default (an unreadable stored row is a 422, as for
+        every check built on it). With `recover` (the policy route) an unreadable row answers
+        with the defaults, `stored_invalid` and one plain sentence, so the form can be drawn
+        and saving it replaces the row (ISSUE-092)."""
+        stored = self._stored()
+        if recover:
+            policy, policy_ok = self._read_policy(stored)
+            cash, cash_ok = self._read_cash(stored)
+        else:
+            policy, cash = self.get_policy(), self.get_cash()
+            policy_ok = cash_ok = True
+        if not policy_ok and not cash_ok:
+            invalid_ko: str | None = STORED_BOTH_RESET_KO
+        elif not policy_ok:
+            invalid_ko = STORED_POLICY_RESET_KO
+        elif not cash_ok:
+            invalid_ko = STORED_CASH_RESET_KO
+        else:
+            invalid_ko = None
         return {
             "policy": policy,
             "cash": cash,
             "defaults": self.defaults(),
             "warnings": self._notes(self._policy_obj(policy), self._cash_record(cash)),
-            "updated_at": row.updated_at if row is not None else None,
+            "updated_at": stored.updated_at if stored is not None else None,
             "cash_stale": self.cash_stale(cash),
-            "policy_set": row is not None,
+            "policy_set": stored is not None,
+            "stored_invalid": invalid_ko is not None,
+            "stored_invalid_ko": invalid_ko,
         }
 
     def update_policy(
@@ -462,7 +628,9 @@ class CoachService:
         values: dict = {}
         for key in POLICY_DECIMAL_KEYS:
             if policy_values.get(key) is None:
-                raise DomainError(f"{key}: 값이 없습니다", code="invalid_policy")
+                raise DomainError(
+                    POLICY_MISSING_KO.format(label=_field_label(key)), code="invalid_policy"
+                )
             values[key] = _dec(policy_values[key], key)
         goal_krw = policy_values.get("goal_krw")
         values["goal_krw"] = None if goal_krw is None else _dec(goal_krw, "goal_krw")
@@ -479,14 +647,11 @@ class CoachService:
             }
             self._validate_cash(cash, today=today)
 
-        row = self._row()
-        if row is None:
-            row = PolicySettingsRow(id=1, policy_json={}, cash_json={})
-            self.db.add(row)
-        row.policy_json = {k: _store(values[k]) for k in POLICY_KEYS}
-        row.cash_json = {} if cash is None else {k: _store(cash[k]) for k in CASH_KEYS}
-        row.updated_at = self.now()
-        self.db.commit()
+        # Both columns are written, so an unreadable stored row is replaced (ISSUE-092).
+        self._save_row(
+            {k: _store(values[k]) for k in POLICY_KEYS},
+            {} if cash is None else {k: _store(cash[k]) for k in CASH_KEYS},
+        )
         return self.policy_payload()
 
     # --- "내 기준": three presets (plan L-5) ----------------------------------------------------
@@ -506,8 +671,13 @@ class CoachService:
 
     def presets(self) -> dict:
         """The three "내 기준" choices with their numbers in won, and which one the stored
-        policy and rules match (None: a number was changed by hand, "직접 정함")."""
-        policy = self._policy_obj(self.get_policy())
+        policy and rules match (None: a number was changed by hand, "직접 정함"). A stored
+        policy that cannot be read is not a refusal here: the choices are drawn with
+        `current=None` and `stored_invalid`, so choosing one replaces the row (ISSUE-092)."""
+        stored = self._stored()
+        values, readable = self._read_policy(stored)
+        _, cash_readable = self._read_cash(stored)
+        policy = self._policy_obj(values)
         rules = self.rules.get_settings()
         items = []
         for name in engine.PRESET_NAMES:
@@ -530,15 +700,20 @@ class CoachService:
                     "notes_ko": self._preset_notes(name),
                 }
             )
-        policy_set = self._row() is not None
         return {
-            "current": engine.matching_preset(policy, rules, self.settings),
+            "current": engine.matching_preset(policy, rules, self.settings) if readable else None,
             "default": engine.DEFAULT_PRESET,
-            "policy_set": policy_set,
+            "policy_set": stored is not None,
             # See `standard_saved`: False means every number on screen is the default.
             "saved": self.standard_saved(),
             "presets": items,
             "drawdown_tolerance_explain_ko": engine.DRAWDOWN_TOLERANCE_EXPLAIN_KO,
+            "stored_invalid": not readable,
+            "stored_invalid_ko": None if readable else STORED_PRESET_RESET_KO,
+            # Only the cash record unreadable (ISSUE-092): a preset does not repair it, the
+            # "세부 조정" cash form does; the screen shows the sentence above the choices.
+            "stored_cash_invalid": not cash_readable,
+            "stored_cash_invalid_ko": None if cash_readable else STORED_CASH_PRESET_KO,
         }
 
     def apply_preset(self, name: str) -> dict:
@@ -551,7 +726,9 @@ class CoachService:
                 PRESET_UNKNOWN_KO.format(names=", ".join(engine.PRESET_NAMES)),
                 code="invalid_preset",
             )
-        stored = self.get_policy()
+        # An unreadable stored policy starts from the defaults: choosing a preset is the way
+        # the "내 기준" screen repairs it (ISSUE-092). The cash column is left as it is.
+        stored, _ = self._read_policy(self._stored())
         try:
             policy = engine.preset_policy(name, self.settings, self._policy_obj(stored))
             rules = engine.preset_rule_settings(name, self.settings, self.rules.get_settings())
@@ -571,13 +748,7 @@ class CoachService:
             asdict(rules.crypto),
             {s: asdict(r) for s, r in rules.targets.items()},
         )
-        row = self._row()
-        if row is None:
-            row = PolicySettingsRow(id=1, policy_json={}, cash_json={})
-            self.db.add(row)
-        row.policy_json = {k: _store(values[k]) for k in POLICY_KEYS}
-        row.updated_at = self.now()
-        self.db.commit()
+        self._save_row({k: _store(values[k]) for k in POLICY_KEYS})
         return self.presets()
 
     # --- validation through the engine's dataclasses ---------------------------------------
@@ -783,7 +954,7 @@ class CoachService:
         today = self.today()
         policy_values = self.get_policy()
         policy = self._policy_obj(policy_values)
-        policy_set = self._row() is not None
+        policy_set = self.policy_set()
         cash_values = self.get_cash()
         cash = self._cash_record(cash_values)
         fx_now = self._fx_now()
@@ -937,7 +1108,7 @@ class CoachService:
                     )
                 )
             except ValueError as exc:
-                reason = WINDOW_ERROR_KO.format(error=exc)
+                reason = _window_problem_ko(cut, exc, name)
         else:
             reason = NO_RETURNS_KO
         return RiskWindow(
@@ -1022,7 +1193,7 @@ class CoachService:
                 cut, weights_pct, name=name, periods_per_year=ppy, grid=grid
             )
         except ValueError as exc:
-            return unusable(WINDOW_ERROR_KO.format(error=exc), everyone, 0.0)
+            return unusable(_window_problem_ko(cut, exc, name), everyone, 0.0)
         figures = [c.annual_vol_pct, c.coverage_pct]
         for i in c.items:
             figures += [
@@ -1233,7 +1404,20 @@ class CoachService:
         stop_basis = (
             _stop_basis(check, resolved, fx_now) if held is not None and check is not None else None
         )
+        # Held symbols the rule check puts under their stop lines (the home count's field),
+        # and the symbols the rebalance of this same standard reduces (ISSUE-097).
+        held_symbols = {h.symbol for h in views}
+        below_stop_symbols = (
+            [
+                c["symbol"]
+                for c in check["checks"]
+                if c.get("below_stop") and c["symbol"] in held_symbols
+            ]
+            if check is not None
+            else []
+        )
         try:
+            reduce_symbols = engine.rebalance_reduces(views, cash_krw, policy, limits)
             result = engine.pretrade_check(
                 views,
                 cash_krw,
@@ -1246,6 +1430,8 @@ class CoachService:
                 cut_loss_pct=cut_loss_pct,
                 total_risk_pct_equity=total_risk,
                 stop_basis=stop_basis,
+                below_stop_symbols=below_stop_symbols,
+                reduce_symbols=reduce_symbols,
             )
         except engine.InputError as exc:
             raise DomainError(exc.message_ko, code="invalid_pretrade") from exc
@@ -1295,7 +1481,7 @@ class CoachService:
             "price_krw": price_krw,
             "approx_qty": amount / price_krw,
             "usd_krw": fx_now,
-            "policy_set": self._row() is not None,
+            "policy_set": self.policy_set(),
             "cash_as_of": cash.as_of if cash is not None else None,
             "cash_stale": cash_stale,
             "checks": [
@@ -1451,7 +1637,10 @@ class CoachService:
             except (TypeError, ValueError):
                 value = math.nan
             if not (math.isfinite(value) and 0.0 <= value <= 100.0):
-                raise DomainError(WHAT_IF_RANGE_KO.format(symbol=symbol), code="invalid_what_if")
+                raise DomainError(
+                    WHAT_IF_RANGE_KO.format(symbol=engine.display_symbol(symbol)),
+                    code="invalid_what_if",
+                )
             chosen[symbol] = value
         total = sum(chosen.values())
         if total > 100.0 + engine.WHAT_IF_SUM_TOL:
@@ -1899,8 +2088,9 @@ class CoachService:
         if month is None:
             return today.year, today.month
         m = MONTH_RE.match(month)
-        if m is None or not 1 <= int(m.group(2)) <= 12:
-            raise DomainError(f"달은 YYYY-MM 형식이어야 합니다 ({month})", code="invalid_month")
+        # What was typed is not repeated back, and the format is said by example (ISSUE-096).
+        if m is None or int(m.group(1)) < 1 or not 1 <= int(m.group(2)) <= 12:
+            raise DomainError(MONTH_FORMAT_KO, code="invalid_month")
         return int(m.group(1)), int(m.group(2))
 
     @staticmethod
@@ -1921,7 +2111,7 @@ class CoachService:
         year, m = self._parse_month(month, today)
         first_day = date(year, m, 1)
         if first_day > today:
-            raise DomainError("아직 오지 않은 달입니다", code="invalid_month")
+            raise DomainError(MONTH_NOT_YET_KO, code="invalid_month")
         next_month = date(year + (m == 12), m % 12 + 1, 1)
         start = first_day - timedelta(days=1)
         end = min(next_month - timedelta(days=1), today)

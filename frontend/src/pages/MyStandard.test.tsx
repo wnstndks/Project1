@@ -2,10 +2,25 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import type { AuthSession, CoachPreset, CoachPresets } from '../api/client'
+import type {
+  AuthSession,
+  CoachDiagnosis,
+  CoachPolicy,
+  CoachPolicyInput,
+  CoachPreset,
+  CoachPresets,
+  CoachRebalance,
+  Holding,
+  RuleCheckAll,
+  RuleSettings,
+  RuleSettingsInput,
+} from '../api/client'
+import { ApiError } from '../api/errors'
+import { ERROR_TEXT } from '../lib/errorText'
 import { BANNED_WORDS_RE, GRADE_WORDS_RE } from '../lib/learn'
 import { SessionProvider } from '../lib/session'
 import { appliedLine, STANDARD_FIGURE_LABELS, STANDARD_TEXT, standardFigure } from '../lib/standard'
+import { ownStandardClaims } from '../testing/ownStandardWords'
 import { MyStandard } from './MyStandard'
 
 // The server's presets (synthetic copies of the shipped numbers).
@@ -41,17 +56,151 @@ const data = (current: CoachPresets['current'], saved = true): CoachPresets => (
     }),
   ],
   drawdown_tolerance_explain_ko: '내 돈 전체가 가장 높았을 때보다 이만큼 줄어도 버틸 수 있다는 뜻이에요',
+  stored_invalid: false,
+  stored_invalid_ko: null,
+  stored_cash_invalid: false,
+  stored_cash_invalid_ko: null,
 })
 
-const state: { presets: { data?: CoachPresets; error?: unknown }; pending: boolean } = { presets: {}, pending: false }
+// The policy defaults mirror the settings the backend derives them from.
+const defaults: CoachPolicy['policy'] = {
+  goal_krw: null,
+  goal_date: null,
+  monthly_contribution_krw: 0,
+  drawdown_tolerance_pct: 20,
+  max_position_weight_pct: 20,
+  max_crypto_weight_pct: 30,
+  max_total_risk_pct: 8,
+  rebalance_band_pt: 5,
+  target_stock_pct: 80,
+  target_crypto_pct: 20,
+  target_cash_pct: 0,
+}
+const unsetPolicy: CoachPolicy = {
+  policy: defaults,
+  cash: null,
+  defaults,
+  warnings: [],
+  updated_at: null,
+  cash_stale: false,
+  policy_set: false,
+  stored_invalid: false,
+  stored_invalid_ko: null,
+}
+
+const globalRule = {
+  cut_loss_pct: 15,
+  trailing_lookback_days: 60,
+  trailing_drop_pct: 20,
+  below_ma_days: 5,
+  ma_long: 60,
+  ma_short: 20,
+  add_step_pct: 5,
+  add_max_steps: 2,
+  add_requires_above_ma_short: true,
+  target_weight_gap_pt: 5,
+  max_risk_pct: 2,
+}
+const cryptoRule = { cut_loss_pct: 25, trailing_drop_pct: 30, add_step_pct: 8 }
+const ruleSettings = {
+  global: globalRule,
+  crypto: cryptoRule,
+  targets: {},
+  defaults: { global: globalRule, crypto: cryptoRule },
+  warnings: [],
+  updated_at: null,
+  live_trading: false,
+} as unknown as RuleSettings
+
+const killOff: RuleCheckAll['kill_switch'] = { tripped: false, reason_code: null, detail: '', since: null }
+const killOn: RuleCheckAll['kill_switch'] = { tripped: true, reason_code: 'daily_loss', detail: '일일 손실 한도 초과', since: '2026-10-20T03:00:00' }
+
+// Synthetic tickers only (public repo).
+const holdings = [
+  { symbol: 'AAA', asset_type: 'stock' },
+  { symbol: 'BBB-USD', asset_type: 'crypto' },
+] as unknown as Holding[]
+
+const window3y = {
+  name: '3y', grid: 'stock', periods_per_year: 252, rows: 740, start: '2023-10-16', end: '2026-10-16',
+  annual_vol_pct: 27, swing_1sigma_krw: 10_800_000, max_drawdown_pct: 31.4, drawdown_peak: null, drawdown_trough: null,
+  coverage_pct: 100, included: ['AAA', 'BBB-USD'], excluded: [], method: 'ledoit_wolf', usable: true, reason: null,
+  peak_at_window_start: false, contributions: null,
+}
+const diagnosis = {
+  empty: false,
+  policy: defaults,
+  weights: [
+    { symbol: 'AAA', asset_class: 'stock', currency: 'USD', value_krw: 28_000_000, weight_pct: 70, invested_weight_pct: 70, target_pct: null, cap_pct: 20 },
+    { symbol: 'BBB-USD', asset_class: 'crypto', currency: 'KRW', value_krw: 12_000_000, weight_pct: 30, invested_weight_pct: 30, target_pct: null, cap_pct: 20 },
+  ],
+  risk: { windows: [window3y], actual: null, actual_error: null },
+} as unknown as CoachDiagnosis
+
+const rebalance: CoachRebalance = {
+  empty: false,
+  equity_krw: 40_000_000,
+  cash_known: false,
+  band_pt: 5,
+  class_targets: { stock: 80, crypto: 20, cash: null },
+  unallocated_pct: 0,
+  targets: [
+    { symbol: 'AAA', asset_class: 'stock', current_pct: 70, target_pct: 20, drift_pt: 50, source: 'remainder', capped: true },
+    { symbol: 'BBB-USD', asset_class: 'crypto', current_pct: 30, target_pct: 20, drift_pt: 10, source: 'remainder', capped: false },
+  ],
+  orders: [
+    {
+      symbol: 'AAA', side: 'sell', requested_krw: 20_000_000, allowed_krw: 20_000_000, status: 'accepted', reasons: [], labels: [],
+      approx_qty: 49.38, price: 300, currency: 'USD', price_krw: 405_000, realized_pnl_krw_if_sold: 3_000_000,
+    },
+    {
+      symbol: 'BBB-USD', side: 'sell', requested_krw: 4_000_000, allowed_krw: 4_000_000, status: 'accepted', reasons: [], labels: [],
+      approx_qty: 0.05, price: 80_000_000, currency: 'KRW', price_krw: 80_000_000, realized_pnl_krw_if_sold: -500_000,
+    },
+  ],
+  after: { weights: [{ symbol: 'AAA', weight_pct: 20 }, { symbol: 'BBB-USD', weight_pct: 20 }], cash_krw: 24_000_000, cash_pct: null },
+  notes: ['현금 기록이 없어 매도 대금 범위에서만 매수를 계산했습니다'],
+  headline_ko: '점검 기준과 지금 비중의 차이예요. 예측이 아니고, 주문은 내지 않습니다.',
+  disclaimer_ko: '투자 조언이 아닙니다. 수수료·세금 미포함.',
+}
+
+type Q<T> = { data?: T; error?: unknown }
+const state: {
+  presets: Q<CoachPresets>
+  pending: boolean
+  policy: Q<CoachPolicy>
+  check: Q<Partial<RuleCheckAll>>
+  diagnosis: Q<CoachDiagnosis>
+  rebalance: Q<CoachRebalance>
+  ruleSaveError: unknown
+  policySaveError: unknown
+} = { presets: {}, pending: false, policy: {}, check: {}, diagnosis: {}, rebalance: {}, ruleSaveError: null, policySaveError: null }
 const mutate = vi.fn((_name: string, opts?: { onSuccess?: () => void }) => opts?.onSuccess?.())
+const saveRules = vi.fn(async (body: RuleSettingsInput) => body)
+const savePolicy = vi.fn(async (body: CoachPolicyInput) => body)
+const reset = vi.fn()
+const asked = { diagnosis: 0, rebalance: 0 }
 
 vi.mock('../api/hooks', () => ({
   useCoachPresets: () => state.presets,
   useApplyCoachPreset: () => ({ mutate, isPending: state.pending, error: null }),
+  useCoachPolicy: () => ({ data: state.policy.data, error: state.policy.error ?? null }),
+  useUpdateCoachPolicy: () => ({ mutateAsync: savePolicy, isPending: false, isSuccess: false, data: undefined, error: state.policySaveError }),
+  useRuleSettings: () => ({ data: ruleSettings, error: null }),
+  useHoldings: () => ({ data: holdings, error: null }),
+  useUpdateRuleSettings: () => ({ mutateAsync: saveRules, isPending: false, isSuccess: false, data: undefined, error: state.ruleSaveError }),
+  useRuleCheck: () => ({ data: state.check.data }),
+  useResetKillSwitch: () => ({ mutate: reset, isPending: false, error: null }),
+  useCoachDiagnosis: () => {
+    asked.diagnosis += 1
+    return state.diagnosis
+  },
+  useCoachRebalance: () => {
+    asked.rebalance += 1
+    return state.rebalance
+  },
+  useWhatIf: () => ({ data: undefined, error: null, isPlaceholderData: false, refetch: vi.fn() }),
 }))
-// The past-crash card has its own test (StressCard.test.tsx); here it only marks its place.
-vi.mock('../components/StressCard', () => ({ StressCard: () => <section data-testid="stress-card" /> }))
 
 const demo: AuthSession = { auth_required: false, authenticated: false, demo_mode: true, guest_room: false }
 
@@ -67,13 +216,36 @@ function renderPage(session: AuthSession | null = null) {
 
 const card = (name: string) => document.querySelector(`[data-preset="${name}"]`) as HTMLElement
 const button = () => screen.getByRole('button', { name: /기준으로 정하기|지금 쓰는 기준이에요|정하는 중/ })
+/** A fold by its summary; jsdom does not toggle <details> on a click, so it is opened here. */
+const fold = (name: string) => screen.getByText(name, { selector: 'summary' }).closest('details') as HTMLDetailsElement
+function open(name: string) {
+  const d = fold(name)
+  d.open = true
+  fireEvent(d, new Event('toggle'))
+  return d
+}
+const field = (label: string) => screen.getByLabelText(label) as HTMLInputElement
+const type = (label: string, value: string) => fireEvent.change(field(label), { target: { value } })
+
+function resetState() {
+  mutate.mockClear()
+  saveRules.mockClear()
+  savePolicy.mockClear()
+  reset.mockClear()
+  asked.diagnosis = 0
+  asked.rebalance = 0
+  state.presets = { data: data('normal') }
+  state.pending = false
+  state.policy = { data: unsetPolicy }
+  state.check = { data: { kill_switch: killOff, live_trading: false, checks: [] } }
+  state.diagnosis = { data: diagnosis }
+  state.rebalance = { data: rebalance }
+  state.ruleSaveError = null
+  state.policySaveError = null
+}
 
 describe('내 기준', () => {
-  beforeEach(() => {
-    mutate.mockClear()
-    state.presets = { data: data('normal') }
-    state.pending = false
-  })
+  beforeEach(resetState)
   afterEach(() => cleanup())
 
   it('shows a placeholder while loading and the error when it fails', () => {
@@ -173,11 +345,12 @@ describe('내 기준', () => {
     expect(button()).toBeDisabled()
   })
 
-  it('keeps the button off in the read-only demo', () => {
+  it('keeps every save off in the read-only demo', () => {
     renderPage(demo)
     fireEvent.click(screen.getByRole('radio', { name: '조심스럽게' }))
     expect(button()).toBeDisabled()
     expect(screen.getAllByText('데모에서는 저장·수정할 수 없어요').length).toBeGreaterThan(0)
+    for (const save of screen.getAllByRole('button', { name: '저장' })) expect(save).toBeDisabled()
   })
 
   it('marks no card as better, uses no gain/loss or warning colour, and keeps the wording rules', () => {
@@ -185,11 +358,12 @@ describe('내 기준', () => {
     const text = container.textContent ?? ''
     expect(text).not.toMatch(BANNED_WORDS_RE)
     expect(text).not.toMatch(GRADE_WORDS_RE)
-    expect(text).not.toMatch(/[▲▼]|AM_|봉|%p|권장|무난/)
+    expect(text).not.toMatch(/[▲▼]|AM_|봉|%p|권장|무난|추매|총자산/)
     expect(text).toContain('투자 조언이 아닙니다')
+    expect(text.match(/투자 조언이 아닙니다/g)).toHaveLength(1)
     expect(container.querySelector('[class*="text-gain"], [class*="text-loss"], [class*="warn"]')).toBeNull()
-    expect(screen.getByRole('link', { name: '내 규칙 점검' })).toHaveAttribute('href', '/rules')
-    expect(screen.getByRole('link', { name: '포트폴리오 코치' })).toHaveAttribute('href', '/coach')
+    // No link to the pages that are gone (plan N).
+    for (const a of container.querySelectorAll('a')) expect(a.getAttribute('href')).not.toMatch(/^\/(rules|coach)\b/)
   })
 })
 
@@ -204,19 +378,306 @@ describe('standard figures', () => {
   })
 })
 
-describe('past crashes on my money (plan M-B)', () => {
+describe('the page layout (plan N: the one place the limits are changed)', () => {
+  beforeEach(resetState)
+  afterEach(() => cleanup())
+
+  it('puts the three folds after the save button, closed, and no past-crash card', () => {
+    renderPage()
+    const after = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    const folds = [STANDARD_TEXT.fineTune, STANDARD_TEXT.rebalance, STANDARD_TEXT.whatIf].map(fold)
+    for (const f of folds) {
+      expect(f.open).toBe(false)
+      expect(after(button(), f)).toBe(true)
+    }
+    expect(after(folds[0], folds[1]) && after(folds[1], folds[2])).toBe(true)
+    // The past crashes on my money are on "내 돈 자세히 › 흔들림" now.
+    expect(screen.queryByText(/과거 폭락/)).toBeNull()
+  })
+
+  it('shows the 3-year past fall beside "견딜 수 있는 하락", named, with no gain/loss colour', () => {
+    renderPage()
+    const fig = document.querySelector('[data-figure="past-drawdown-3y"]') as HTMLElement
+    expect(fig).toHaveTextContent('지금 구성이었다면 지난 3년 가장 깊은 하락')
+    expect(fig).toHaveTextContent('−31.4%')
+    expect(fig).toHaveTextContent('견딜 수 있는 하락 20%보다 깊어요')
+    expect(fig).toHaveTextContent('과거는 미래를 보장하지 않아요')
+    expect(fig.innerHTML).not.toMatch(/text-(gain|loss)|[▲▼]/)
+    const explain = screen.getByTestId('drawdown-explain')
+    expect(explain.compareDocumentPosition(fig) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('asks for the rebalance and the past weights only once their fold is opened', () => {
+    renderPage()
+    expect(asked.rebalance).toBe(0)
+    open(STANDARD_TEXT.rebalance)
+    expect(asked.rebalance).toBeGreaterThan(0)
+    const rows = document.querySelectorAll('[data-rebalance-row]')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]).toHaveTextContent('줄이기 2,000만원 · 약 49.38주')
+    expect(rows[0]).toHaveTextContent('지금 비중 70.0% · 기준대로면 20.0% · 최대 비중에 맞춤')
+    // "If sold" is an assumption: the sign only, no colour or arrow.
+    expect(rows[0]).toHaveTextContent('줄이면 생기는 실현손익(가정) +3,000,000원')
+    expect(rows[1].innerHTML).not.toMatch(/text-(gain|loss)|[▲▼]/)
+    expect(screen.getByText('수수료·세금 미포함.')).toBeInTheDocument()
+    expect(document.body.textContent).not.toMatch(/%p|정책대로/)
+    open(STANDARD_TEXT.whatIf)
+    expect(field('AAA 바꾼 비중 (%)')).toHaveValue('70')
+    // Only one fold named "비중을 바꿔 보면": the form has no second fold of its own.
+    expect(screen.getAllByText(STANDARD_TEXT.whatIf)).toHaveLength(1)
+  })
+})
+
+describe('세부 조정: the rule form and the policy form, each saved by its own API', () => {
+  beforeEach(resetState)
+  afterEach(() => cleanup())
+
+  it('sends the rules as typed text, with the per-holding rows', async () => {
+    renderPage()
+    open(STANDARD_TEXT.fineTune)
+    expect(field('손절선 (평균단가보다 −%)')).toHaveValue('15')
+    type('손절선 (평균단가보다 −%)', '12')
+    type('AAA 목표 비중 (%)', '15')
+    fireEvent.submit(screen.getByRole('form', { name: '손절선과 추가 매수' }))
+    await vi.waitFor(() => expect(saveRules).toHaveBeenCalledTimes(1))
+    const body = saveRules.mock.calls[0][0]
+    expect(body.global.cut_loss_pct).toBe('12')
+    expect(body.targets.AAA.target_weight_pct).toBe('15')
+    expect(body.targets['BBB-USD'].target_weight_pct).toBeNull()
+    expect(savePolicy).not.toHaveBeenCalled()
+  })
+
+  it('shows the server sentence as it is when the rules are refused (ISSUE-089)', () => {
+    // The server's sentence (`MA_ORDER_KO`), in the form's own names (ISSUE-099).
+    const sentence = '짧은 평균 가격의 날 수(200)는 긴 평균 가격의 날 수(20)보다 작아야 해요.'
+    state.ruleSaveError = new ApiError(422, sentence, 'invalid_rule_settings')
+    renderPage()
+    const alerts = screen.getAllByRole('alert').map((a) => a.textContent)
+    expect(alerts).toContain(sentence)
+    expect(alerts).not.toContain(ERROR_TEXT.upstream)
+  })
+
+  it('refuses asset-class targets that do not add up to 100 before calling the API', () => {
+    renderPage()
+    type('주식 목표 비중 (%)', '90')
+    expect(screen.getByText(/합 110%/)).toHaveTextContent('100이어야 해요')
+    fireEvent.submit(screen.getByRole('form', { name: '비중·목표·현금' }))
+    expect(savePolicy).not.toHaveBeenCalled()
+    expect(screen.getByRole('alert')).toHaveTextContent('합이 지금 110%예요. 합이 100이 되게 적어 주세요')
+  })
+
+  it('sends every policy number as a string, 만원 amounts as won, and the cash record', async () => {
+    renderPage()
+    type('목표 금액 (만원)', '1000')
+    type('목표일', '2030-01-01')
+    type('월 적립 (만원)', '30.5')
+    type('견딜 수 있는 하락 (%)', '15')
+    type('주식 목표 비중 (%)', '60')
+    type('현금 목표 비중 (%)', '20')
+    type('원화 현금 (원)', '1500000')
+    type('현금 기준일', '2026-10-20')
+    fireEvent.submit(screen.getByRole('form', { name: '비중·목표·현금' }))
+    await vi.waitFor(() => expect(savePolicy).toHaveBeenCalledTimes(1))
+    expect(savePolicy.mock.calls[0][0]).toEqual({
+      policy: {
+        goal_krw: '10000000',
+        goal_date: '2030-01-01',
+        monthly_contribution_krw: '305000',
+        drawdown_tolerance_pct: '15',
+        max_position_weight_pct: '20',
+        max_crypto_weight_pct: '30',
+        max_total_risk_pct: '8',
+        rebalance_band_pt: '5',
+        target_stock_pct: '60',
+        target_crypto_pct: '20',
+        target_cash_pct: '20',
+      },
+      cash: { krw: '1500000', usd: '0', as_of: '2026-10-20' },
+    })
+    expect(saveRules).not.toHaveBeenCalled()
+  })
+
+  it('fills the defaults on reset without saving, keeping the cash the user typed', () => {
+    state.policy = {
+      data: {
+        ...unsetPolicy,
+        policy: { ...defaults, max_position_weight_pct: 12.5, goal_krw: 50_000_000, goal_date: '2030-01-01' },
+        cash: { krw: 100, usd: 0, as_of: '2026-08-01' },
+        cash_stale: true,
+        updated_at: '2026-10-25T01:02:03',
+        policy_set: true,
+      },
+    }
+    renderPage()
+    expect(field('한 종목 최대 비중 (%)')).toHaveValue('12.5')
+    expect(screen.getByText(/현금 기준일이 30일 넘게 지났습니다/)).toBeInTheDocument()
+    const policyForm = screen.getByRole('form', { name: '비중·목표·현금' })
+    fireEvent.click(within(policyForm).getByRole('button', { name: '기본값으로 되돌리기' }))
+    expect(field('한 종목 최대 비중 (%)')).toHaveValue('20')
+    expect(field('목표 금액 (만원)')).toHaveValue('')
+    expect(field('원화 현금 (원)')).toHaveValue('100')
+    expect(savePolicy).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    ['the engine', '목표 금액에는 0보다 큰 금액을 적어 주세요', 'invalid_policy'],
+    ['the schema check', '견딜 수 있는 하락에는 100보다 작은 숫자를 적어 주세요', 'invalid_input'],
+  ])('shows the policy refusal from %s as it is (ISSUE-090)', (_, sentence, code) => {
+    state.policySaveError = new ApiError(422, sentence, code)
+    renderPage()
+    const alerts = screen.getAllByRole('alert').map((a) => a.textContent)
+    expect(alerts).toContain(sentence)
+    expect(alerts).not.toContain(ERROR_TEXT.invalidInput)
+  })
+})
+
+describe('kill switch and real trading (read-only)', () => {
+  beforeEach(resetState)
+  afterEach(() => cleanup())
+
+  it('says nothing of the kill switch while it is off, and says real trading is off', () => {
+    renderPage()
+    expect(screen.queryByTestId('safety-strip')).toBeNull()
+    expect(screen.queryByRole('button', { name: '해제' })).toBeNull()
+    expect(screen.getByTestId('live-trading')).toHaveTextContent('실제 주문 꺼짐')
+    expect(screen.getByTestId('live-trading')).toHaveTextContent('이 앱은 주문을 내지 않아요')
+    // A beginner's words (ISSUE-100): no setting name, no "실매매·모의투자".
+    expect(screen.getByTestId('live-trading').textContent).not.toMatch(/AM_|실매매|모의투자/)
+  })
+
+  it('asks twice inline before resetting a tripped switch, and can be cancelled', () => {
+    state.check = { data: { kill_switch: killOn, live_trading: false, checks: [] } }
+    renderPage()
+    const strip = screen.getByTestId('safety-strip')
+    expect(strip).toHaveTextContent('킬스위치 켜짐')
+    expect(strip).toHaveTextContent('일일 손실 한도 초과')
+    fireEvent.click(screen.getByRole('button', { name: '해제' }))
+    const confirm = screen.getByRole('group', { name: '킬스위치 해제 확인' })
+    expect(confirm).toHaveTextContent('정말 해제할까요?')
+    fireEvent.click(within(confirm).getByRole('button', { name: '취소' }))
+    expect(reset).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: '해제' }))
+    fireEvent.click(screen.getByRole('button', { name: '해제 확인' }))
+    expect(reset).toHaveBeenCalledTimes(1)
+    // No actor and no detail from the screen: the server fixes the actor.
+    expect(reset.mock.calls[0][0]).toBeUndefined()
+  })
+
+  it('shows real trading as on in the header when the server says so, without a way to change it', () => {
+    state.check = { data: { kill_switch: killOff, live_trading: true, checks: [] } }
+    renderPage()
+    expect(screen.getByTestId('safety-strip')).toHaveTextContent('실제 주문 켜짐')
+    expect(screen.queryByTestId('live-trading')).toBeNull()
+    expect(screen.queryByRole('button', { name: /실매매|실제 주문/ })).toBeNull()
+  })
+})
+
+describe('whose standard the page names (D-040)', () => {
+  beforeEach(resetState)
+  afterEach(() => cleanup())
+
+  it('claims nothing as the reader\'s own before a standard was chosen, with every fold open', () => {
+    state.presets = { data: data('normal', false) }
+    renderPage()
+    for (const name of [STANDARD_TEXT.fineTune, STANDARD_TEXT.rebalance, STANDARD_TEXT.whatIf]) open(name)
+    expect(ownStandardClaims(document.body.textContent ?? '')).toEqual([])
+  })
+})
+
+describe('a stored standard the server could not read (ISSUE-092)', () => {
+  const RESET_KO = '저장된 기준을 읽지 못했어요. 아래에서 하나를 골라 정하면 고쳐져요.'
+  const POLICY_RESET_KO = '저장된 기준을 읽지 못해 기본값을 채워 두었어요. 숫자를 확인하고 저장하면 고쳐져요.'
   beforeEach(() => {
-    state.presets = { data: data('normal') }
+    resetState()
+    state.presets = { data: { ...data(null), stored_invalid: true, stored_invalid_ko: RESET_KO } }
+    state.policy = { data: { ...unsetPolicy, policy_set: true, stored_invalid: true, stored_invalid_ko: POLICY_RESET_KO } }
   })
   afterEach(() => cleanup())
 
-  it('comes after the whole choose-and-save form, right before the page footer', () => {
+  it('says so once and still draws the three choices, so choosing one repairs it', () => {
     renderPage()
-    const stressCard = screen.getByTestId('stress-card')
-    const after = (a: Node, b: Node) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
-    // Not between the presets and the save button.
-    expect(after(button(), stressCard)).toBe(true)
-    expect(after(screen.getByRole('link', { name: '포트폴리오 코치' }), stressCard)).toBe(true)
-    expect(stressCard.nextElementSibling).toHaveTextContent('투자 조언이 아닙니다')
+    expect(screen.getByTestId('stored-invalid')).toHaveTextContent(RESET_KO)
+    // Not "직접 정함" or the hand-changed note: the stored numbers were not read at all.
+    expect(screen.queryByTestId('standard-now')).toBeNull()
+    expect(screen.queryByText(STANDARD_TEXT.custom)).toBeNull()
+    expect(screen.getAllByRole('radio')).toHaveLength(3)
+    fireEvent.click(screen.getByRole('radio', { name: '보통' }))
+    expect(button()).toBeEnabled()
+    expect(button()).toHaveTextContent('이 기준으로 정하기')
+    fireEvent.click(button())
+    expect(mutate.mock.calls[0][0]).toBe('normal')
+  })
+
+  it('lets the one that matches the defaults be saved again too', () => {
+    // Even if the server named a current one, a broken row is never "already in use".
+    state.presets = { data: { ...data('normal'), stored_invalid: true, stored_invalid_ko: RESET_KO } }
+    renderPage()
+    expect(button()).toBeEnabled()
+  })
+
+  it('draws the policy form with the defaults and one note, and leaves out the checks built on the row', async () => {
+    renderPage()
+    expect(screen.getByTestId('policy-stored-invalid')).toHaveTextContent(POLICY_RESET_KO)
+    expect(field('견딜 수 있는 하락 (%)').value).toBe('20')
+    fireEvent.submit(screen.getByRole('form', { name: '비중·목표·현금' }))
+    await vi.waitFor(() => expect(savePolicy).toHaveBeenCalledTimes(1))
+    // The rebalance, the past weights and the 3-year fall would repeat the same refusal.
+    expect(screen.queryByText(STANDARD_TEXT.rebalance, { selector: 'summary' })).toBeNull()
+    expect(screen.queryByText(STANDARD_TEXT.whatIf, { selector: 'summary' })).toBeNull()
+    expect(document.querySelector('[data-figure="past-drawdown-3y"]')).toBeNull()
+    expect(asked.diagnosis).toBe(0)
+    // Not "내가 정한" while the stored row is unreadable.
+    expect(ownStandardClaims(document.body.textContent ?? '')).toEqual([])
+  })
+
+  it('draws no "지금 쓰는 숫자" while the stored numbers cannot be read', () => {
+    renderPage()
+    expect(screen.queryByTestId('now-figures')).toBeNull()
+  })
+})
+
+describe('지금 쓰는 숫자 (ISSUE-101)', () => {
+  beforeEach(resetState)
+  afterEach(() => cleanup())
+
+  it('shows the four numbers in use outside every fold, named like the fields of 세부 조정', () => {
+    renderPage()
+    const box = screen.getByTestId('now-figures')
+    expect(box.closest('details')).toBeNull()
+    const rows = Array.from(box.querySelectorAll('dt'), (dt) => [dt.textContent, dt.nextElementSibling?.textContent])
+    expect(rows).toEqual([
+      ['한 종목 최대 비중', '20%'],
+      ['손절선', '평균단가보다 15% 아래 (코인은 25% 아래)'],
+      ['코인 전체 최대 비중', '30%'],
+      ['견딜 수 있는 하락', '20%'],
+    ])
+    // The same names as the fields, so the reader finds them again when the fold is opened.
+    open(STANDARD_TEXT.fineTune)
+    for (const label of ['한 종목 최대 비중 (%)', '코인 전체 최대 비중 (%)', '견딜 수 있는 하락 (%)', '손절선 (평균단가보다 −%)']) {
+      expect(field(label)).toBeInTheDocument()
+    }
+  })
+
+  it('says once, on the first screen, when only the written-down cash could not be read', () => {
+    const CASH_KO = '적어 둔 현금을 읽지 못했어요. 세부 조정의 비중·목표·현금에서 다시 저장하면 고쳐져요.'
+    renderPage()
+    expect(screen.queryByTestId('stored-cash-invalid')).toBeNull()
+    cleanup()
+    state.presets = { data: { ...data('normal'), stored_cash_invalid: true, stored_cash_invalid_ko: CASH_KO } }
+    renderPage()
+    const note = screen.getByTestId('stored-cash-invalid')
+    expect(note).toHaveTextContent(CASH_KO)
+    expect(note.closest('details')).toBeNull()
+  })
+
+  it('writes "목표 없음" for a class nothing is held of, never a 0, and shows the server note', () => {
+    const NOTE = '가진 코인이 없어 코인 목표는 빼고 나머지를 100으로 다시 맞췄어요'
+    state.rebalance = { data: { ...rebalance, class_targets: { stock: 100, crypto: null, cash: null }, notes: [NOTE] } }
+    renderPage()
+    open(STANDARD_TEXT.rebalance)
+    const line = screen.getByText(/목표 비중 주식/)
+    expect(line).toHaveTextContent('목표 비중 주식 100% · 코인 목표 없음 · 현금 목표 없음')
+    expect(line.textContent).not.toMatch(/코인 0%|현금 0%/)
+    expect(screen.getByText(NOTE)).toBeInTheDocument()
   })
 })

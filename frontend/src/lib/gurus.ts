@@ -1,5 +1,5 @@
 /**
- * Pure helpers for the well-known-investor screens (Compare page, CompareCard, GuruHolders).
+ * Pure helpers for the well-known-investor screens (Compare page, GuruHolders).
  * The backend does the overlap join; this file only words and filters its result.
  */
 import type { Guru, GuruCompare } from '../api/client'

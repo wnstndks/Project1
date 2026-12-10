@@ -134,7 +134,9 @@ function SymbolSection({ group }: { group: SymbolGroup }) {
         <Link to={`/assets/${encodeURIComponent(group.symbol)}`} className="text-[15px] font-bold text-ink hover:underline">
           {displaySymbol(group.symbol)}
         </Link>
-        <span className="truncate text-xs text-muted">{group.name}</span>
+        <span className="truncate text-xs text-muted" data-company-name="">
+          {group.name}
+        </span>
         <span className="num text-xs text-muted">
           · 의원 {distinctMembers(group.trades)}명 · {group.trades.length}건
         </span>
@@ -163,7 +165,10 @@ function TradeRow({ trade }: { trade: CongressTrade }) {
     <li className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 py-1.5 text-[14px]">
       {/* Neutral badge on purpose: a filing is not a gain or a loss, so no gain/loss colour or ▲▼. */}
       <span className="rounded-md bg-fill px-1.5 py-0.5 text-[11px] font-semibold text-ink">{sideLabel(trade.side)}</span>
-      <span className="font-medium text-ink">{memberLine(trade)}</span>
+      {/* A member's name is the filing's data (ISSUE-091: the screen check skips it). */}
+      <span className="font-medium text-ink" data-external-text="">
+        {memberLine(trade)}
+      </span>
       <span className="num text-ink-2">{amountRange(trade.amount_low, trade.amount_high)}</span>
       <span className="num text-xs text-muted">
         거래 {formatDate(trade.transaction_date)} · 공시 {formatDate(trade.filing_date)}
@@ -174,6 +179,7 @@ function TradeRow({ trade }: { trade: CongressTrade }) {
         rel="noopener noreferrer"
         className="text-xs text-accent hover:underline"
         aria-label={`${trade.member} 공시 원문 (새 탭)`}
+        data-external-text=""
       >
         원문
       </a>
