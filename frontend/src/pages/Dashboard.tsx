@@ -3,15 +3,17 @@ import { Link, useLocation } from 'react-router-dom'
 
 import type { HistoryPoint, Summary } from '../api/client'
 import { useBenchmark, useHeldForecasts, useHoldings, usePortfolioHistory, useSparklines, useSummary } from '../api/hooks'
+import { Amount } from '../components/Amount'
 import { AttentionList } from '../components/AttentionList'
 import { HoldingsCard } from '../components/HoldingsList'
-import { ImportIcon, PlusIcon } from '../components/homeIcons'
+import { GlassesIcon, ImportIcon, PlusIcon } from '../components/homeIcons'
 import { Term } from '../components/Term'
 import { Card, CARD_PAD, ErrorBox, Muted, PnL, SegmentedControl, Skeleton } from '../components/ui'
 import { HistoryEmpty, ValueHistoryChart } from '../components/ValueHistoryChart'
 import { sameMoneyIn } from '../lib/benchmarks'
 import { useMoney } from '../lib/currency'
 import { formatKrwShort } from '../lib/format'
+import { setHideAmounts, useHideAmounts } from '../lib/hideAmounts'
 import { HOME_HISTORY_RANGES, historySpanDays, shortestCoveringRange } from '../lib/history'
 import {
   HERO_TEXT,
@@ -21,7 +23,7 @@ import {
   IMPORTED_NOTE_TEXT,
   IMPORTED_STATE_KEY,
   PORTFOLIO_PATH,
-  sameMoneyParts,
+  SAME_MONEY_TEXT,
   START_LINKS,
   START_TEXT,
 } from '../lib/home'
@@ -31,6 +33,12 @@ const SPY = ['SPY']
 
 /** Won totals from one 억 up get a short reading beside the full number. */
 const SHORT_FROM_KRW = 1e8
+
+/**
+ * A term's `mine` while amounts are hidden: draws no "내 돈으로 보면" example (its sentences have my
+ * amounts in them) and asks for none. Not null or undefined, which mean "fetch it".
+ */
+const NO_EXAMPLE = false
 
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 /** The one primary action of a card: ink, not the accent, so blue keeps meaning "link". */
@@ -140,17 +148,28 @@ function ImportedNote() {
  * S&P500, and the two things to do next, the photo import first. The breakdown is behind "자세히"
  * on `/portfolio`. Each figure is marked `data-figure` with its name so the screen check can tell
  * when the same named figure shows twice on one screen.
+ *
+ * The button beside the title hides every amount of the card (`Amount`): the total in both
+ * currencies, the P&L with its rate, colour and arrow, the money put in, the S&P500 line, the
+ * chart's tooltip and the terms' "내 돈으로 보면". The names stay, and the card keeps its height:
+ * every row has the same number of lines whatever the amount.
  */
 function SummaryHeader({ s }: { s: Summary }) {
   const { currency, pick, format, formatOther } = useMoney()
   const unrealizedPct = pick(s.unrealized_pct, s.unrealized_pct_krw)
   // Realized gains and dividends are in the total amount but not in the (unrealized) return rate.
   const hasOtherPnl = s.realized_pnl !== 0 || s.dividends !== 0
-  const krwShort = currency === 'KRW' && s.market_value_krw >= SHORT_FROM_KRW
+  const hidden = useHideAmounts()
+  const mine = hidden ? NO_EXAMPLE : undefined
+  // Not drawn at all while hidden: that it is there would already say "over 1억".
+  const krwShort = !hidden && currency === 'KRW' && s.market_value_krw >= SHORT_FROM_KRW
   return (
     <section className={`rounded-2xl bg-surface ${CARD_PAD}`}>
       <div className="flex items-center justify-between gap-3">
-        <h1 className="text-[15px] font-semibold text-ink-2">{HERO_TEXT.title}</h1>
+        <div className="flex items-center">
+          <h1 className="text-[15px] font-semibold text-ink-2">{HERO_TEXT.title}</h1>
+          <HideAmountsButton hidden={hidden} />
+        </div>
         <Link
           to={PORTFOLIO_PATH}
           aria-label={HERO_TEXT.detailLabel}
@@ -161,12 +180,16 @@ function SummaryHeader({ s }: { s: Summary }) {
       </div>
       <div className="mt-1 flex flex-wrap items-baseline gap-x-3">
         <div className="num text-[34px] leading-tight font-bold tracking-tight sm:text-5xl" data-figure={HERO_TEXT.title}>
-          {format(pick(s.market_value, s.market_value_krw))}
+          <Amount>{format(pick(s.market_value, s.market_value_krw))}</Amount>
         </div>
-        {krwShort && <div className="num text-lg font-medium text-ink-2">{formatKrwShort(s.market_value_krw)}</div>}
+        {/* Beside the total from `sm`; on a phone it does not fit there and would take a line of its
+            own, so it leads the small line below: the card keeps its height when hidden. */}
+        {krwShort && <div className="num hidden text-lg font-medium text-ink-2 sm:block">{formatKrwShort(s.market_value_krw)}</div>}
       </div>
+      {/* The exchange rate is not about my money: it stays while the amounts are hidden. */}
       <div className="num mt-1 text-[13px] text-muted">
-        {formatOther(s.market_value, s.market_value_krw)} · 원/달러 {s.usd_krw.toFixed(2)}
+        {krwShort && <span className="sm:hidden">{formatKrwShort(s.market_value_krw)} · </span>}
+        <Amount>{formatOther(s.market_value, s.market_value_krw)}</Amount> · 원/달러 {s.usd_krw.toFixed(2)}
       </div>
 
       {/* One line for the P&L so far. Realized gains and dividends are in the amount but not in
@@ -175,26 +198,38 @@ function SummaryHeader({ s }: { s: Summary }) {
         {/* The words a beginner meets first on home, each one tap from its meaning (ISSUE-100):
             "지금까지" opens its own card, "지금까지 손익" (`total-pnl`). */}
         <span className="font-medium text-ink-2">
-          <Term id="total-pnl">{HERO_TEXT.soFar}</Term>
+          <Term id="total-pnl" mine={mine}>
+            {HERO_TEXT.soFar}
+          </Term>
         </span>
         {hasOtherPnl ? (
           <>
-            <PnL value={pick(s.total_pnl, s.total_pnl_krw)} />
-            <span className="text-[14px] font-normal text-ink-2">
-              {HERO_TEXT.unrealizedRate} <PnL pctOnly value={0} pct={unrealizedPct} />
+            <Amount>
+              <PnL value={pick(s.total_pnl, s.total_pnl_krw)} />
+            </Amount>
+            {/* A line of its own on a phone, whatever the amount's length, so hiding moves nothing. */}
+            <span className="basis-full text-[14px] font-normal text-ink-2 sm:basis-auto">
+              {HERO_TEXT.unrealizedRate}{' '}
+              <Amount>
+                <PnL pctOnly value={0} pct={unrealizedPct} />
+              </Amount>
             </span>
           </>
         ) : (
-          <PnL value={pick(s.total_pnl, s.total_pnl_krw)} pct={unrealizedPct} />
+          <Amount>
+            <PnL value={pick(s.total_pnl, s.total_pnl_krw)} pct={unrealizedPct} />
+          </Amount>
         )}
       </p>
       {/* The money put in, by name (persona review): the P&L alone does not say what it is on. */}
       <p className="num mt-1 flex flex-wrap items-baseline gap-x-2 text-[15px]" data-testid="hero-cost">
         <span className="text-ink-2">
-          <Term id="principal">{HERO_TEXT.cost}</Term>
+          <Term id="principal" mine={mine}>
+            {HERO_TEXT.cost}
+          </Term>
         </span>
         <span className="font-semibold text-ink" data-figure={HERO_TEXT.cost}>
-          {format(pick(s.cost_basis, s.cost_basis_krw))}
+          <Amount>{format(pick(s.cost_basis, s.cost_basis_krw))}</Amount>
         </span>
       </p>
 
@@ -217,6 +252,30 @@ function SummaryHeader({ s }: { s: Summary }) {
         </Link>
       </div>
     </section>
+  )
+}
+
+/**
+ * The logo's glasses beside "총 자산": hides every amount of this card (the glasses close their
+ * eyes), or brings them back, and is remembered on this device. Named by what pressing it does, so no `aria-pressed` beside it ("금액 보기,
+ * 눌림" would say the opposite). Seen as a 28px mint pill in the accent, like the app's other
+ * things to press; the button around it is 44px high, most of it above the pill (in the card's
+ * padding) so it does not lie over the total, with negative margins so the row stays as high as
+ * its text and the pill sits on its middle.
+ */
+function HideAmountsButton({ hidden }: { hidden: boolean }) {
+  return (
+    <button
+      type="button"
+      aria-label={hidden ? HERO_TEXT.showAmounts : HERO_TEXT.hideAmounts}
+      onClick={() => setHideAmounts(!hidden)}
+      className="group -mt-4 -mb-1 ml-2 h-11 shrink-0 cursor-pointer pt-3.5 pb-0.5 outline-none"
+    >
+      <span className="flex h-7 items-center gap-1.5 rounded-full bg-fill pr-[11px] pl-2 text-[13px] font-semibold whitespace-nowrap text-accent group-hover:bg-accent-soft group-hover:brightness-95 group-focus-visible:outline-2 group-focus-visible:outline-offset-2 group-focus-visible:outline-accent">
+        <GlassesIcon open={!hidden} />
+        {hidden ? HERO_TEXT.showAmountsShort : HERO_TEXT.hideAmountsShort}
+      </span>
+    </button>
   )
 }
 
@@ -292,14 +351,18 @@ function HistoryChart({ points }: { points: HistoryPoint[] }) {
 function SameMoneyLine() {
   const { pick, format } = useMoney()
   const benchmark = useBenchmark(SPY)
+  const hidden = useHideAmounts()
   const same = sameMoneyIn(benchmark.data)
   if (same?.kind !== 'ok') return null
-  const parts = sameMoneyParts(format(pick(same.other.usd, same.other.krw)))
   return (
     <p className="num mt-1 text-[15px] text-ink-2" data-testid="hero-sp500" data-figure="S&P500 같은 돈">
-      {parts.before}
-      <Term id="sp500" />
-      {parts.after}
+      {SAME_MONEY_TEXT.before}
+      <Term id="sp500" mine={hidden ? NO_EXAMPLE : undefined} />
+      {SAME_MONEY_TEXT.after}{' '}
+      {/* Its own line on a phone, shown or hidden: the amount would not fit beside the words. */}
+      <span className="block sm:inline">
+        {SAME_MONEY_TEXT.now} <Amount>{format(pick(same.other.usd, same.other.krw))}</Amount>
+      </span>
     </p>
   )
 }

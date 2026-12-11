@@ -34,6 +34,41 @@ export function PlusIcon({ className }: IconProps) {
   )
 }
 
+/** The middle of each lens in `GlassesIcon`. */
+const LENSES = [7.25, 22.75]
+
+/**
+ * The logo's glasses (`public/favicon.svg`), looking (금액 보임) or with the eyes closed in a smile
+ * (금액 숨김). Same lenses, bridge and glance to the lower right as the logo, with a thinner rim so
+ * rim and eye stay apart at 30x15px, the size it is drawn at. Rim and eyes in ink on a
+ * card-coloured lens: dark on white in the light theme, light on dark in the dark one.
+ */
+export function GlassesIcon({ open }: { open: boolean }) {
+  return (
+    <svg
+      aria-hidden="true"
+      focusable="false"
+      viewBox="0 0 30 15"
+      stroke="currentColor"
+      strokeWidth={2}
+      strokeLinecap="round"
+      className="h-[15px] w-[30px] shrink-0 fill-surface text-ink"
+    >
+      <path d="M14 7.5h2" />
+      {LENSES.map((x) => (
+        <circle key={x} cx={x} cy={7.5} r={6.25} />
+      ))}
+      {LENSES.map((x) =>
+        open ? (
+          <circle key={x} cx={x + 1} cy={8.1} r={2.6} fill="currentColor" stroke="none" />
+        ) : (
+          <path key={x} d={`M${x - 2.75} 7a3.2 3.2 0 0 0 5.5 0`} fill="none" strokeWidth={1.8} />
+        ),
+      )}
+    </svg>
+  )
+}
+
 /** Arrow into a tray: bring holdings in. */
 export function ImportIcon({ className }: IconProps) {
   return (

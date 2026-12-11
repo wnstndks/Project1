@@ -15,6 +15,7 @@ import type { HistoryPoint } from '../api/client'
 import { useMoney } from '../lib/currency'
 import { formatDate } from '../lib/format'
 import { HISTORY_TEXT } from '../lib/home'
+import { Amount } from './Amount'
 import { Swatch } from './ui'
 
 // The line is named after the hero figure it ends at ("총 자산"), the only place it is drawn.
@@ -29,6 +30,7 @@ type Row = { date: string; value: number; cost: number }
  * Total value vs. the money put in, in the selected currency, on the home hero. No grid or Y axis:
  * the tooltip gives values. The latest value is not written again at the end of the line: it is
  * the hero's own "총 자산" right above (one number, one place); a dot marks where the line ends.
+ * While amounts are hidden the lines stay (a shape without figures) and the tooltip masks them.
  */
 export function ValueHistoryChart({ points }: { points: HistoryPoint[] }) {
   const { pick } = useMoney()
@@ -114,20 +116,29 @@ export function HistoryEmpty({ days }: { days: number }) {
   )
 }
 
-function HistoryTooltip({ active, payload, label }: TooltipContentProps) {
-  const { format } = useMoney()
+function HistoryTooltip({ active, payload }: TooltipContentProps) {
   if (!active || !payload?.length) return null
-  const row = payload[0].payload as Row
+  return <HistoryTooltipContent row={payload[0].payload as Row} />
+}
+
+/**
+ * The tooltip body, apart from recharts so it can be rendered directly in tests. The date and the
+ * two names always; the amounts only while they are not hidden ("금액 숨기기").
+ */
+export function HistoryTooltipContent({ row }: { row: Row }) {
+  const { format } = useMoney()
   return (
     <div className="rounded-xl border border-line bg-surface px-3 py-2 text-[13px] shadow-lg">
-      <div className="mb-1 text-muted">{formatDate(String(label), 'long')}</div>
+      <div className="mb-1 text-muted">{formatDate(row.date, 'long')}</div>
       {SERIES.map((s) => (
         <div key={s.key} className="flex items-center justify-between gap-4">
           <span className="flex items-center gap-1.5 text-ink-2">
             <Swatch color={s.color} dashed={s.dashed} />
             {s.label}
           </span>
-          <span className="num font-semibold text-ink">{format(row[s.key])}</span>
+          <span className="num font-semibold text-ink">
+            <Amount>{format(row[s.key])}</Amount>
+          </span>
         </div>
       ))}
     </div>

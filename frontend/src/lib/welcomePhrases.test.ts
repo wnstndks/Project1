@@ -11,7 +11,7 @@ import {
 } from './importDates'
 import { BANNED_WORDS_RE, GRADE_WORDS_RE } from './learn'
 import { FROM_PRETRADE, pretradeStatusWord, STATUS_CHIP_TONE, STATUS_WORDS_KO } from './status'
-import { sameMoneyParts } from './home'
+import { SAME_MONEY_TEXT } from './home'
 import { GLOSSARY_TEXT, searchGlossary, segmentsText, TERM_TEXT, TERMS } from './terms'
 import { IMPORT_TEXT } from './importPage'
 
@@ -21,7 +21,7 @@ import { IMPORT_TEXT } from './importPage'
 /** Words a beginner screen does not use (plan L §7) and arrows that would read as gain/loss. */
 const JARGON_RE = /AM_|봉|%p|창 시작|실질 종목 수/
 
-const welcome = [...Object.values(sameMoneyParts('1,234,000원'))]
+const welcome = [...Object.values(SAME_MONEY_TEXT)]
 const terms = [...Object.values(TERMS).flatMap((t) => [t.name, t.short]), ...Object.values(TERM_TEXT)]
 const importDates = [
   ...DATE_ESTIMATES.map((e) => e.label),
@@ -44,8 +44,8 @@ describe('welcome, term and import-date wording', () => {
   })
 
   it('builds the S&P500 line around the term, and joins segments by the term names', () => {
-    const p = sameMoneyParts('1,000원')
-    expect(`${p.before}${TERMS.sp500.name}${p.after}`).toBe('같은 돈을 S&P500에 넣었다면 지금 1,000원')
+    const p = SAME_MONEY_TEXT
+    expect(`${p.before}${TERMS.sp500.name}${p.after} ${p.now}`).toBe('같은 돈을 S&P500에 넣었다면 지금')
     expect(segmentsText(['한 종목 ', { term: 'weight' }, ' · ', { term: 'stop-loss-line' }])).toBe('한 종목 비중 · 손절선')
   })
 })

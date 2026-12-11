@@ -1,4 +1,6 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import type { ContextType } from 'react'
+import { renderToString } from 'react-dom/server'
 import { MemoryRouter } from 'react-router-dom'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -7,6 +9,7 @@ import { ApiError } from '../api/errors'
 import { CurrencyProvider } from '../lib/currency'
 import { ERROR_TEXT } from '../lib/errorText'
 import { daysAgo, isoDate } from '../lib/format'
+import { AMOUNT_HIDDEN_KO, HIDE_AMOUNTS_STORAGE, setHideAmounts } from '../lib/hideAmounts'
 import { HOLDINGS_TEXT, IMPORTED_NOTE_STORAGE, IMPORTED_NOTE_TEXT, IMPORTED_STATE_KEY } from '../lib/home'
 import { BANNED_WORDS_RE, GRADE_WORDS_RE } from '../lib/learn'
 import { GlossaryContext, type TermCard } from '../lib/terms'
@@ -619,5 +622,218 @@ describe('Dashboard: the hero words open their own cards (ISSUE-100)', () => {
     )
     fireEvent.click(within(screen.getByTestId('hero-cost')).getByRole('button', { name: /투자원금/ }))
     expect(screen.getByRole('dialog', { name: '투자원금' })).toBeInTheDocument()
+  })
+})
+
+describe('Dashboard: 금액 숨기기 (user request 2026-12-10)', () => {
+  const HIDE = { name: '금액 숨기기' }
+  const SHOW = { name: '금액 보기' }
+  /** The text left in a figure's place; what is seen there are drawn dots. */
+  const masked = () => AMOUNT_HIDDEN_KO
+  /** Every way a figure of the hero is written, in both currencies, and as a raw number. */
+  const FIGURES = /123,456,789|123456789|1\.23억|88,000|88000|13,456,789|13456789|14,156,789|8,000\.00|12\.23|10\.00|110,000,000|110000000|112,000,000|112000000/
+
+  beforeEach(() => {
+    for (const key of Object.keys(state) as (keyof typeof state)[]) state[key] = {}
+    loaded()
+  })
+  afterEach(() => {
+    cleanup()
+    act(() => setHideAmounts(false))
+    localStorage.clear()
+  })
+
+  it('takes every amount of the card out of the page, names kept, and brings them back', () => {
+    renderHome()
+    const before = hero().innerHTML
+    expect(before).toMatch(FIGURES)
+    fireEvent.click(screen.getByRole('button', HIDE))
+    const html = hero().outerHTML
+    expect(html).not.toMatch(FIGURES)
+    // No colour, arrow or sign is left to tell a loss by.
+    expect(html).not.toMatch(/text-(gain|loss)|[▲▼]|[+−]/)
+    expect(hero().querySelector('[data-figure="총 자산"]')).toHaveTextContent(masked())
+    expect(screen.getByTestId('hero-pnl')).toHaveTextContent(new RegExp(`^지금까지.*${masked()}$`))
+    expect(screen.getByTestId('hero-cost')).toHaveTextContent(`투자원금${masked()}`)
+    expect(screen.getByTestId('hero-sp500')).toHaveTextContent(`에 넣었다면 지금 ${masked()}`)
+    // Seen as six drawn dots each, muted, kept from assistive tech, which hears the words instead.
+    const masks = within(hero()).getAllByTestId('hidden-amount')
+    expect(masks).toHaveLength(5)
+    for (const mask of masks) {
+      const dots = mask.querySelector('svg')
+      expect(dots).toHaveAttribute('aria-hidden', 'true')
+      expect(dots).toHaveClass('text-muted/70')
+      expect(dots?.querySelectorAll('circle')).toHaveLength(6)
+    }
+    // The exchange rate is not my money, and the chart keeps its lines.
+    expect(hero()).toHaveTextContent('원/달러 1402.50')
+    expect(within(hero()).getByTestId('history-chart')).toBeInTheDocument()
+    for (const name of ['총 자산', '손익', '투자원금']) expect(document.querySelectorAll(`[data-figure="${name}"]`), name).toHaveLength(1)
+    const back = screen.getByRole('button', SHOW)
+    // The name says what pressing does; "금액 보기, 눌림" would say the opposite.
+    expect(back).not.toHaveAttribute('aria-pressed')
+    fireEvent.click(back)
+    expect(hero().innerHTML).toBe(before)
+  })
+
+  it('masks with one fixed length, whatever the amount, in dollars and for a loss with realized gains too', () => {
+    setHideAmounts(true)
+    renderHome('USD')
+    expect(hero().outerHTML).not.toMatch(FIGURES)
+    cleanup()
+    // A small loss and a very large total leave the same card, but for the named rate's line.
+    const texts = [
+      summary({ market_value_krw: 5_000, market_value: 4, total_pnl_krw: -3, cost_basis_krw: 5_003 }),
+      summary({ market_value_krw: 98_765_432_109, total_pnl_krw: 87_654_321_000 }),
+    ].map((s) => {
+      state.summary = { data: s }
+      renderHome()
+      const html = hero().outerHTML
+      cleanup()
+      return html
+    })
+    expect(texts[0].replace(/:r\w+:|«\w+»|_r_\w+_/g, '')).toBe(texts[1].replace(/:r\w+:|«\w+»|_r_\w+_/g, ''))
+    state.summary = { data: summary({ realized_pnl: 500, realized_pnl_krw: 700_000, total_pnl_krw: -2_000_000, unrealized_pct_krw: -1.8 }) }
+    renderHome()
+    expect(screen.getByTestId('hero-pnl').outerHTML).not.toMatch(/2,000,000|1\.80|text-(gain|loss)|[▲▼]/)
+    expect(screen.getByTestId('hero-pnl')).toHaveTextContent(`평가 수익률 ${masked()}`)
+  })
+
+  it('remembers the choice and draws it hidden from the first render', () => {
+    renderHome()
+    expect(screen.getByRole('button', HIDE)).not.toHaveAttribute('aria-pressed')
+    fireEvent.click(screen.getByRole('button', HIDE))
+    expect(localStorage.getItem(HIDE_AMOUNTS_STORAGE)).toBe('1')
+    cleanup()
+    // Rendered to a string: the very first output, with no effect run after it.
+    const first = renderToString(
+      <CurrencyProvider>
+        <MemoryRouter>
+          <Dashboard />
+        </MemoryRouter>
+      </CurrencyProvider>,
+    )
+    expect(first.slice(0, first.indexOf(HOLDINGS_TEXT.title))).not.toMatch(FIGURES)
+    renderHome()
+    expect(screen.getByRole('button', SHOW)).toBeInTheDocument()
+  })
+
+  it('follows another tab that changes it', () => {
+    renderHome()
+    localStorage.setItem(HIDE_AMOUNTS_STORAGE, '1')
+    act(() => {
+      window.dispatchEvent(new StorageEvent('storage', { key: HIDE_AMOUNTS_STORAGE, newValue: '1' }))
+    })
+    expect(hero().outerHTML).not.toMatch(FIGURES)
+  })
+
+  it('still hides and shows for this visit when the device storage refuses', () => {
+    const refuse = () => {
+      throw new Error('blocked')
+    }
+    const get = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(refuse)
+    const set = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(refuse)
+    const draw = () =>
+      render(
+        <CurrencyProvider>
+          <MemoryRouter>
+            <Dashboard />
+          </MemoryRouter>
+        </CurrencyProvider>,
+      )
+    try {
+      draw()
+      fireEvent.click(screen.getByRole('button', HIDE))
+      expect(hero().outerHTML).not.toMatch(FIGURES)
+      cleanup()
+      draw()
+      fireEvent.click(screen.getByRole('button', SHOW))
+      expect(hero().outerHTML).toMatch(FIGURES)
+    } finally {
+      get.mockRestore()
+      set.mockRestore()
+    }
+  })
+
+  it('shows no "내 돈으로 보면" example of this card while hidden, not even one fetched before', async () => {
+    const card = (id: string, name: string): TermCard => ({ id, name, short: '서버가 준 한 줄 뜻이에요.', exampleKind: 'sp500' })
+    const cards = new Map([card('total-pnl', '지금까지 손익'), card('principal', '투자원금'), card('sp500', 'S&P500')].map((c) => [c.id, c]))
+    const loadMine = vi.fn((id: string) =>
+      Promise.resolve({ term_id: id, example_kind: 'sp500', available: true, lines_ko: ['내 투자는 지금 123,456,789원이에요.'], caveat_ko: null, reason_ko: null }),
+    )
+    render(
+      <GlossaryContext.Provider value={{ cards, loadMine } as ContextType<typeof GlossaryContext>}>
+        <CurrencyProvider>
+          <MemoryRouter>
+            <Dashboard />
+          </MemoryRouter>
+        </CurrencyProvider>
+      </GlossaryContext.Provider>,
+    )
+    const words = [/^지금까지/, /^투자원금/, /^S&P500/]
+    fireEvent.click(within(hero()).getByRole('button', { name: words[0] }))
+    await act(async () => {})
+    expect(screen.getByTestId('term-mine')).toHaveTextContent('123,456,789원')
+    // Hidden while that card is open: the example goes at once.
+    fireEvent.click(screen.getByRole('button', HIDE))
+    expect(hero().outerHTML).not.toMatch(FIGURES)
+    expect(screen.queryByTestId('term-mine')).toBeNull()
+    fireEvent.click(within(hero()).getByRole('button', { name: words[0] }))
+    loadMine.mockClear()
+    for (const name of words) {
+      fireEvent.click(within(hero()).getByRole('button', { name }))
+      await act(async () => {})
+      expect(screen.getByRole('dialog')).toHaveTextContent('서버가 준 한 줄 뜻이에요.')
+      expect(screen.queryByTestId('term-mine')).toBeNull()
+      fireEvent.keyDown(document, { key: 'Escape' })
+    }
+    expect(loadMine).not.toHaveBeenCalled()
+  })
+
+  it('is a button 44px high around a small labelled pill, reached by the keyboard', () => {
+    renderHome()
+    const button = screen.getByRole('button', HIDE)
+    expect(button.tagName).toBe('BUTTON')
+    expect(button).toHaveClass('h-11')
+    const pill = button.firstElementChild
+    expect(pill).toHaveClass('h-7', 'bg-fill', 'text-accent', 'text-[13px]', 'group-focus-visible:outline-2')
+    expect(button.outerHTML).not.toMatch(/gain|loss|warn/)
+    button.focus()
+    expect(button).toHaveFocus()
+    // The label says what pressing does, and the spoken name contains it in both states. The
+    // logo's glasses keep their size: two lenses with a pupil each, then two lenses, eyes closed.
+    const glasses = (of: HTMLElement) => of.querySelector('svg[aria-hidden="true"]')
+    expect(button).toHaveTextContent(/^숨기기$/)
+    expect(glasses(button)?.querySelectorAll('circle')).toHaveLength(4)
+    const size = glasses(button)?.getAttribute('class')
+    fireEvent.click(button)
+    const back = screen.getByRole('button', SHOW)
+    expect(back).toHaveTextContent(/^보기$/)
+    expect(glasses(back)?.querySelectorAll('circle')).toHaveLength(2)
+    expect(glasses(back)?.getAttribute('class')).toBe(size)
+    // Not inside the title: the page is still called "총 자산".
+    expect(screen.getByRole('heading', { level: 1 })).toHaveTextContent(/^총 자산$/)
+  })
+
+  it('has no button while loading, on an error, or with no trade yet', () => {
+    const none = () => {
+      renderHome()
+      expect(screen.queryByRole('button', { name: /금액/ })).toBeNull()
+      cleanup()
+    }
+    state.summary = {}
+    none()
+    state.summary = { error: new Error('서버 오류') }
+    none()
+    state.summary = { data: summary({ holdings_count: 0, realized_pnl: 0 }) }
+    none()
+  })
+
+  it('leaves the holdings list as it is (its amounts are not part of this)', () => {
+    renderHome()
+    const list = () => screen.getByRole('list', { name: '보유 종목' }).innerHTML
+    const before = list()
+    fireEvent.click(screen.getByRole('button', HIDE))
+    expect(list()).toBe(before)
   })
 })

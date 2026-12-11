@@ -27,12 +27,10 @@ export const entriesToggle = (n: number, open: boolean) => (open ? '접기' : `�
 
 /**
  * "같은 돈을 S&P500에 넣었다면 지금 ○원" on the hero card (the one place this figure is shown,
- * plan N), in three pieces so the middle one can be the term button: `before` · the term
- * "S&P500" · `after` with the amount already formatted. (From `lib/welcome.ts`, whose page is gone.)
+ * plan N), in pieces: `before` · the term "S&P500" as a button · `after` · `now` and the amount,
+ * which the page draws as a figure that can be hidden.
  */
-export function sameMoneyParts(amount: string): { before: string; after: string } {
-  return { before: '같은 돈을 ', after: `에 넣었다면 지금 ${amount}` }
-}
+export const SAME_MONEY_TEXT = { before: '같은 돈을 ', after: '에 넣었다면', now: '지금' } as const
 
 /** The page behind the hero's "자세히": "내 돈 자세히", its words in `lib/analysis.ts`. */
 export const PORTFOLIO_PATH = '/portfolio'
@@ -42,6 +40,14 @@ export const HERO_TEXT = {
   /** Visible text of the link to `/portfolio`; its accessible name is the page's title. */
   detail: '자세히',
   detailLabel: ANALYSIS_TEXT.title,
+  /**
+   * The glasses button beside the title: what pressing it does (`lib/hideAmounts.ts`). The spoken name,
+   * and the short label seen on the button, which the name contains.
+   */
+  hideAmounts: '금액 숨기기',
+  hideAmountsShort: '숨기기',
+  showAmounts: '금액 보기',
+  showAmountsShort: '보기',
   /** The one P&L line under the total: `지금까지 +120,000원 (+3.2%)`. */
   soFar: '지금까지',
   /** Shown with the rate when realized gains or dividends are in the amount (two bases). */
