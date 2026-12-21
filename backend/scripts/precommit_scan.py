@@ -235,10 +235,12 @@ ISSUE_FIELDS = ("현상", "원인", "근거", "해결", "검증")
 _ISSUE_HEAD = re.compile(r"^### \[ISSUE-(\d{3,})\] \S")
 # A heading meant as an issue head in any other shape: no brackets, another level, two spaces,
 # another hyphen (U+2011 …) or none, lower case. It would not count as a section, so its own
-# missing lines would go unseen.
-_ISSUE_HEAD_LIKE = re.compile(r"^\s*#+\W*ISSUE\W{0,3}\d", re.IGNORECASE)
+# missing lines would go unseen. Nothing but issues is a third-level heading in this file, so any
+# other one ("### 이슈 3", "### 3. …") is a head in the wrong shape too (ISSUE-133).
+_ISSUE_HEAD_LIKE = re.compile(r"^\s*(?:#{3}|#+\W*(?:ISSUE|이슈)\W{0,3}\d)", re.IGNORECASE)
 _SECTION_END = re.compile(r"^#{1,3} ")
-_ISSUE_FIELD = re.compile(r"^- (현상|원인|근거|해결|검증)(?:\([^)]*\))?:")
+_ISSUE_FIELD = re.compile(r"^- (현상|원인|근거|해결|검증)(?:\([^)]*\))?:(.*)")
+_WORD = re.compile(r"\w")
 # Sections written before the format was fixed (October 2026) that may hold two 원인 lines, with
 # why; every other rule applies to them too. Checked against the whole file on 2026-12-04. A
 # section from 2026-11 on never goes here: fix the section instead.
@@ -248,13 +250,28 @@ ISSUES_FORMAT_EXCEPTIONS: dict[int, str] = {
 }
 
 
+def _issue_fields(body: list[str]) -> list[tuple[str, bool]]:
+    """(field name, has words) for each field line of a section. The words may follow the colon
+    or stand in the lines under it, up to the next `- …` line at the margin."""
+    fields: list[tuple[str, bool]] = []
+    open_field = False
+    for line in body:
+        m = _ISSUE_FIELD.match(line)
+        if m:
+            fields.append((m.group(1), bool(_WORD.search(m.group(2)))))
+        elif open_field and not line.startswith("- ") and _WORD.search(line):
+            fields[-1] = (fields[-1][0], True)
+        open_field = m is not None or (open_field and not line.startswith("- "))
+    return fields
+
+
 def issues_structure_problems(text: str) -> list[str]:
     """Each section `### [ISSUE-n] title` holds one `- 현상` → `- 원인` → `- 근거` → `- 해결`
     → `- 검증` line, in that order (a parenthesised tail such as `- 원인(가설):` is allowed,
-    other `- …` lines may sit between), and the numbers rise through the file without a
-    repeat. A heading that names an issue in any other shape is a problem of its own, and so is
-    a file without a single section. Returns one Korean line per problem, empty when the file
-    is in shape."""
+    other `- …` lines may sit between), each with words of its own ("미확인." counts, a dash
+    does not), and the numbers rise through the file without a repeat. A heading that names an
+    issue in any other shape is a problem of its own, and so is a file without a single section.
+    Returns one Korean line per problem, empty when the file is in shape."""
     problems: list[str] = []
     sections: list[tuple[int, list[str]]] = []
     current: list[str] | None = None
@@ -286,7 +303,13 @@ def issues_structure_problems(text: str) -> list[str]:
             )
         seen.add(number)
         previous = number if previous is None else max(previous, number)
-        fields = [m.group(1) for m in map(_ISSUE_FIELD.match, body) if m]
+        found = _issue_fields(body)
+        fields = [field_name for field_name, _ in found]
+        problems += [
+            f"ISSUES.md 절 구조: {name} {field_name} 줄이 비어 있음"
+            for field_name, has_words in found
+            if not has_words
+        ]
         if number in ISSUES_FORMAT_EXCEPTIONS and fields[1:3] == ["원인", "원인"]:
             del fields[2]
         for field_name in ISSUE_FIELDS:

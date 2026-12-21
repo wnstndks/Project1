@@ -107,7 +107,7 @@ describe('policy field names', () => {
   it('names the policy fields in plain words, with the server name of the stop-loss limit', () => {
     expect(POLICY_LABELS_KO.max_position_weight_pct).toBe('한 종목 최대 비중 (%)')
     expect(POLICY_LABELS_KO.max_crypto_weight_pct).toBe('코인 전체 최대 비중 (%)')
-    expect(POLICY_LABELS_KO.max_total_risk_pct).toBe('손절선 손실 한도 (전체의 %)')
+    expect(POLICY_LABELS_KO.max_total_risk_pct).toBe('손절선 손실 한도 (현금을 뺀 가진 종목의 %)')
     for (const label of Object.values(POLICY_LABELS_KO)) expect(label).not.toMatch(/%p|봉|창|총자산/)
   })
 })
@@ -131,7 +131,7 @@ describe('rebalancing and month review wording', () => {
   it('says 줄이기/늘리기 with the amount and rough quantity, and why a buy is blocked', () => {
     expect(rebalanceActionPhrase(order)).toBe('줄이기 1,500만원 · 약 37.5주')
     const buy: CoachOrder = { ...order, symbol: 'BBB-USD', side: 'buy', status: 'clipped', allowed_krw: 2_500_000, reasons: ['max_order_fraction'], labels: ['한 번에 살 수 있는 최대 금액'], approx_qty: 0.0123 }
-    expect(rebalanceActionPhrase(buy)).toBe('늘리기 250만원 · 약 0.0123개 (요청 1,500만원 중)')
+    expect(rebalanceActionPhrase(buy)).toBe('늘리기 250만원 · 약 0.0123개 (목표까지 1,500만원 중)')
     const blocked: CoachOrder = { ...buy, status: 'rejected', allowed_krw: 0, reasons: ['cash'], labels: ['현금 부족'], approx_qty: 0 }
     expect(rebalanceActionPhrase(blocked)).toBe('늘리기 막힘 (현금 부족)')
   })

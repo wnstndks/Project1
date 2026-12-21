@@ -1026,11 +1026,17 @@ EXC_TEXT_ALLOWED: dict[str, str] = {
     ),
     "services/events.py:EventService._fetch": "stored `event_syncs.error`, never shown as is",
     "services/forecasts.py:ForecastTraining.start.run": "training job state for the operator",
-    "services/news.py:NewsService.sync": (
-        "sync warnings of the interactive news sync (data engineer's area; not reviewed here)"
-    ),
     "services/fundamentals.py:FundamentalsService._fetch": "stored error column (fundamentals)",
     "services/predictions.py:TrainingJobs.start.run": "training job state for the operator",
+    # Helpers that are handed the exception.
+    "services/congress.py:_short": "stored `congress_docs` / `congress_syncs` error column",
+    "services/gurus.py:_short": "stored `guru_syncs.error`",
+    "services/news.py:_Refreshes.note_failure": (
+        "goes out in `NewsOut.warnings`; the news card only counts them and words them itself"
+    ),
+    "services/rules.py:_settings_problem_ko": (
+        "only searched for whose rule it is; the sentence is SETTINGS_INVALID_KO"
+    ),
 }
 
 
@@ -1046,9 +1052,19 @@ def _exc_text_uses() -> dict[str, list[int]]:
 
 def _exc_text_in(rel: str, source: str) -> dict[str, list[int]]:
     """`rel:function` → lines in `source` where a caught exception (the `as` name of an
-    enclosing `except`) is turned into text: `str(x)`/`repr(x)`, `f"{x}"`, `.format(x)`.
+    enclosing `except`, or a parameter annotated as one: a helper it is handed to) is turned
+    into text: `str(x)`/`repr(x)`, `f"{x}"`, `.format(x)`.
     A log call passing the exception as an argument (`log.warning("%s", exc)`) is not text."""
     found: dict[str, list[int]] = {}
+
+    def handed(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> frozenset[str]:
+        args = (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs)
+        return frozenset(
+            a.arg
+            for a in args
+            if a.annotation is not None
+            and re.search(r"(Exception|Error)\b", ast.unparse(a.annotation))
+        )
 
     def as_text(node: ast.AST, caught: frozenset[str]) -> bool:
         def is_caught(x: ast.AST) -> bool:
@@ -1064,6 +1080,8 @@ def _exc_text_in(rel: str, source: str) -> dict[str, list[int]]:
     def visit(node: ast.AST, qual: tuple[str, ...], caught: frozenset[str]) -> None:
         if isinstance(node, ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
             qual = (*qual, node.name)
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            caught = caught | handed(node)
         if isinstance(node, ast.ExceptHandler) and node.name:
             caught = caught | {node.name}
         if as_text(node, caught):
@@ -1112,3 +1130,25 @@ def test_the_exception_text_check_catches_the_learn_shape():
     assert _exc_text_in("services/y.py", other) == {"services/y.py:run": [6]}
     # The fixed learn caveat chooses a Korean sentence: nothing collected there any more.
     assert not any(k.startswith("services/learn.py:") for k in _exc_text_uses())
+
+
+def test_the_exception_text_check_sees_a_helper_that_is_handed_the_exception():
+    """`services/news.py` moved its text into `note_failure(…, exc)` and dropped out of sight."""
+    source = (
+        "class Memory:\n"
+        "    def note(self, name: str, exc: Exception) -> None:\n"
+        "        self.failed[name] = str(exc) or type(exc).__name__\n"
+        "def short(error: 'NewsDataError | None', *, limit: int) -> str:\n"
+        "    return f'{error}'[:limit]\n"
+        "def plain(text: str) -> str:\n"
+        "    return str(text)\n"
+        "def run():\n"
+        "    try:\n"
+        "        go()\n"
+        "    except OSError as err:\n"
+        "        Memory().note('x', err)\n"
+    )
+    assert _exc_text_in("services/z.py", source) == {
+        "services/z.py:Memory.note": [3],
+        "services/z.py:short": [5],
+    }

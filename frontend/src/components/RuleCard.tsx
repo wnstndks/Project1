@@ -21,6 +21,7 @@ import {
   PROB_FOLD_KO,
   PROB_NO_EDGE_KO,
   probPhrase,
+  riskSharePhrase,
   ruleChip,
   ruleProblemLine,
   ruleCardTitle,
@@ -195,8 +196,11 @@ function RuleCardBody({ data, symbol, fx, std, forecastTrusted }: {
               <>
                 약 {riskKrw !== undefined ? formatKrwShort(riskKrw) : inPos(levels.risk_amount)}
                 {check.risk_pct_equity !== null && (
-                  // Home's name for the whole (plan N principle 2, ISSUE-106): "총 자산", never "총자산".
-                  <span className="ml-1.5 text-[13px] font-normal text-muted">총 자산의 {check.risk_pct_equity.toFixed(1)}%</span>
+                  // Home's name for the whole (ISSUE-106); with cash written down the holdings alone
+                  // are named, because the weight on this card then counts that cash (ISSUE-125).
+                  <span className="ml-1.5 text-[13px] font-normal text-muted">
+                    {riskSharePhrase(check.risk_pct_equity, check.weight_includes_cash)}
+                  </span>
                 )}
               </>
             )

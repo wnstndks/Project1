@@ -194,7 +194,7 @@ describe('"지금 확인할 것" rows', () => {
     expect(stopEntryDetail({ ...check, currency: 'KRW', price: 90000, levels: { cut_price: 92000 } })).toBe('현재가 90,000원 · 손절선 92,000원')
     expect(trendEntryDetail(check)).toBe('현재가 $90.00')
     // Each fired condition with its own figures (ISSUE-118).
-    const high = '고점 기준: 최근 60거래일 중 가장 높았던 값 $112.50보다 20.0% 내려왔어요(손절선 −15%)'
+    const high = '최근 고점 기준: 최근 60거래일 중 가장 높았던 값 $112.50보다 20.0% 내려왔어요(손절선 −15%)'
     expect(trendEntryLines({ ...check, triggers: [{ code: 'below_ma' }] })).toEqual(['60일 평균 가격 $95.00'])
     expect(trendEntryLines({ ...check, triggers: [{ code: 'trailing_stop', detail: high }] })).toEqual([high])
     expect(trendEntryLines({ ...check, triggers: [{ code: 'trailing_stop' }] })).toEqual(['최근 고점 $112.50'])
@@ -302,6 +302,24 @@ describe('"지금 확인할 것" rows', () => {
       '현금까지 넣은 전체의 27% · 최대 20%',
       '현금까지 넣은 전체의 45% · 최대 30%',
     ])
+  })
+
+  it('name the holdings alone where the cash is not counted: the stop total, and classes with no cash target (ISSUE-125)', () => {
+    const cls = violation({ code: 'class_drift', subject: 'stock', value: 90, limit: 70 })
+    const total = violation({ code: 'total_risk_over_cap', subject: null, value: 12.5, limit: 10 })
+    expect(text(coachAttentionItem([total], mine, { withCash: true })!)).toBe(
+      '가진 종목이 모두 손절선까지 내려가면 현금을 뺀 가진 종목의 12.5%를 잃어요. 내 기준은 최대 10%예요.',
+    )
+    expect(text(coachAttentionItem([cls], mine, { withCash: true })!)).toBe('가진 종목 안에서 주식이 90%예요. 내가 정한 주식 목표는 70%예요.')
+    expect(text(coachAttentionItem([cls], mine, { withCash: true, cashTarget: true })!)).toBe(
+      '주식이 현금까지 넣은 전체의 90%예요. 내가 정한 주식 목표는 70%예요.',
+    )
+    expect(coachAttentionItem([cls, total], mine, { withCash: true })!.entries!.map((e) => e.detail)).toEqual([
+      '가진 종목 안에서 90% · 목표 70%',
+      '현금을 뺀 가진 종목의 12.5% · 최대 10%',
+    ])
+    // Without cash written down the words stay as they were, cash target or not.
+    expect(text(coachAttentionItem([cls], mine, { cashTarget: true })!)).toContain('주식이 전체의 90%예요.')
   })
 
   it('name the suspicious costs', () => {

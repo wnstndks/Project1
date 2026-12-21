@@ -5,7 +5,7 @@ Both are official APIs; nothing here scrapes web pages.
 
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 
@@ -17,6 +17,14 @@ FINNHUB_URL = "https://finnhub.io/api/v1"
 
 class NewsDataError(Exception):
     """A news source failed or is unavailable."""
+
+    # What GDELT did answer before it failed: days with a tone and no volume.
+    partial: "Sequence[GdeltDay]" = ()
+
+
+class NewsSourceDown(NewsDataError):
+    """The source itself is not answering or refuses this client (no connection, a rate
+    limit, a server error), so asking it about another symbol now would fail as well."""
 
 
 @dataclass(frozen=True)
@@ -61,7 +69,11 @@ def _daily(points: list[dict], mode: str) -> dict[date, dict]:
 
 
 class GdeltClient:
-    """GDELT DOC 2.0 timelines. GDELT allows one request every 5 seconds per client."""
+    """GDELT DOC 2.0 timelines. GDELT allows one request every 5 seconds per client.
+
+    The interval is kept from the end of the previous answer, not only from its start: GDELT
+    can hold a request for 12 to 20 seconds, and one sent right after such an answer had its
+    connection dropped (measured 2026-12-11, ISSUE-135)."""
 
     MIN_INTERVAL = 6.0
     _lock = threading.Lock()
@@ -78,9 +90,16 @@ class GdeltClient:
         self.clock = clock
 
     def daily(self, query: str, start: date, end: date, attempts: int = 4) -> list[GdeltDay]:
-        """`attempts` > 1 waits and retries on rate limits (for background collection only)."""
+        """`attempts` > 1 waits and retries on rate limits (for background collection only).
+
+        Two requests: when the second (the volume) fails, the error carries the tones the
+        first one brought as `partial`."""
         tone = self._timeline(query, "timelinetone", start, end, attempts)
-        volume = self._timeline(query, "timelinevolraw", start, end, attempts)
+        try:
+            volume = self._timeline(query, "timelinevolraw", start, end, attempts)
+        except NewsDataError as exc:
+            exc.partial = [GdeltDay(d, tone[d]["value"], None, None) for d in sorted(tone)]
+            raise
         days = sorted(set(tone) | set(volume))
         return [
             GdeltDay(
@@ -108,17 +127,21 @@ class GdeltClient:
             try:
                 res = self.http.get(GDELT_URL, params=params)
             except httpx.HTTPError as exc:
-                raise NewsDataError(f"GDELT request failed: {exc}") from exc
+                raise NewsSourceDown(f"GDELT request failed: {exc}") from exc
+            finally:
+                with GdeltClient._lock:
+                    GdeltClient._last_request = self.clock()
             if res.status_code == 429:
                 if attempt + 1 < attempts:
                     self.sleep(10 * (attempt + 1))
                 continue
             # GDELT answers some query errors ("phrase is too short") with 200 + plain text.
             if res.status_code != 200 or not res.text.lstrip().startswith("{"):
-                raise NewsDataError(f"GDELT error {res.status_code}: {res.text[:120]}")
+                kind = NewsSourceDown if res.status_code >= 500 else NewsDataError
+                raise kind(f"GDELT error {res.status_code}: {res.text[:120]}")
             timeline = res.json().get("timeline") or []
             return _daily(timeline[0]["data"] if timeline else [], mode)
-        raise NewsDataError("GDELT rate limit: try again in a minute")
+        raise NewsSourceDown("GDELT rate limit: try again in a minute")
 
     def _throttle(self) -> None:
         with GdeltClient._lock:
@@ -158,13 +181,14 @@ class FinnhubClient:
         try:
             res = self.http.get(FINNHUB_URL + path, params=params)
         except httpx.HTTPError as exc:
-            raise NewsDataError(f"Finnhub request failed: {exc}") from exc
+            raise NewsSourceDown(f"Finnhub request failed: {exc}") from exc
         if res.status_code == 401:
-            raise NewsDataError("Finnhub API key is invalid. Check AM_FINNHUB_API_KEY")
+            raise NewsSourceDown("Finnhub API key is invalid. Check AM_FINNHUB_API_KEY")
         if res.status_code == 429:
-            raise NewsDataError("Finnhub rate limit reached; try again in a minute")
+            raise NewsSourceDown("Finnhub rate limit reached; try again in a minute")
         if res.status_code != 200:
-            raise NewsDataError(f"Finnhub error {res.status_code}")
+            kind = NewsSourceDown if res.status_code >= 500 else NewsDataError
+            raise kind(f"Finnhub error {res.status_code}")
         return res.json() or []
 
     @staticmethod

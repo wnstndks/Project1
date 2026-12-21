@@ -1456,3 +1456,27 @@ def test_oversizing_total_risk_line_names_the_holdings_it_leaves_out():
     )
     plain = oversizing_evidence(r, Policy(), 12.0, WINDOW, TODAY)
     assert plain.lines[-1].text_ko.startswith("모든 손절선에 닿으면")
+    # ISSUE-125: with cash written down the share names its whole.
+    cash = oversizing_evidence(r, Policy(), 12.0, WINDOW, TODAY, cash_recorded=True)
+    assert cash.lines[-1].text_ko == (
+        "모든 손절선에 닿으면 잃는 돈은 현금을 뺀 가진 종목의 12.0% (손절선 손실 한도 8%)"
+    )
+
+
+def test_oversizing_judges_each_symbol_by_its_own_cap():
+    """ISSUE-131: an index fund at 50% of the money put in is inside its own 80%."""
+    trades = [
+        trade(1, "AAA", "buy", D0, 50, 100, 0, None, fx=1.0),
+        trade(2, "SPY", "buy", D0 + timedelta(days=1), 50, 100, 0, None, fx=1.0),
+        trade(3, "BBB", "buy", D0 + timedelta(days=2), 50, 100, 0, None, fx=1.0),
+    ]
+    r = replay_trades(trades, TODAY)
+    caps = {"SPY": 80.0}
+    e = oversizing_evidence(r, Policy(), None, D0, TODAY, cap_pct_of=lambda s: caps.get(s, 20.0))
+    assert e.lines[0].trade_ids == (3,) and e.lines[0].symbols == ("BBB",)
+    assert e.lines[0].text_ko == (
+        "2번 중 1번은 매수 뒤 그 종목이 투자원금의 20%(지수 ETF는 80%)를 넘었어요"
+    )
+    # One cap for all of them: the line names only that one.
+    one = oversizing_evidence(r, Policy(), None, D0, TODAY, cap_pct_of=lambda s: 20.0)
+    assert one.lines[0].text_ko == "2번 중 2번은 매수 뒤 그 종목이 투자원금의 20%를 넘었어요"

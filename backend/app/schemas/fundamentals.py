@@ -35,8 +35,27 @@ from pydantic import BaseModel
 #   revenue_not_confirmed            there are statement rows and none of them, quarterly or
 #                                    annual, has a revenue: the provider's line is missing or
 #                                    failed its check (banks, insurers, some REITs; ISSUE-120)
+#   eps_from_net_income              the trailing EPS (and the PER over it) is calculated: the
+#                                    last 12 months' net income to common over the average
+#                                    number of shares in that time, because the statement has no
+#                                    EPS line. The reported diluted EPS also counts options and
+#                                    convertibles, so it is usually a little lower (ISSUE-134)
 #   eps_from_provider                the trailing EPS or PER shown is the provider's own figure,
-#                                    not one computed from the income statement (ISSUE-122)
+#                                    not one computed from the income statement (ISSUE-122).
+#                                    Since ISSUE-134 only for figures cached before it whose
+#                                    refresh has failed since; no new lookup gives it
+#   eps_newer_period                 only together with `eps_from_provider`: the EPS / PER given
+#                                    cover the 12 months to `provider_quarter_end`, while sales,
+#                                    margins and the rows end one or two quarters earlier, at
+#                                    `quarterly[0].period_end` (ISSUE-129)
+#   eps_not_confirmed                neither the trailing EPS nor the trailing PER is given: the
+#                                    company reports its net income, but the EPS calculated from
+#                                    the statement failed a check against the same response
+#                                    (share count, net income, revenue per share, the provider's
+#                                    EPS). Never with another `eps_*` code or with
+#                                    `currency_mismatch`, and not for a loss whose EPS is given.
+#                                    A loss whose EPS failed the check can have
+#                                    `per_negative_earnings` as well (ISSUE-134)
 # A note only states what the figures themselves show; it never says why or what to do.
 NoteCode = Literal[
     "per_negative_earnings",
@@ -50,6 +69,9 @@ NoteCode = Literal[
     "currency_mismatch",
     "revenue_not_confirmed",
     "eps_from_provider",
+    "eps_newer_period",
+    "eps_from_net_income",
+    "eps_not_confirmed",
 ]
 
 SOURCE_KO = "Yahoo Finance"
@@ -104,6 +126,9 @@ class FundamentalsOut(BaseModel):
 
     annual: list[StatementRowOut]  # newest first, at most 4
     quarterly: list[StatementRowOut]  # newest first, at most 5
+    # End of the newest quarter the provider's own figures cover, only when it is a later
+    # quarter than `quarterly[0].period_end`; null when both end together or it is not known.
+    provider_quarter_end: date | None
     notes: list[NoteCode]
     source_ko: str
     disclaimer_ko: str

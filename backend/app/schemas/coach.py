@@ -310,6 +310,10 @@ class RebalanceOrderOut(BaseModel):
     status: str  # accepted | clipped | rejected
     reasons: list[str]
     labels: list[str]
+    # One short sentence to print under the row, or None: the sell only brings the symbol (or
+    # coins as a whole) down to the cap (ISSUE-126), or sells it in full for a target of 0% (its
+    # own, or its class's), or the increase is of a symbol under its stop line (ISSUE-132).
+    note_ko: str | None = None
     approx_qty: float | None
     price: float
     currency: str
@@ -499,8 +503,9 @@ class PretradeItemOut(BaseModel):
     status_before: CheckStatus
     effect: CheckEffect
     effect_label_ko: str
-    # Outside the policy before the buy and still after it, without the buy making it
-    # worse: one of the lines `PretradeOut.already_outside` counts.
+    # Outside the policy before the buy and still after it, and known not to be made worse by
+    # the buy: one of the lines `PretradeOut.already_outside` counts. False when `effect` is
+    # "unknown" (ISSUE-128): such a line belongs with what could not be checked.
     already_outside: bool
 
 
@@ -637,9 +642,13 @@ class PretradeOut(BaseModel):
     # Why the room is not given although the cap would bind (ISSUE-097): "below_stop" (the
     # symbol is already under its stop line), "rebalance_reduce" (the rebalance of the same
     # standard reduces it), "class_over" (its asset class is above its target, outside the
-    # band), "crypto_over_cap" (a coin, with coins as a whole over their cap). The screen
-    # shows `room_withheld_ko` (one sentence) where it would show the room. None otherwise.
-    room_withheld: Literal["below_stop", "rebalance_reduce", "class_over", "crypto_over_cap"] | None
+    # band), "crypto_over_cap" (a coin, with coins as a whole over their cap), "cash_under"
+    # (a cash target is set and cash is already under its range). The screen shows
+    # `room_withheld_ko` (one sentence) where it would show the room. None otherwise.
+    room_withheld: (
+        Literal["below_stop", "rebalance_reduce", "class_over", "crypto_over_cap", "cash_under"]
+        | None
+    )
     room_withheld_ko: str | None
     # Which check the room runs into first, and the sentence to print beside the room
     # ("코인 전체 최대 비중에 먼저 닿는 금액이에요"). None when no room is given.

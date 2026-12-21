@@ -2593,3 +2593,15 @@ ISSUE: 062~067을 `ISSUES.md`에 적었다(해결은 담당 팀원).
 - 보지 않은 것: 현금 목표가 양수인 상태의 화면(API·엔진으로만 봄). 전체 관문은 리드 결과를 쓰고 다시 돌리지 않음.
 - 재현: `verify-L10\`의 `a9_api.py`·`a9_engine.py`·`a9_after.py`·`b9_run.py`·`c9_states.py`·`c9_table.py`·`d9_fund.py`·`d9_cache.py`·`e9_inject2.py`·`neg_scan10.py`.
 - 발견: ISSUE-126~133(126·127이 가장 급함).
+
+## ISSUE-126~139 — verifier 10회차 (2026-12-21, 9fb7d8d 이후 변경 전체, 스크래치 verify-r10)
+- 범위: 비중 맞추기 `_settle` 한 경로, `cash_target`, 자산군이 밖에 남는 이유 코드, 0% 자산군, `preset_policy` 현금 우선 분배, 규칙 점검 코인 자리, "현금 적는 칸 열기".
+- 판정: 통과(낮음 3건 ISSUE-140·141·142, 문서 1건(D-042 10 예외 누락)은 리드가 고침).
+- 게이트: pytest 4,427 passed(실패·xfail 0) / ruff check 통과 / ruff format --check 236 files 통과 / shifted_clock +1·+45·+400일 각 4,427 passed, date-independent / tsc -b 0 / vitest 73 files 954 passed / oxlint 0 / build 0 / gen:api 스키마 변화 없음(스크래치 대조) / check:screens /my-standard·/·/pretrade·/portfolio?tab=swing × 390·770 모든 항목 0.
+- 손계산 8장부(지수 ETF SPY, VOO, 여러 코인, 코인 0%·종목 0%, 현금 목표 + 현금 적음/안 적음, 1회 최대 5%): 주문 금액·`rebalance_notes` 문장 모두 손계산과 일치, 현금을 적은 장부의 두 번째 목록 없음, 1회 최대에 걸린 매수만 이어짐.
+- 무작위 11,000장부(verifier 자신의 코드): 빌림·한도 초과·현금 목표 아래 매수·현금 목표 없이 현금 사용·거짓 "다음에 이어서"·거짓 "최대 비중까지만"·거짓 `no_money`/`small` 0. 두 번째 목록은 알려진 예외(현금 목표 + 현금 안 적음)와 잘린 매수 이어짐 말고는 허용 오차 0의 수백 원 찌꺼기 2건뿐(ISSUE-140).
+- 같은 장부 API 대조 262장부(TestClient, Fake, `pin_service_clocks`): 사기 전 확인·진단·비중 맞추기·규칙 점검·이번 주·배우기 `class_drift`·용어 카드의 최대 비중·판정 일치, 기준 안인데 보류 0, 코인 합 ≥ 상한일 때만 `max_crypto_weight`, 따른 뒤 한도 초과 0.
+- 실제 앱(읽기 GET만): coach/rebalance·presets·policy, rules/check, coach/diagnosis 200, 영어 문장 없음. /my-standard 390px 비중 맞추기 접기를 열어 "현금 적는 칸 열기" 1개, 누르면 세부 조정이 열리고 현금 칸에 초점, 금지어 0, 고지 1번.
+- 보지 않은 것: 현금을 적은 실제 상태에서 버튼이 숨는 것(시험 `MyStandard.test.tsx`로만), 비중 맞추기 접기는 390px 한 너비만.
+- 재현: `verify-r10\`의 `h_books.py`·`r_books*.py`·`r10_api.py 250 21`·`live_std2.mjs`. 게이트 명령은 CLAUDE.md 그대로.
+- 발견: ISSUE-140(허용 오차 0 찌꺼기 문장), ISSUE-141(규칙 점검 `add_cap_krw`가 API에서 늘 비어 138(b)가 순수 함수에만 있음), ISSUE-142(현금 목표 100% 성향 → 전부 줄이기).

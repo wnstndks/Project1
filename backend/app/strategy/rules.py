@@ -27,7 +27,7 @@ Labels: `RuleCheck.label_ko` names the review by the fact that fired, in plain w
 screen names one stop line (`Levels.cut_price`, the higher of the average-cost and the
 recent-high stop), so: "손절선 아래" when the price is at or under that line while under
 the average cost (`RuleCheck.below_stop`, whichever basis set the line; `stop_basis` says
-which, and the trigger detail starts with "평균단가 기준:" or "고점 기준:"), "고점에서
+which, and the trigger detail starts with "평균단가 기준:" or "최근 고점 기준:"), "고점에서
 내려옴" (the trailing stop hit while in profit), "60일 평균 아래" (only the moving-average
 condition). Trigger labels follow the same words. `chip_ko` is "팔지 다시 볼 때" for every
 sell review: a moment to look again, never "sell". `STATUS_LABELS` stays for compatibility
@@ -45,7 +45,15 @@ import pandas as pd
 
 from app.forecast.panel import AssetClass
 from app.strategy.caps import PCT_TOL, LimitStatus, limit_status
-from app.strategy.risk import EPS, INDEX_FUNDS, Book, Order, RiskLimits, check_order
+from app.strategy.risk import (
+    EPS,
+    INDEX_FUNDS,
+    MIN_ORDER_SHARE,
+    Book,
+    Order,
+    RiskLimits,
+    check_order,
+)
 
 if TYPE_CHECKING:
     from app.config import Settings
@@ -74,9 +82,10 @@ BELOW_MA_LABEL_KO = "{ma}일 평균 아래"
 # "일" for a coin (`day_unit_ko`).
 BELOW_MA_DETAIL_KO = "{ma}일 평균 가격 아래로 {run}{unit}째예요 ({need}{unit} 이어지면 알려요)"
 # Which of the two stop lines is the one stop line (`Levels.cut_price`, the higher one):
-# `RuleCheck.stop_basis` and the prefix of the stop triggers' detail.
+# `RuleCheck.stop_basis` and the prefix of the stop triggers' detail. The same names as the
+# before-buy check's `coach.STOP_BASIS_NAMES_KO` (ISSUE-125).
 StopBasisName = Literal["avg_cost", "trailing"]
-STOP_BASIS_LABELS_KO: dict[str, str] = {"avg_cost": "평균단가 기준", "trailing": "고점 기준"}
+STOP_BASIS_LABELS_KO: dict[str, str] = {"avg_cost": "평균단가 기준", "trailing": "최근 고점 기준"}
 # A count of daily closes: "거래일" for a stock, "일" for a coin (it trades every day). The
 # same words as `coach.DAY_UNIT_KO`; kept here so the rule check does not import the coach.
 DAY_UNIT_KO: dict[str, str] = {"stock": "거래일", "crypto": "일"}
@@ -93,12 +102,16 @@ BLOCK_LABELS: dict[str, str] = {
     "kill_switch": "킬스위치 발동 중",
     "max_position_weight": "한 종목 최대 비중",
     "max_index_fund_weight": "지수 ETF 최대 비중",
+    # The coins together (the standard's crypto cap, ISSUE-137).
+    "max_crypto_weight": "코인 전체 최대 비중",
     # The per-order cap applies to buys only (`risk.check_order`).
     "max_order_fraction": "한 번에 살 수 있는 최대 금액",
     "max_order_krw": "한 번에 살 수 있는 최대 금액(원화로 정한 값)",
     "cash": "현금 부족",
     # The coach's rebalance without a cash target (ISSUE-109): the written-down cash stays.
     "cash_kept": "적어 둔 현금은 그대로 두고 판 돈 안에서만",
+    # And with one (ISSUE-138 d): no buy takes cash under its target.
+    "cash_target": "현금은 목표 비중만큼 남겨 두고",
     "invalid_book": "계좌 상태를 읽을 수 없음",
     "invalid_notional": "주문 금액을 계산할 수 없음",
 }
@@ -416,6 +429,11 @@ class LimitState:
     kill_switch_reason: str | None = None
     book: Book | None = None
     cash_recorded: bool = False
+    # All coins together, percent of the same whole as `PositionView.weight_pct`, and the
+    # standard's "코인 전체 최대 비중" (the coach's crypto cap, not a `RiskLimits` field, so paper
+    # trading is untouched). None: not known, no coin reason is given.
+    crypto_weight_pct: float | None = None
+    max_crypto_weight_pct: float | None = None
 
 
 # --- outputs --------------------------------------------------------------------------
@@ -623,21 +641,27 @@ def blocked_reasons(
     """Why one buy of `position.symbol` would not pass the limits now, and the largest buy
     allowed (KRW) when a book is known.
 
-    The weight test asks whether one more order of the per-order cap would take the symbol
-    past its cap, not whether it is at the cap already; otherwise a position at 19.9% would
-    still read as a buy candidate. With a book, `risk.check_order` runs with the per-order
-    cap as the requested size, so the reasons are exactly those paper trading would give.
+    The weight is a reason only when there is no room left under the cap (at it or over it,
+    the verdict of `cap_status`), as in the before-buy check (ISSUE-127): a position at 19.3%
+    of 20% is inside, so a smaller buy is allowed. With less room than one order of the
+    per-order cap, the buy is cut to the room. With a book, `risk.check_order` runs with the
+    per-order cap as the requested size and does that cut; its notional is the amount. Without
+    a book no amount is given at all (`weight_room_pt` is the room as a share).
     """
     risk = limits.limits
     out: list[str] = []
     if limits.kill_switch_tripped:
         out.append("kill_switch")
     cap_code = "max_index_fund_weight" if position.symbol in INDEX_FUNDS else "max_position_weight"
-    order_weight = risk.max_order_fraction
-    if limits.book is not None and risk.max_order_krw is not None and limits.book.equity > 0:
-        order_weight = min(order_weight, risk.max_order_krw / limits.book.equity)
-    if position.weight_pct / 100.0 + order_weight > risk.symbol_cap(position.symbol) + EPS:
+    cap = risk.symbol_cap(position.symbol)
+    if weight_room_pt(position, limits) <= PCT_TOL:
         out.append(cap_code)
+    coin_room = crypto_room_pt(limits) if position.asset_class == "crypto" else None
+    if coin_room is not None and coin_room <= PCT_TOL:
+        # Coins together at or over their cap, the same verdict as the symbol cap's: the
+        # before-buy check gives no room either.
+        out.append("max_crypto_weight")
+        return tuple(out), None
     add_cap: float | None = None
     if limits.book is not None:
         equity = limits.book.equity
@@ -646,10 +670,27 @@ def blocked_reasons(
             notional = min(notional, risk.max_order_krw)
         decision = check_order(Order(position.symbol, "buy", notional), limits.book, risk)
         if decision.status == "rejected":
-            out.extend(r for r in decision.reasons if r not in out)
+            # `check_order` also lists the limits that only cut the order before another one
+            # (no cash) refused it: the weight is a reason only when the book has no room.
+            held = limits.book.positions.get(position.symbol, 0.0)
+            cut_only = cap * equity - held > MIN_ORDER_SHARE * equity
+            out.extend(
+                r for r in decision.reasons if r not in out and not (r == cap_code and cut_only)
+            )
         else:
             add_cap = decision.notional
+            if coin_room is not None:
+                # The smaller of the symbol's room and the coins', as the before-buy check.
+                add_cap = min(add_cap, coin_room / 100 * equity)
     return tuple(out), add_cap
+
+
+def crypto_room_pt(limits: LimitState) -> float | None:
+    """Percentage points all coins together may still add before the coins' cap (negative
+    when over); None when the coins' weight or cap is not known."""
+    if limits.crypto_weight_pct is None or limits.max_crypto_weight_pct is None:
+        return None
+    return limits.max_crypto_weight_pct - limits.crypto_weight_pct
 
 
 def weight_room_pt(position: PositionView, limits: LimitState) -> float:
@@ -904,8 +945,11 @@ def evaluate(
                 RuleTrigger(
                     "risk_over_limit",
                     "손절선 손실이 한도 넘음",
-                    f"손절선에 닿으면 잃는 돈이 전체의 {risk_pct:.1f}%로 한도 "
-                    f"{settings.max_risk_pct:g}%를 넘어요",
+                    # A share of the holdings alone: with written-down cash "전체" elsewhere
+                    # on this card has that cash in it (ISSUE-125).
+                    "손절선에 닿으면 잃는 돈이 "
+                    f"{'현금을 뺀 가진 종목' if position.includes_cash else '전체'}의 "
+                    f"{risk_pct:.1f}%로 한도 {settings.max_risk_pct:g}%를 넘어요",
                     "info",
                 )
             )

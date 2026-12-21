@@ -20,8 +20,10 @@ import {
   NO_STATEMENT_KO,
   NOTE_TEXT_KO,
   OPERATING_LOSS_SHORT_KO,
+  periodLine,
   profileLine,
-  REVENUE_UNCONFIRMED_SHORT_KO,
+  EPS_ONLY_NOT_CONFIRMED_KO,
+  UNCONFIRMED_SHORT_KO,
   SECTION_TITLES_KO,
   sourceLine,
   STALE_LABEL_KO,
@@ -58,7 +60,8 @@ const fixed = [
   OPERATING_LOSS_SHORT_KO,
   NO_OPERATING_INCOME_SHORT_KO,
   ZERO_REVENUE_SHORT_KO,
-  REVENUE_UNCONFIRMED_SHORT_KO,
+  UNCONFIRMED_SHORT_KO,
+  EPS_ONLY_NOT_CONFIRMED_KO,
   ...Object.values(METRICS_KO).flatMap((m) => [m.label, m.meaning]),
   ...Object.values(SECTION_TITLES_KO),
   ...Object.values(NOTE_TEXT_KO),
@@ -88,6 +91,7 @@ const generated = [
     sourceLine(d),
     sourceLine({ ...d, stale: true }),
     profileLine(d),
+    periodLine({ ...d, provider_quarter_end: '2026-09-30', notes: ['eps_from_provider', 'eps_newer_period'] }) ?? '',
   ]),
   ...heldRows([AAA, LOSS, OP_LOSS, BANK, { ...BANK, notes: ['zero_revenue_quarter'] }, ADR, FAILED]).flatMap((r) =>
     r.cells.flatMap((c) => [c.label, c.value]),
@@ -168,8 +172,9 @@ describe('fundamentals wording', () => {
       expect(NOTE_TEXT_KO[code]).toBe(`${period} 순이익이 영업이익보다 커요. 순이익에는 영업 외 손익이 더해져 있어요.`)
       expect(NOTE_TEXT_KO[code]).not.toMatch(/때문|덕분|일회성|주의/)
     }
-    // Every note code the API can send has a text (the ADR one is a card-level line).
-    expect(Object.keys(NOTE_TEXT_KO)).toHaveLength(10)
+    // Every note code the API can send has a text (the ADR one is a card-level line, and
+    // `eps_newer_period` is worded by `periodLine`).
+    expect(Object.keys(NOTE_TEXT_KO)).toHaveLength(12)
     expect(UNSUPPORTED_KO).toBe('재무제표가 없는 자산이에요 (코인·ETF 등).')
     expect(STALE_LABEL_KO).toBe('마지막으로 받은 값')
   })
@@ -194,5 +199,39 @@ describe('fundamentals wording', () => {
     expect(cardNotes(d)).toEqual([])
     expect(metricSections(d)).toEqual(metricSections(AAA))
     expect(heldRows([d])).toEqual(heldRows([AAA]))
+  })
+
+  it('says until when the figures run, once, and which ones run later (ISSUE-129)', () => {
+    const base = "'최근 분기'는 2026년 6월에 끝난 분기, '최근 12개월'은 그때까지 12개월이에요."
+    expect(periodLine(AAA)).toBe(base)
+    const later = { ...AAA, provider_quarter_end: '2026-09-30' }
+    expect(periodLine(later)).toBe(`${base} 이익 성장률·ROE만 2026년 9월까지의 값이에요.`)
+    // Figures kept from before: the EPS and the PER are the provider's, to the later quarter too.
+    expect(periodLine({ ...later, notes: ['eps_from_provider', 'eps_newer_period'] })).toBe(
+      `${base} 이익 성장률·ROE·EPS·PER만 2026년 9월까지의 값이에요.`,
+    )
+    // No quarterly rows: no date to name, so nothing is said.
+    expect(periodLine({ ...later, quarterly: [] })).toBeUndefined()
+  })
+
+  it('says how the EPS was calculated, or why it is blank, and invents no reason (ISSUE-134)', () => {
+    expect(epsSourceNote(withNotes(['eps_from_net_income']))).toBe(
+      'EPS·PER은 순이익 ÷ 평균 주식 수로 계산했어요. 회사가 발표하는 EPS는 보통 이보다 조금 낮아요.',
+    )
+    const blank = { eps_trailing: null, per_trailing: null }
+    const failed = { ...withNotes(['eps_not_confirmed']), ...blank }
+    expect(cardNotes(failed)).toEqual(['EPS·PER은 받은 숫자가 서로 맞지 않아 비워 뒀어요.'])
+    expect(epsSourceNote(failed)).toBeUndefined()
+    expect(heldRows([failed])[0].cells[0].value).toBe('– (확인 못 함)')
+    // At a loss too: the PER keeps its own reason, and the card line is about the EPS alone.
+    const loss = { ...withNotes(['per_negative_earnings', 'eps_not_confirmed']), ...blank }
+    expect(cardNotes(loss)).toEqual(['EPS는 받은 숫자가 서로 맞지 않아 비워 뒀어요.'])
+    expect(metricSections(loss)[0].rows.find((r) => r.key === 'per_trailing')?.note).toBe('적자라 PER을 계산할 수 없어요')
+    expect(heldRows([loss])[0].cells[0].value).toBe('– (적자)')
+    // Both blank with no code at all: the dash alone.
+    const silent = { ...AAA, ...blank }
+    expect(cardNotes(silent)).toEqual([])
+    expect(epsSourceNote(silent)).toBeUndefined()
+    expect(heldRows([silent])[0].cells[0].value).toBe('–')
   })
 })

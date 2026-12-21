@@ -26,14 +26,32 @@
 //      손익; a name from the code, never from the ledger). More than one visible element with the
 //      same name fails. Rows of a list are not marked (a list repeats its columns by design); a
 //      deliberate repeat is marked data-figure-echo and not counted (the asset page's 현재가 beside
-//      the average cost, under the headline price).
+//      the average cost, under the headline price);
+//   7. an old name of a screen or figure (src/lib/oldScreenWords.json), in the text or in a
+//      tooltip, spoken name, placeholder, value or image text (ISSUE-133: the source scans miss a
+//      word put together at run time or split by a tag). Text of inline elements is joined as it
+//      reads, closed folds and spoken-only text (sr-only) are read too, text of others is left out
+//      by the same marks as in 5, and a lesson page may use the words its file is exempt for in
+//      backend/tests/old_words.py;
+//   8. text drawn under 13px by its computed size, whatever class or style set it (ISSUE-133),
+//      closed folds included. Left out, as in src/lib/textSize.test.ts: text of a recharts drawing
+//      (axis ticks and labels; its figures are also written beside the chart), the marks ▲▼✕ on
+//      their own, and spoken-only text.
+// A page that has not settled after --wait is loaded once more; one that still has not settled is
+// measured, and fails the run (what was measured was not the finished page). --wait is 30 seconds:
+// the news of an asset page alone takes 12 to 14 when its source limits requests (two requests 6
+// seconds apart), and a second load then queues behind the first. A load over 15 seconds is named.
 // It exits non-zero when a number is cut, something sticks out of its card, a page scrolls
-// sideways, marked rows differ, or check 5 or 6 finds anything. Text that is cut with every digit
-// still showing is listed and counted but does not fail.
+// sideways, marked rows differ, a page never settled, or any of checks 5 to 8 finds anything. Text
+// that is cut with every digit still showing is listed and counted but does not fail.
 //
-// Usage:
+// Not read: what a canvas draws (the candle chart), text that a ::before/::after adds, text shrunk
+// by a transform, and whatever only appears after a click (a fold that draws its content on
+// opening, a chart tooltip, a dialog).
+//
+// Usage (--base also takes a file:///C:/… folder, to try a check on a static page):
 //   node scripts/screen-check.mjs [outDir] [--base http://localhost:5173] [--widths 390,640,770,1024]
-//        [--paths /,/review] [--wait 15000] [--dark] [--usd] [--no-shots] [--scale 1] [--slice 1500]
+//        [--paths /,/review] [--wait 30000] [--dark] [--usd] [--no-shots] [--scale 1] [--slice 1500]
 //   (--slice N saves a page taller than N pixels as numbered pieces instead of one long picture)
 //   npm run check:screens            (all fourteen routes, "사기 전 확인" once more with a result on
 //                                     screen and the other three tabs of "내 돈 자세히", at 390, 640,
@@ -99,7 +117,7 @@ const FIXTURE_WIDTHS = [360, 390, 430]
 // --- arguments -------------------------------------------------------------------------------------
 
 function parseArgs(argv) {
-  const opts = { outDir: undefined, base: 'http://localhost:5173', widths: undefined, paths: undefined, wait: 15000, dark: false, usd: false, shots: true, scale: 1, slice: 0 }
+  const opts = { outDir: undefined, base: 'http://localhost:5173', widths: undefined, paths: undefined, wait: 30000, dark: false, usd: false, shots: true, scale: 1, slice: 0 }
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i]
     const value = () => {
@@ -307,6 +325,8 @@ const FILE_PATH_PATTERNS = [
 ]
 /** Attributes whose words reach the reader too (a placeholder, a typed value, a tooltip, a spoken name). */
 const READ_ATTRIBUTES = ['placeholder', 'value', 'title', 'aria-label', 'alt']
+/** Text written by others and shown as it is: data, not the app's own words. */
+const DATA_TEXT = '[data-company-name], [data-external-text]'
 
 /**
  * The probe. It returns numbers, tag names and class names only (never text), so nothing from
@@ -464,7 +484,7 @@ const PROBE = `(() => {
   // two counts only. An element of ours with their name in one attribute only (a company in a
   // tooltip or a checkbox's spoken name) lists that attribute in data-external-attr="title": its
   // own words and its other attributes are still read (ISSUE-116).
-  const DATA_TEXT = '[data-company-name], [data-external-text]'
+  const DATA_TEXT = ${JSON.stringify(DATA_TEXT)}
   const withoutData = document.body.cloneNode(true)
   for (const el of withoutData.querySelectorAll(DATA_TEXT)) el.remove()
   // The words a reader meets outside the text too (ISSUE-095): a placeholder, a typed or preset
@@ -527,7 +547,159 @@ const PROBE = `(() => {
   })
 })()`
 
+/** Text a reader needs is at least this big (CLAUDE.md). */
+const MIN_TEXT_PX = 13
+
+/** Old names of screens and figures with the name to use now: the list both source scans use. */
+const OLD_NAMES = JSON.parse(readFileSync(join(REPO_ROOT, 'frontend', 'src', 'lib', 'oldScreenWords.json'), 'utf8')).words
+
+/**
+ * Lesson id → the old words its page may use. Read from the server test's own list (`EXEMPT` in
+ * backend/tests/old_words.py), so there is no second list to keep in step. An entry this does not
+ * recognise exempts nothing: the page then fails, it does not pass.
+ */
+function lessonExemptions() {
+  const file = join(REPO_ROOT, 'backend', 'tests', 'old_words.py')
+  const out = new Map()
+  if (!existsSync(file)) return out
+  for (const [, id, word] of readFileSync(file, 'utf8').matchAll(/\("learn\/content\/(\w+)\.py",\s*"([^"]+)"\)\s*:/g)) {
+    out.set(id, [...(out.get(id) ?? []), word])
+  }
+  return out
+}
+
+/**
+ * Checks 7 and 8, sent to the page as source text (so it may use nothing from this file). Walks the
+ * drawn tree once. Returns tag and class names, sizes and words of the fixed list, never the text.
+ */
+function readDrawnText({ names, dataText, attributes, minPx }) {
+  const describe = (el) => {
+    const cls = (el.className?.baseVal ?? el.className ?? '').toString().replace(/\s+/g, ' ').trim().slice(0, 90)
+    return el.tagName.toLowerCase() + (cls ? ' .' + cls.split(' ').slice(0, 6).join('.') : '')
+  }
+  const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const patterns = names.map(({ old, now }) => ({ old, now, re: new RegExp(old.trim().split(/\s+/).map(escape).join('\\s+'), 'g') }))
+  // Characters that draw nothing must not hide a word: zero-width ones and the soft hyphen.
+  const plain = (s) => s.replace(/​|‌|‍|⁠|﻿|­/g, '').normalize('NFC')
+
+  const oldNames = []
+  const look = (text, where, elementAt) => {
+    for (const { old, now, re } of patterns) {
+      for (const m of text.matchAll(re)) oldNames.push({ el: elementAt(m.index), where, old, now })
+    }
+  }
+  // One run of text that reads as one line: the pieces of inline neighbours, each with its element.
+  const flush = (run) => {
+    if (run.text) look(run.text, 'text', (i) => describe(run.pieces.findLast((p) => p.at <= i).el))
+    run.text = ''
+    run.pieces = []
+  }
+  const add = (run, text, el) => {
+    if (!text) return
+    run.pieces.push({ at: run.text.length, el })
+    run.text += text
+  }
+
+  const small = new Map()
+  const size = (el, style) => {
+    const px = parseFloat(style.fontSize)
+    if (px >= minPx - 0.01) return
+    const key = `${describe(el)}|${px}`
+    small.set(key, { el: describe(el), px: Math.round(px * 100) / 100, count: (small.get(key)?.count ?? 0) + 1 })
+  }
+
+  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'TEXTAREA', 'DEFS'])
+  const NOT_TEXT_INPUT = new Set(['hidden', 'checkbox', 'radio', 'range', 'file', 'color', 'image'])
+  const walk = (el, style, run, inherited) => {
+    const box = el.getBoundingClientRect()
+    const tag = el.tagName.toUpperCase()
+    const theirs = inherited.theirs || el.matches(dataText)
+    // Read aloud only (sr-only, or the title of a drawing): words count, the size does not.
+    const clipped = style.position === 'absolute' && style.overflowX === 'hidden' && box.width <= 1 && box.height <= 1
+    const spoken = inherited.spoken || tag === 'TITLE' || tag === 'DESC' || clipped
+    const shown = style.visibility !== 'hidden' && style.visibility !== 'collapse'
+
+    if (!theirs) {
+      const external = (el.getAttribute('data-external-attr') || '').split(' ')
+      for (const a of attributes) {
+        if (external.includes(a)) continue
+        const v = a === 'value' && typeof el.value === 'string' ? el.value : el.getAttribute(a)
+        if (v) look(plain(v), a, () => describe(el))
+      }
+    }
+    const typed = (tag === 'INPUT' && !NOT_TEXT_INPUT.has(el.type)) || tag === 'TEXTAREA'
+    if (typed && shown && !spoken && (el.value || el.getAttribute('placeholder'))) size(el, style)
+    if (SKIP.has(tag)) return
+
+    const chartText = el.closest('.recharts-wrapper') !== null && el.closest('svg') !== null
+    let sized = false
+    for (const node of el.childNodes) {
+      if (node.nodeType === 3) {
+        if (!shown || !node.nodeValue.trim()) {
+          // Blank text between inline elements is still the space between two words.
+          if (shown && node.nodeValue) add(run, ' ', el)
+          continue
+        }
+        // Words of others stand in the line as one mark, so nothing joins across them.
+        add(run, theirs ? '\u0001' : plain(node.nodeValue), el)
+        if (!sized && !spoken && !chartText && !/^[\s▲▼✕]+$/.test(node.nodeValue)) {
+          size(el, style)
+          sized = true
+        }
+      } else if (node.nodeType === 1) {
+        const s = getComputedStyle(node)
+        // recharts keeps a span far above the page to measure its labels in: nobody sees it.
+        if (s.display === 'none' || node.id === 'recharts_measurement_span') continue
+        const next = { theirs, spoken }
+        if (node.tagName === 'BR') add(run, '\n', el)
+        else if (s.position === 'absolute' || s.position === 'fixed' || s.float !== 'none') {
+          // Out of the line: read on its own, and the line around it goes on.
+          const own = { text: '', pieces: [] }
+          walk(node, s, own, next)
+          flush(own)
+        } else if (s.display.startsWith('inline') || s.display === 'contents' || s.display.startsWith('ruby')) walk(node, s, run, next)
+        else {
+          flush(run)
+          walk(node, s, run, next)
+          flush(run)
+        }
+      }
+    }
+  }
+  const run = { text: '', pieces: [] }
+  walk(document.body, getComputedStyle(document.body), run, { theirs: false, spoken: false })
+  flush(run)
+  look(plain(document.title), 'the tab title', () => 'title')
+  return { oldNames, smallText: [...small.values()] }
+}
+
 // --- the run -------------------------------------------------------------------------------------------
+
+/**
+ * Opens a page and waits until it has settled (`SETTLED`) or `wait` ms are over. `waitingFor` says
+ * what it was still waiting for, as path starts only: it tells a slow API from a page that never
+ * settles.
+ */
+async function openPage(cdp, url, wait) {
+  cdp.inFlight.clear()
+  const nav = await cdp.send('Page.navigate', { url })
+  // Chrome draws its own error page, which settles at once and is not the app.
+  if (nav.result?.errorText) return { settled: false, waitingFor: `the page did not open (${nav.result.errorText})`, loadMs: 0 }
+  const started = Date.now()
+  const deadline = started + wait
+  let last = -2
+  let same = 0
+  while (Date.now() < deadline && same < 3) {
+    await sleep(300)
+    const now = await cdp.evaluate(SETTLED).catch(() => -1)
+    same = now >= 0 && now === last && cdp.inFlight.size === 0 ? same + 1 : 0
+    last = now
+  }
+  const loadMs = Date.now() - started
+  if (same >= 3) return { settled: true, waitingFor: '', loadMs }
+  const open = [...new Set(cdp.inFlight.values())].slice(0, 6)
+  return { settled: false, loadMs, waitingFor: open.length ? `requests open to ${open.join(', ')}` : 'no request open, but the page kept changing or shows a placeholder' }
+}
 
 /** Fills in the two parameter routes from the running app; returns undefined when it cannot. */
 async function resolvePath(base, route) {
@@ -569,7 +741,7 @@ async function main() {
   mkdirSync(outDir, { recursive: true })
 
   try {
-    await fetch(`${opts.base}/`)
+    if (!opts.base.startsWith('file:')) await fetch(`${opts.base}/`)
   } catch {
     console.error(`Nothing answers at ${opts.base}. Start the app first (npm run dev, backend on 8001).`)
     return 2
@@ -577,6 +749,7 @@ async function main() {
 
   const { proc, wsUrl } = await startChrome(join(outDir, 'chrome-profile'))
   const report = []
+  const exemptions = lessonExemptions()
   try {
     const cdp = await connect(wsUrl)
     await cdp.send('Page.enable')
@@ -598,32 +771,38 @@ async function main() {
       const setWidth = (width) =>
         cdp.send('Emulation.setDeviceMetricsOverride', { width, height: width < 700 ? 844 : 900, deviceScaleFactor: opts.scale, mobile: width < 700 })
       await setWidth(widths[0])
-      cdp.inFlight.clear()
-      await cdp.send('Page.navigate', { url: opts.base + path })
-      const deadline = Date.now() + opts.wait
-      let last = -2
-      let same = 0
-      while (Date.now() < deadline && same < 3) {
+      let { settled, waitingFor, loadMs } = await openPage(cdp, opts.base + path, opts.wait)
+      let loads = 1
+      if (!settled) {
+        // Once more from an empty page: a cold dev server or one slow answer is over by now.
+        console.log(`${route.padEnd(18)} not settled after ${opts.wait}ms (${waitingFor}); loading it once more`)
+        await cdp.send('Page.navigate', { url: 'about:blank' })
         await sleep(300)
-        const now = await cdp.evaluate(SETTLED).catch(() => -1)
-        same = now >= 0 && now === last && cdp.inFlight.size === 0 ? same + 1 : 0
-        last = now
+        ;({ settled, waitingFor, loadMs } = await openPage(cdp, opts.base + path, opts.wait))
+        loads = 2
       }
-      const settled = same >= 3
-      // What it was still waiting for, as path starts only: tells a slow API from a page that never settles.
-      const waitingFor = settled ? [] : [...new Set(cdp.inFlight.values())].slice(0, 6)
+      if (settled && loadMs > 15000) console.log(`${route.padEnd(18)} slow: settled after ${Math.round(loadMs / 1000)} seconds`)
+      const exempt = exemptions.get(path.match(/^\/learn\/(\w+)/)?.[1]) ?? []
+      const drawnText = `JSON.stringify((${readDrawnText})(${JSON.stringify({
+        names: OLD_NAMES.filter(({ old }) => !exempt.includes(old)),
+        dataText: DATA_TEXT,
+        attributes: READ_ATTRIBUTES,
+        minPx: MIN_TEXT_PX,
+      })}))`
 
       for (const width of widths) {
         await setWidth(width)
         // Charts and anything else that measures itself re-lay out after the resize.
         await sleep(500)
         const probe = JSON.parse(await cdp.evaluate(PROBE.replace('__WIDTH__', String(width))))
+        const { oldNames, smallText } = JSON.parse(await cdp.evaluate(drawnText))
+        const smallCount = smallText.reduce((n, t) => n + t.count, 0)
         const numbersCut = probe.cut.filter((c) => c.number).length
         const unevenRows = probe.rows.filter((r) => r.uneven).length
         const rowSpill = probe.rows.filter((r) => r.spill).length
         // More than one "not advice" notice: the frame's footer already says it once (D-040 2nd round).
         const extraNotices = Math.max(0, probe.notices - 1)
-        const entry = { route, ...probe, numbersCut, unevenRows, rowSpill, extraNotices, settled }
+        const entry = { route, ...probe, numbersCut, unevenRows, rowSpill, extraNotices, oldNames, smallText, smallCount, settled, loads, loadMs, waitingFor }
         report.push(entry)
         if (opts.shots) {
           // A fixed bar (the bottom tabs) is painted at the bottom of the window, which in a
@@ -658,16 +837,19 @@ async function main() {
           probe.sourceNameCount ? `PROVIDER OR MODEL NAME x${probe.sourceNameCount} (${probe.sourceNames.join(' | ')})` : '',
           probe.filePaths ? `FILE PATH x${probe.filePaths}` : '',
           probe.repeatedFigures.length ? `SAME FIGURE TWICE (${probe.repeatedFigures.join(' | ')})` : '',
+          oldNames.length ? `OLD NAME x${oldNames.length}` : '',
+          smallCount ? `TEXT UNDER ${MIN_TEXT_PX}PX x${smallCount}` : '',
+          settled ? '' : 'NEVER SETTLED',
         ].filter(Boolean)
         console.log(
           `${route.padEnd(18)} @${String(width).padEnd(5)} height ${String(probe.height).padStart(6)}  sideways ${probe.pageOverflow > 1 ? probe.pageOverflow : 0}` +
             `  cut ${probe.cut.length} (numbers ${numbersCut})  out of card ${probe.stickOut.length}` +
-            `  notices ${probe.notices}${settled ? '' : '  [still loading]'}` +
+            `  notices ${probe.notices}` +
             (flags.length ? `   <-- ${flags.join(', ')}` : ''),
         )
-        if (!settled && width === widths[0]) {
-          console.log(`      still loading after ${opts.wait}ms: ${waitingFor.length ? `requests open to ${waitingFor.join(', ')}` : 'no request open, but the page kept changing or shows a placeholder'}`)
-        }
+        if (!settled && width === widths[0]) console.log(`      not settled after two loads of ${opts.wait}ms: ${waitingFor}`)
+        for (const o of oldNames) console.log(`      old name "${o.old}" (now: ${o.now}) in ${o.where}: ${o.el}`)
+        for (const t of smallText) console.log(`      text at ${t.px}px x${t.count}: ${t.el}`)
         for (const r of probe.rows) {
           const heights = r.uneven ? `${r.shapes} different heights, ${r.min}..${r.max}px` : `all ${r.max}px high`
           console.log(`      rows "${r.group}": ${r.count} rows, ${heights}${r.spill ? `, content up to ${r.spill}px wider than its row` : ''}`)
@@ -701,6 +883,8 @@ async function main() {
     sourceNames: checked.reduce((n, r) => n + (r.sourceNameCount ?? 0), 0),
     filePaths: checked.reduce((n, r) => n + (r.filePaths ?? 0), 0),
     repeatedFigures: checked.filter((r) => (r.repeatedFigures ?? []).length > 0).length,
+    oldNames: checked.reduce((n, r) => n + r.oldNames.length, 0),
+    smallText: checked.reduce((n, r) => n + r.smallCount, 0),
     stillLoading: checked.filter((r) => !r.settled).length,
   }
   writeFileSync(join(outDir, 'report.json'), JSON.stringify({ base: opts.base, jobs: opts.jobs, totals, pages: report }, null, 1))
@@ -719,19 +903,22 @@ async function main() {
       `pages with a second notice ${totals.extraNotices}, setting names ${totals.settingNames}, pages with raw errors ${totals.rawErrors}, ` +
       `ascii minus ${totals.asciiMinus}, provider or model names ${totals.sourceNames}, file paths ${totals.filePaths}, ` +
       `pages with a figure twice ${totals.repeatedFigures}, ` +
-      `other text cut ${totals.textCut - totals.numbersCut}${totals.stillLoading ? `, still loading ${totals.stillLoading}` : ''}`,
+      `old names ${totals.oldNames}, text under ${MIN_TEXT_PX}px ${totals.smallText}, pages never settled ${totals.stillLoading}, ` +
+      `other text cut ${totals.textCut - totals.numbersCut}`,
   )
   console.log(`Captures and report.json: ${outDir}`)
   const failed =
     totals.sideways + totals.numbersCut + totals.outOfCard + totals.unevenRows + totals.rowSpill +
       totals.extraNotices + totals.settingNames + totals.rawErrors + totals.asciiMinus +
-      totals.sourceNames + totals.filePaths + totals.repeatedFigures >
+      totals.sourceNames + totals.filePaths + totals.repeatedFigures + totals.oldNames + totals.smallText +
+      totals.stillLoading >
     0
   console.log(
     failed
       ? 'FAILED: a number is cut, something sticks out of its card, a page scrolls sideways, rows that should match do not, ' +
           'or a page shows a second "not advice" notice, a setting name, raw error text, a negative figure with an ASCII hyphen, ' +
-          'a provider or model name, a file path, or the same named figure twice.'
+          `a provider or model name, a file path, the same named figure twice, an old screen or figure name, text under ${MIN_TEXT_PX}px, ` +
+          'or never finished loading.'
       : 'OK',
   )
   return failed ? 1 : 0

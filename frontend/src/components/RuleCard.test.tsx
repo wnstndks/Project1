@@ -64,7 +64,7 @@ const stock: RuleCheck = {
   below_stop: false,
   stop_basis: 'avg_cost',
   stop_basis_ko: '평균단가 기준',
-  notes: ['현금 기록이 없어 추매 가능 금액을 확인하지 못했습니다'],
+  notes: ['현금 기록이 없어 추가로 살 수 있는 금액을 확인하지 못했어요'],
   as_of: '2026-10-22',
   bars: 40,
   history_error: null,
@@ -113,10 +113,10 @@ const profit: RuleCheck = {
   ...trend,
   symbol: 'EEE',
   label_ko: '고점에서 내려옴',
-  triggers: [{ code: 'trailing_stop', label_ko: '고점에서 내려옴', detail: '최근 60거래일 고점 대비 −21.0% (기준 −20%)', kind: 'cut' }],
+  triggers: [{ code: 'trailing_stop', label_ko: '고점에서 내려옴', detail: '최근 고점 기준: 최근 60거래일 중 가장 높았던 값 $112.50보다 21.0% 내려왔어요(손절선 −20%)', kind: 'cut' }],
   levels: { ...stock.levels, cut_price: 90, cut_loss_price: 85, trailing_high: 112.5, trailing_stop_price: 90 },
   stop_basis: 'trailing',
-  stop_basis_ko: '고점 기준',
+  stop_basis_ko: '최근 고점 기준',
   cut_distance_pct: -10,
 }
 // In a loss and under the stop from the recent high (higher than the average-cost one): the
@@ -128,7 +128,7 @@ const lossUnderHigh: RuleCheck = {
   below_stop: true,
   avg_cost: 120,
   price: 88,
-  triggers: [{ code: 'trailing_stop', label_ko: '손절선 아래', detail: '고점 기준: 최근 60거래일 중 가장 높았던 값 112.5보다 21.8% 내려왔어요(손절선 −20%)', kind: 'cut' }],
+  triggers: [{ code: 'trailing_stop', label_ko: '손절선 아래', detail: '최근 고점 기준: 최근 60거래일 중 가장 높았던 값 $112.50보다 21.8% 내려왔어요(손절선 −20%)', kind: 'cut' }],
   cut_distance_pct: 2.3,
 }
 // Over its one-stock cap: the backend clips the room at 0 and says the excess in its own words.
@@ -149,7 +149,7 @@ const profitUnderHigh: RuleCheck = {
   below_stop: false,
   avg_cost: 100,
   price: 119,
-  triggers: [{ code: 'trailing_stop', label_ko: '고점에서 내려옴', detail: '고점 기준: 최근 60거래일 중 가장 높았던 값 $150.00보다 20.7% 내려왔어요(기준 −20%)', kind: 'cut' }],
+  triggers: [{ code: 'trailing_stop', label_ko: '고점에서 내려옴', detail: '최근 고점 기준: 최근 60거래일 중 가장 높았던 값 $150.00보다 20.7% 내려왔어요(손절선 −20%)', kind: 'cut' }],
   levels: { ...stock.levels, cut_price: 120, cut_loss_price: 85, trailing_high: 150, trailing_stop_price: 120, risk_amount: 0 },
   cut_distance_pct: 0.84,
   risk_pct_equity: 0,
@@ -203,7 +203,7 @@ describe('RuleCard', () => {
     // The stop not in use ($80 from the recent high) is folded, not a second row beside it.
     const fold = screen.getByText('다른 손절선 보기').closest('details') as HTMLElement
     expect(fold).not.toHaveAttribute('open')
-    expect(within(fold).getByText('고점 기준 손절선')).toBeInTheDocument()
+    expect(within(fold).getByText('최근 고점 기준 손절선')).toBeInTheDocument()
     expect(within(fold).getByText('$80.00')).toBeInTheDocument()
     expect(screen.getAllByText('$80.00')).toHaveLength(1)
     // Plain words for a beginner: no 추매, 회차, 20일선 or 이동평균, and the glossary cards on the names.
@@ -235,7 +235,7 @@ describe('RuleCard', () => {
     expect(document.body.textContent).not.toContain('두 배')
     expect(screen.getByText('없음')).toBeInTheDocument() // no fired condition
     expect(screen.getByText('이력 부족')).toBeInTheDocument()
-    expect(screen.getByText('현금 기록이 없어 추매 가능 금액을 확인하지 못했습니다')).toBeInTheDocument()
+    expect(screen.getByText('현금 기록이 없어 추가로 살 수 있는 금액을 확인하지 못했어요')).toBeInTheDocument()
     // Named after where it goes, like every link to "내 기준" (ISSUE-098).
     expect(screen.getByRole('link', { name: '기준 바꾸기 ›' })).toHaveAttribute('href', '/my-standard')
     expect(screen.getByText(/이 카드는 예측이 아니라 내가 정한 규칙의 결과예요/)).toBeInTheDocument()
@@ -285,7 +285,7 @@ describe('RuleCard', () => {
   it('shows the stop line the backend uses, the higher one, and folds the other', () => {
     renderCard('EEE', 1400)
     // In use: the stop from the recent high ($90 > $85).
-    expect(screen.getByText('고점 기준 · 최근 60거래일 중 가장 높았던 값 $112.50보다 20% 아래')).toBeInTheDocument()
+    expect(screen.getByText('최근 고점 기준 · 최근 60거래일 중 가장 높았던 값 $112.50보다 20% 아래')).toBeInTheDocument()
     expect(screen.getByText('손절선까지 −10.0%')).toBeInTheDocument()
     const fold = screen.getByText('다른 손절선 보기').closest('details') as HTMLElement
     expect(within(fold).getByText('평균단가 기준 손절선')).toBeInTheDocument()
@@ -298,9 +298,9 @@ describe('RuleCard', () => {
     const [chip, fired] = screen.getAllByText('손절선 아래')
     expect(chip).toHaveClass('rounded-md', 'bg-warn-soft', 'text-warn')
     // The fired condition says the same words as the chip, never "고점 대비 하락".
-    expect(fired.closest('li')).toHaveTextContent(/고점 기준: 최근 60거래일/)
+    expect(fired.closest('li')).toHaveTextContent(/최근 고점 기준: 최근 60거래일/)
     expect(document.body.textContent).not.toMatch(/고점 대비 하락|손절선 도달/)
-    expect(screen.getByText(/^고점 기준 · /)).toBeInTheDocument()
+    expect(screen.getByText(/^최근 고점 기준 · /)).toBeInTheDocument()
   })
 
   it("says a holding over the one-stock cap in the server's words, the two weights side by side", () => {
@@ -462,5 +462,57 @@ describe('RuleCard: what is put forward (ISSUE-097 d, ISSUE-100)', () => {
     const cap = screen.getByTestId('cap-room')
     expect(cap.querySelector('dt')).toHaveClass('whitespace-nowrap')
     expect(cap.querySelector('dd')).toHaveTextContent('지금 비중 12.5%예요. 최대 비중은 20%예요')
+  })
+
+  it('names the holdings alone for the loss share once cash is written down (ISSUE-125)', () => {
+    const sentence = '현금까지 넣은 전체의 12.5%예요. 최대 비중은 20%예요'
+    data.checks.push({ ...stock, symbol: 'YYY', weight_includes_cash: true, weight_room_ko: sentence })
+    try {
+      renderCard('YYY', 1400)
+      expect(screen.getByText(sentence)).toBeInTheDocument()
+      expect(screen.getByText('현금을 뺀 가진 종목의 1.9%')).toBeInTheDocument()
+      expect(document.body.textContent).not.toContain('총 자산의')
+    } finally {
+      data.checks.pop()
+    }
+  })
+
+  it('never holds an add-on back by its own look at the weight: only the server reasons do (ISSUE-127)', () => {
+    // Close to the cap, and even over it, with no reason sent: nothing is said.
+    for (const weight of [19.3, 23]) {
+      data.checks.push({ ...stock, symbol: 'ZZZ', weight_pct: weight, weight_room_pt: 0, blocked_by: [], blocked_labels: [] })
+      try {
+        renderCard('ZZZ', 1400)
+        expect(document.body.textContent).not.toContain('추가 매수 보류')
+      } finally {
+        data.checks.pop()
+        cleanup()
+      }
+    }
+  })
+
+  it('says as sent that the coins’ cap together holds a coin back, the chip staying "그대로 두기" (ISSUE-136)', () => {
+    // At its next add-on price, under its own cap, but the coins together are at theirs: the
+    // server sends `hold` (it was `add`) with this reason.
+    data.checks.push({
+      ...stock,
+      symbol: 'ETH-USD',
+      asset_type: 'crypto',
+      status: 'hold',
+      label_ko: '그대로 두기',
+      chip_ko: '그대로 두기',
+      triggers: [{ code: 'add_step', label_ko: '추가 매수 1번째 가격에 왔어요', detail: '평균단가 대비 −11.0% (기준 −10%)', kind: 'add' }],
+      blocked_by: ['max_crypto_weight'],
+      blocked_labels: ['코인 전체 최대 비중'],
+    })
+    try {
+      renderCard('ETH-USD', 1400)
+      expect(screen.getByText('추가 매수 보류: 코인 전체 최대 비중')).toBeInTheDocument()
+      expect(screen.getByText('그대로 두기')).toBeInTheDocument()
+      expect(screen.getByText('추가 매수 1번째 가격에 왔어요')).toBeInTheDocument()
+      expect(document.body.textContent).not.toMatch(/더 살지 볼 때|max_crypto_weight/)
+    } finally {
+      data.checks.pop()
+    }
   })
 })

@@ -127,4 +127,9 @@ describe('words on screen', () => {
     expect(oldScreenWords({ a: '/* 코치 화면 */ // 총자산\n/**\n * 투자금\n */\nconst a = <p>{/* 내 규칙 점검 */}글</p>' })).toEqual([])
     expect(oldScreenWords({ a: '/*\n\n*/\nconst A = "총자산"' })).toEqual([`a:4  총자산 → 총 자산`])
   })
+
+  it('names the stop basis "최근 고점 기준", never the old "고점 기준" alone', () => {
+    // Not in the shared list: there the old name would also hit inside the new one.
+    expect(offenders(/(?<!최근 )고점 기준/, (_, text) => text)).toEqual([])
+  })
 })

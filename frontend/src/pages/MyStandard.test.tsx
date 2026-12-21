@@ -19,7 +19,7 @@ import { ApiError } from '../api/errors'
 import { ERROR_TEXT } from '../lib/errorText'
 import { BANNED_WORDS_RE, GRADE_WORDS_RE } from '../lib/learn'
 import { SessionProvider } from '../lib/session'
-import { appliedLine, nowFigures, STANDARD_FIGURE_LABELS, STANDARD_TEXT, standardFigure } from '../lib/standard'
+import { appliedLine, nowFigures, REBALANCE_TEXT, STANDARD_TEXT, toleranceFigure } from '../lib/standard'
 import { ownStandardClaims } from '../testing/ownStandardWords'
 import { MyStandard } from './MyStandard'
 
@@ -162,7 +162,7 @@ const rebalance: CoachRebalance = {
     },
   ],
   after: { weights: [{ symbol: 'AAA', weight_pct: 20 }, { symbol: 'BBB-USD', weight_pct: 20 }], cash_krw: 24_000_000, cash_pct: null },
-  notes: ['현금 기록이 없어 매도 대금 범위에서만 매수를 계산했습니다'],
+  notes: ['현금 목표를 정하지 않아 가진 종목 안에서만 목표와 견줬고, 살 금액은 판 돈 안에서만 계산했어요'],
   headline_ko: '점검 기준과 지금 비중의 차이예요. 예측이 아니고, 주문은 내지 않습니다.',
   disclaimer_ko: '투자 조언이 아닙니다. 수수료·세금 미포함.',
 }
@@ -273,26 +273,26 @@ describe('내 기준', () => {
     expect(button()).toHaveTextContent('지금 쓰는 기준이에요')
   })
 
-  it("shows each card's server summary and its numbers under their names", () => {
+  it("shows each card's server sentences and, under its name, only the number they leave out (ISSUE-125)", () => {
     renderPage()
     const c = card('careful')
     expect(c).toHaveTextContent('덜 흔들리는 기준이에요')
     expect(c).toHaveTextContent('산 값보다 15% 내리거나(100만원어치가 85만원) 최근 고점보다 20% 내리면')
+    expect(c).toHaveTextContent('코인은 합쳐서 전체의 최대 30%, 산 값보다 25% 내리거나 최근 고점보다 30% 내리면')
     const names = Array.from(c.querySelectorAll('dt'), (dt) => dt.textContent?.replace(', 뜻 보기', ''))
-    expect(names).toEqual(Object.values(STANDARD_FIGURE_LABELS))
-    const row = (name: string) => Array.from(c.querySelectorAll('dt')).find((dt) => dt.textContent?.startsWith(name))!.parentElement!
-    expect(row('한 종목 최대 비중')).toHaveTextContent('10%')
-    expect(row('손절선')).toHaveTextContent('−10%')
+    expect(names).toEqual(['견딜 수 있는 하락'])
+    expect(c.querySelector('dd')).toHaveTextContent(toleranceFigure(data('normal').presets[0].drawdown_tolerance_pct))
+    // No number of the sentences is written a second time.
+    expect(c.textContent).not.toMatch(/−\d/)
     expect(within(card('bold')).getByText('한 종목 최대 비중은 보통과 같은 20%예요')).toBeInTheDocument()
   })
 
-  it('opens the meaning of 한 종목 최대 비중 and 손절선 from the figure names without picking the card', () => {
+  it('opens the meaning of 손절선 from a card without picking it', () => {
     renderPage()
     const c = card('careful')
     fireEvent.click(within(c).getByRole('button', { name: '손절선, 뜻 보기' }))
     expect(screen.getByRole('dialog', { name: '손절선' })).toBeInTheDocument()
     expect(screen.getByRole('radio', { name: '조심스럽게' })).not.toBeChecked()
-    expect(within(c).getByRole('button', { name: '한 종목 최대 비중, 뜻 보기' })).toBeInTheDocument()
     // What 견딜 수 있는 하락 means: the server's one sentence, under its name.
     expect(screen.getByTestId('drawdown-explain')).toHaveTextContent(
       '견딜 수 있는 하락: 내 돈 전체가 가장 높았을 때보다 이만큼 줄어도 버틸 수 있다는 뜻이에요',
@@ -371,13 +371,10 @@ describe('내 기준', () => {
 })
 
 describe('standard figures', () => {
-  it('writes caps and the tolerated fall as plain percents and stop lines with a minus', () => {
-    expect(standardFigure('max_position_weight_pct', 20)).toBe('20%')
-    expect(standardFigure('max_crypto_weight_pct', 30)).toBe('30%')
-    expect(standardFigure('cut_loss_pct', 15)).toBe('−15%')
-    expect(standardFigure('crypto_cut_loss_pct', 25)).toBe('−25%')
+  it('writes the tolerated fall as a plain percent, with no minus', () => {
     // "견딜 수 있는 하락" already says it is a fall: `20%`, as on the stress card.
-    expect(standardFigure('drawdown_tolerance_pct', 12.5)).toBe('12.5%')
+    expect(toleranceFigure(20)).toBe('20%')
+    expect(toleranceFigure(12.5)).toBe('12.5%')
   })
 })
 
@@ -418,7 +415,7 @@ describe('the page layout (plan N: the one place the limits are changed)', () =>
     const rows = document.querySelectorAll('[data-rebalance-row]')
     expect(rows).toHaveLength(2)
     expect(rows[0]).toHaveTextContent('줄이기 2,000만원 · 약 49.38주')
-    expect(rows[0]).toHaveTextContent('지금 비중 70.0% · 기준대로면 20.0% · 최대 비중에 맞춤')
+    expect(rows[0]).toHaveTextContent('지금 비중 70.0% → 맞춘 뒤 20.0%')
     // "If sold" is an assumption: the sign only, no colour or arrow.
     expect(rows[0]).toHaveTextContent('줄이면 생기는 실현손익(가정) +3,000,000원')
     expect(rows[1].innerHTML).not.toMatch(/text-(gain|loss)|[▲▼]/)
@@ -674,8 +671,8 @@ describe('지금 쓰는 숫자 (ISSUE-101)', () => {
   })
 
   it('writes "목표 없음" for a class nothing is held of, never a 0, and shows the server note', () => {
-    const NOTE = '가진 코인이 없어 코인 목표는 빼고 나머지를 100으로 다시 맞췄어요'
-    state.rebalance = { data: { ...rebalance, class_targets: { stock: 100, crypto: null, cash: null }, notes: [NOTE] } }
+    const NOTE = '코인 목표 20%가 있지만 보유가 없어, 가진 자산의 목표를 합 100%로 다시 맞췄어요. 어떤 종목을 살지는 제안하지 않아요'
+    state.rebalance = { data: { ...rebalance, cash_known: true, class_targets: { stock: 100, crypto: null, cash: null }, notes: [NOTE] } }
     renderPage()
     open(STANDARD_TEXT.rebalance)
     const line = screen.getByText(/목표 비중 주식/)
@@ -740,15 +737,189 @@ describe('both bases of the stop line (ISSUE-121)', () => {
     expect(nowFigures(defaults, rules).find((f) => f.key === 'stop')!.lines).toEqual(['평균단가보다 15% 아래', '최근 고점보다 20% 아래'])
   })
 
-  it('draws both bases on every card, with the server numbers', () => {
+  it("says both bases on every card in the server's two sentences, as sent", () => {
     const d = data('normal')
-    const sent = d.presets.map((p) => ({ ...p, trailing_drop_pct: 18, crypto_trailing_drop_pct: 28 }))
+    const sent = d.presets.map((p) => ({
+      ...p,
+      summary_ko: '한 종목은 전체의 최대 20%, 산 값보다 15% 내리거나(100만원어치가 85만원) 최근 고점보다 18% 내리면 다시 생각해 보기',
+      crypto_summary_ko: '코인은 합쳐서 전체의 최대 30%, 산 값보다 25% 내리거나 최근 고점보다 28% 내리면 다시 생각해 보기',
+    }))
     state.presets = { data: { ...d, presets: sent } }
     renderPage()
     for (const name of ['careful', 'normal', 'bold']) {
-      expect(card(name)).toHaveTextContent('손절선 (최근 고점 대비)−18%')
-      expect(card(name)).toHaveTextContent('코인 손절선 (최근 고점 대비)−28%')
-      expect(card(name)).toHaveTextContent('손절선은 두 가격 중 높은 쪽이에요.')
+      expect(card(name)).toHaveTextContent('최근 고점보다 18% 내리면')
+      expect(card(name)).toHaveTextContent('최근 고점보다 28% 내리면')
+      expect(card(name).textContent?.replace(', 뜻 보기', '')).toContain('손절선')
+      expect(card(name)).toHaveTextContent(/은 두 가격 중 높은 쪽이에요\./)
+    }
+  })
+})
+
+describe('what the rebalance says beside the amounts (ISSUE-126, 132)', () => {
+  beforeEach(resetState)
+  afterEach(() => cleanup())
+
+  const show = (r: Partial<CoachRebalance>) => {
+    state.rebalance = { data: { ...rebalance, ...r } }
+    renderPage()
+    open(STANDARD_TEXT.rebalance)
+  }
+
+  it("puts the server's remark on its own row, as sent, and nothing on a row without one", () => {
+    const STOP = '지금 손절선 아래인 종목이에요. 늘리기 전에 손절선부터 확인해 보세요'
+    const [first, second] = rebalance.orders
+    show({ orders: [{ ...first, note_ko: '한 종목 최대 비중을 넘은 만큼만 줄여요' }, { ...second, side: 'buy', note_ko: STOP }] })
+    const row = (symbol: string) => document.querySelector(`[data-rebalance-row="${symbol}"]`) as HTMLElement
+    const note = within(row('AAA')).getByTestId('rebalance-row-note')
+    expect(note).toHaveTextContent('한 종목 최대 비중을 넘은 만큼만 줄여요')
+    expect(note).toHaveClass('text-[13px]')
+    expect(within(row('BBB-USD')).getByTestId('rebalance-row-note')).toHaveTextContent(STOP)
+    cleanup()
+    show({})
+    expect(screen.queryByTestId('rebalance-row-note')).toBeNull()
+  })
+
+  it('never reads as "all inside" when there is nothing to move but a difference is left', () => {
+    const LEFT = '가진 종목 안에서 주식 비중은 목표보다 적게 남아요. 종목마다 보면 목표와 벌어진 정도가 그대로 두는 범위 안이라서예요'
+    show({ cash_known: true, orders: [], notes: [LEFT] })
+    expect(screen.getByTestId('rebalance-nothing')).toHaveTextContent(`${REBALANCE_TEXT.nothing} ${REBALANCE_TEXT.nothingNote}`)
+    // The notes come before the rows that all say 그대로.
+    const row = document.querySelector('[data-rebalance-row="AAA"]') as HTMLElement
+    expect(row).toHaveTextContent('그대로')
+    expect(screen.getByText(LEFT).compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    cleanup()
+    // With amounts to move that line is not drawn and the notes follow the rows.
+    show({ cash_known: true, notes: [LEFT] })
+    expect(screen.queryByTestId('rebalance-nothing')).toBeNull()
+    const rowAfter = document.querySelector('[data-rebalance-row="AAA"]') as HTMLElement
+    expect(rowAfter.compareDocumentPosition(screen.getByText(LEFT)) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  it('keeps only the line on the kept cash above the rows; the others are one list under them', () => {
+    const KEPT = '현금 목표를 정하지 않아, 적어 둔 현금은 그대로 두고 가진 종목 안에서만 맞췄어요. 종목 옆 비중은 적어 둔 현금까지 넣은 전체에서 차지하는 몫이에요'
+    const rest = ['줄이고 남은 돈이 현금에 더해져, 현금이 전체의 12.0%가 돼요. 남은 돈을 어디에 넣을지는 정하지 않아요', '수수료·세금·환전 비용은 포함하지 않았습니다.']
+    show({ cash_kept: true, cash_known: true, notes: [KEPT, ...rest] })
+    expect(screen.getByTestId('rebalance-cash-note')).toHaveTextContent(KEPT)
+    expect(screen.getAllByText(KEPT)).toHaveLength(1)
+    const list = screen.getByTestId('rebalance-notes')
+    for (const n of rest) expect(within(list).getByText(n)).toBeInTheDocument()
+    // The server's note already speaks of the fees, so the disclaimer does not say it a second time.
+    expect(screen.queryByText('수수료·세금 미포함.')).toBeNull()
+    expect(list.textContent?.match(/수수료/g)).toHaveLength(1)
+  })
+})
+
+describe('one pair of weights per row: now, and after the amounts', () => {
+  beforeEach(resetState)
+  afterEach(() => cleanup())
+
+  const show = (r: Partial<CoachRebalance>) => {
+    state.rebalance = { data: { ...rebalance, ...r } }
+    renderPage()
+    open(STANDARD_TEXT.rebalance)
+  }
+  // The weight line alone: the row's other lines hold numbers of their own.
+  const weights = (symbol: string) =>
+    document.querySelector(`[data-rebalance-row="${symbol}"] [data-figure="${REBALANCE_TEXT.now}"]`)?.textContent
+  const [stock, coin] = rebalance.targets
+  const [stockOrder, coinOrder] = rebalance.orders
+
+  it('shows where the amount ends, not the target, when the two differ', () => {
+    show({
+      targets: [stock, { ...coin, target_pct: 2.5, capped: true }],
+      after: { weights: [{ symbol: 'AAA', weight_pct: 20 }, { symbol: 'BBB-USD', weight_pct: 4.9 }], cash_krw: 24_000_000, cash_pct: null },
+    })
+    expect(weights('BBB-USD')).toBe('지금 비중 30.0% → 맞춘 뒤 4.9%')
+    expect(document.querySelector('[data-rebalance-row="BBB-USD"]')).not.toHaveTextContent('2.5%')
+  })
+
+  it('shows 0% for a holding sold in full, which the server leaves out of the weights after', () => {
+    show({ after: { weights: [{ symbol: 'AAA', weight_pct: 20 }], cash_krw: 32_000_000, cash_pct: null } })
+    expect(weights('BBB-USD')).toBe('지금 비중 30.0% → 맞춘 뒤 0.0%')
+  })
+
+  it("shows only today's weight on a kept row, even when the others' amounts move it", () => {
+    show({
+      orders: [stockOrder],
+      after: { weights: [{ symbol: 'AAA', weight_pct: 20 }, { symbol: 'BBB-USD', weight_pct: 37.6 }], cash_krw: 20_000_000, cash_pct: null },
+    })
+    expect(weights('AAA')).toBe('지금 비중 70.0% → 맞춘 뒤 20.0%')
+    expect(weights('BBB-USD')).toBe('지금 비중 30.0%')
+    expect(document.querySelector('[data-rebalance-row="BBB-USD"]')).toHaveTextContent('그대로')
+    expect(document.body.textContent).not.toContain('37.6%')
+  })
+
+  it("shows today's weight alone, and no leftover, when the server sends nothing on what comes after", () => {
+    show({ orders: [stockOrder, coinOrder], after: null })
+    expect(weights('AAA')).toBe('지금 비중 70.0%')
+    expect(screen.queryByTestId('rebalance-leftover')).toBeNull()
+  })
+
+  it('says the money left over only without written cash (a server note says the share then) and when something moves', () => {
+    show({})
+    expect(screen.getByTestId('rebalance-leftover').textContent).toBe('모두 맞추면 남는 돈 2,400만원')
+    cleanup()
+    show({ cash_kept: true, cash_known: true, after: { ...rebalance.after!, cash_pct: 50.9 } })
+    expect(screen.queryByTestId('rebalance-leftover')).toBeNull()
+    expect(document.body.textContent).not.toMatch(/모두 맞추면|50\.9%/)
+    expect(weights('AAA')).toBe('지금 비중(현금 포함) 70.0% → 맞춘 뒤 20.0%')
+    cleanup()
+    show({ orders: [] })
+    expect(screen.queryByTestId('rebalance-leftover')).toBeNull()
+    expect(weights('AAA')).toBe('지금 비중 70.0%')
+  })
+
+  it('finishes the half-sentence reasons, beside the named ones, and says a whole block only once', () => {
+    const KEEP = '현금은 목표 비중만큼 남겨 두고'
+    const buy = { ...coinOrder, side: 'buy', requested_krw: 8_000_000, realized_pnl_krw_if_sold: null }
+    const row = () => document.querySelector('[data-rebalance-row="BBB-USD"]') as HTMLElement
+    show({ orders: [{ ...buy, status: 'clipped', reasons: ['cash_target'], labels: [KEEP] }] })
+    expect(within(row()).getByText(`더 늘리지 않은 이유: ${KEEP} 계산했어요`)).toBeInTheDocument()
+    cleanup()
+    show({ orders: [{ ...buy, status: 'clipped', reasons: ['max_order_fraction', 'cash_target'], labels: ['한 번에 살 수 있는 최대 금액', KEEP] }] })
+    expect(within(row()).getByText(`더 늘리지 않은 이유: 한 번에 살 수 있는 최대 금액, ${KEEP} 계산했어요`)).toBeInTheDocument()
+    cleanup()
+    show({ orders: [{ ...buy, status: 'rejected', allowed_krw: 0, approx_qty: 0, reasons: ['cash_target'], labels: [KEEP] }] })
+    expect(within(row()).getByText(`늘리기 막힘 (${KEEP} 계산했어요)`)).toBeInTheDocument()
+    expect(row()).not.toHaveTextContent(REBALANCE_TEXT.shortOf)
+  })
+
+  it('opens with the line on the unwritten cash, and never says "현금 목표 없음" then', () => {
+    const CASH = '먼저 세부 조정에 현금을 적어 보세요. 적으면 현금 목표까지 넣어 계산해서 줄이거나 늘릴 금액이 달라져요. 지금은 현금을 빼고 가진 종목 안에서만 맞췄고, 늘릴 금액은 줄인 돈 안에서만 계산했어요'
+    show({ notes: [CASH, '수수료·세금·환전 비용은 포함하지 않았습니다.'] })
+    const note = screen.getByTestId('rebalance-cash-note')
+    expect(note).toHaveTextContent(CASH)
+    expect(screen.getAllByText(CASH)).toHaveLength(1)
+    const row = document.querySelector('[data-rebalance-row="AAA"]') as HTMLElement
+    expect(note.compareDocumentPosition(row) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(screen.getByText(/목표 비중 주식/).textContent).toBe(
+      '목표와 5만큼 벌어지기 전까지는 그대로 둬요 (목표 20%면 15~25%는 그대로). 최대 비중을 넘은 만큼은 차이가 작아도 줄여요. 목표 비중 주식 80% · 코인 20%',
+    )
+    cleanup()
+    // Written down, it is compared or has no target: said either way, and no note is put first.
+    show({ cash_known: true, class_targets: { stock: 70, crypto: 20, cash: 10 }, notes: ['수수료·세금·환전 비용은 포함하지 않았습니다.'] })
+    expect(screen.getByText(/목표 비중 주식/)).toHaveTextContent('주식 70% · 코인 20% · 현금 10%')
+    expect(screen.queryByTestId('rebalance-cash-note')).toBeNull()
+  })
+
+  it('opens 세부 조정 at its cash field from that line, only while no cash is written down', () => {
+    const scrolled = vi.fn()
+    const original = Element.prototype.scrollIntoView
+    Element.prototype.scrollIntoView = scrolled
+    try {
+      show({})
+      expect(fold(STANDARD_TEXT.fineTune).open).toBe(false)
+      fireEvent.click(screen.getByRole('button', { name: REBALANCE_TEXT.openCash }))
+      expect(fold(STANDARD_TEXT.fineTune).open).toBe(true)
+      expect(field('원화 현금 (원)')).toHaveFocus()
+      expect(scrolled).toHaveBeenCalledTimes(1)
+      cleanup()
+      // Kept cash has a first line too, but is already written down.
+      show({ cash_kept: true, cash_known: true })
+      expect(screen.getByTestId('rebalance-cash-note')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: REBALANCE_TEXT.openCash })).toBeNull()
+    } finally {
+      Element.prototype.scrollIntoView = original
     }
   })
 })

@@ -143,8 +143,16 @@ def effective_n_line_ko(effective_n: float, count: int) -> str:
 
 CRYPTO_SHARE_LINE_KO = "코인 전체 비중 {pct}% (코인 전체 최대 비중 {cap}%)"
 OVERSIZED_LINE_KO = "{n}번 중 {k}번은 매수 뒤 그 종목이 투자원금의 {cap}%를 넘었어요"
+# The same when a buy of a symbol with its own cap (a broad index fund) is among them.
+OVERSIZED_INDEX_LINE_KO = (
+    "{n}번 중 {k}번은 매수 뒤 그 종목이 투자원금의 {cap}%(지수 ETF는 {index_cap}%)를 넘었어요"
+)
 LARGEST_BUY_LINE_KO = "가장 큰 한 번 매수가 이 기간 매수 총액의 {pct}%"
 TOTAL_RISK_LINE_KO = "모든 손절선에 닿으면 잃는 돈 {x}% (손절선 손실 한도 {y}%)"
+# With written-down cash the share names its own whole: the holdings, no cash (ISSUE-125).
+TOTAL_RISK_CASH_LINE_KO = (
+    "모든 손절선에 닿으면 잃는 돈은 현금을 뺀 가진 종목의 {x}% (손절선 손실 한도 {y}%)"
+)
 AVG_DOWN_LINE_KO = "추가 매수 {n}번 중 손절선 아래 물타기 {k}번"
 # Not the home screen's "손절선 아래 N종목" (today's price against the one stop line): this one
 # counts the run of daily closes under the average-cost stop line, so its name says "며칠째"
@@ -817,9 +825,14 @@ def oversizing_evidence(
     th: SkillThresholds = DEFAULT_THRESHOLDS,
     *,
     total_risk_left_out: int = 0,
+    cap_pct_of: Callable[[str], float] | None = None,
+    cash_recorded: bool = False,
 ) -> SkillEvidence:
-    """Buys in the window after which the symbol's cost-basis share exceeded the policy's
-    position cap. n = buys with a share (not the first money in) that are not excluded. A
+    """Buys in the window after which the symbol's cost-basis share exceeded its position cap:
+    `cap_pct_of(symbol)` (percent, the caps the other screens use: a broad index fund has its
+    own, ISSUE-131), or the policy's one cap when it is not given. `cash_recorded`: cash is
+    written down, so the stop-line total names its whole (the holdings without cash).
+    n = buys with a share (not the first money in) that are not excluded. A
     `total_risk_pct` above the policy cap always adds a line and, once the sample reaches
     `min_sample`, makes the item at least `some` (a thin record stays `insufficient`); the
     line names the `total_risk_left_out` holdings that total leaves out (ISSUE-114).
@@ -836,13 +849,18 @@ def oversizing_evidence(
     sized = [b for b in clean if b.symbol_share_after_pct is not None]
     n = len(sized)
     cap = policy.max_position_weight_pct
-    over = [b for b in sized if (b.symbol_share_after_pct or 0.0) > cap + EPS]
+    caps = {b.symbol: cap_pct_of(b.symbol) if cap_pct_of else cap for b in sized}
+    over = [b for b in sized if (b.symbol_share_after_pct or 0.0) > caps[b.symbol] + EPS]
     share = _ratio(len(over), n)
     lines: list[EvidenceLine] = []
     if n > 0:
+        # The line names one cap, so another one is named beside it (only a broad index fund
+        # has its own, `RiskLimits.symbol_cap`).
+        own = [c for c in caps.values() if abs(c - cap) > EPS]
+        words = OVERSIZED_INDEX_LINE_KO if own else OVERSIZED_LINE_KO
         lines.append(
             EvidenceLine(
-                OVERSIZED_LINE_KO.format(n=n, k=len(over), cap=_g(cap)),
+                words.format(n=n, k=len(over), cap=_g(cap), index_cap=_g(own[0] if own else cap)),
                 value=share * 100,
                 n=n,
                 trade_ids=tuple(b.trade_id for b in over),
@@ -871,7 +889,9 @@ def oversizing_evidence(
             lines.append(
                 EvidenceLine(
                     stop_total_left_out_ko(total_risk_left_out)
-                    + TOTAL_RISK_LINE_KO.format(x=_pct(risk), y=_g(policy.max_total_risk_pct)),
+                    + (TOTAL_RISK_CASH_LINE_KO if cash_recorded else TOTAL_RISK_LINE_KO).format(
+                        x=_pct(risk), y=_g(policy.max_total_risk_pct)
+                    ),
                     value=risk,
                     n=n,
                 )
@@ -1533,6 +1553,7 @@ __all__ = [
     "NO_TARGET_CHOSEN_KO",
     "OPEN_POSITIONS_LINE_KO",
     "OPEN_POSITION_DETAIL_KO",
+    "OVERSIZED_INDEX_LINE_KO",
     "OVERSIZED_LINE_KO",
     "REBUY_LINE_KO",
     "REBUY_WINDOW_LINE_KO",
@@ -1543,6 +1564,7 @@ __all__ = [
     "SKILL_LESSONS",
     "SUSPICIOUS_EXCLUDED_LINE_KO",
     "TOP1_LINE_KO",
+    "TOTAL_RISK_CASH_LINE_KO",
     "TOTAL_RISK_LINE_KO",
     "TRIP_MEDIAN_LINE_KO",
     "BuySizing",

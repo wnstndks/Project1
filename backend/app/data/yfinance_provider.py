@@ -69,8 +69,24 @@ _EX_DIVIDEND_KEY = "Ex-Dividend Date"
 # (+4.3%). trailingPE = price / trailingEps held throughout, so that check proves nothing.
 # For a bank (JPM) totalRevenue was 4% below the sum of the four quarters. So: EPS = the four
 # newest quarters' "Diluted EPS" (or the fiscal year's when it ends with the newest quarter),
-# PER = price / that EPS, PSR = marketCap / the four newest quarters' revenue, each with
-# Yahoo's own figure as the fallback when the statement cannot give it.
+# PER = price / that EPS, PSR = marketCap / the four newest quarters' revenue. Only the PSR
+# falls back to Yahoo's own figure when the statement cannot give it.
+#
+# What trailingPE and trailingEps are (ISSUE-134, responses of 2026-12-10 and 12-11 against
+# the diluted EPS in the SEC filings): trailingPE is the close of two sessions earlier over the
+# reported EPS (AAPL 39.4261 x 8.98 = 354.05, the close of 12-08; NVDA 129.90 against 129.86,
+# JPM 311.54 against 311.53; MSFT is 0.2% off the close of 12-07), and trailingEps is today's
+# price over that old multiple (341.43 / 39.4261 = 8.66). It is off the reported EPS by
+# whatever the price did since (-1.4% to -4.4% for six companies that day), so neither of the
+# two is passed on.
+#
+# Without "Diluted EPS" the EPS is net income to common / average shares
+# (`_eps_from_net_income`). The average is totalRevenue / revenuePerShare, the weighted
+# average of basic shares over the twelve months. Against the filings' diluted EPS: AAPL
+# +0.39%, MSFT +0.28%, NVDA +0.34%, JPM +0.06%, O -0.38%; with the shares outstanding today
+# +1.28, +0.29, +0.64, +1.92 and -2.63%. The filings count options and convertibles too, so it
+# is normally a little high: over the 364 SEC filers that earned more than $1bn in 2025 the
+# diluted count was 0.5% above the basic one at the median and 2.3% at the 90th percentile.
 #
 # Line names, checked again on 2026-12-10 (ISSUE-120) against the raw timeseries endpoint for
 # AAPL, MSFT, NVDA, TSLA, JPM, BRK-B and O: Yahoo stopped filling "TotalRevenue",
@@ -86,7 +102,6 @@ _EX_DIVIDEND_KEY = "Ex-Dividend Date"
 # is older than the change, see above). So "Total Revenue" is read when Yahoo gives it, and
 # "Operating Revenue" only for a statement where it passes every check the response allows
 # (`_revenue_line`).
-# Without "Diluted EPS" the trailing EPS and PER fall back to Yahoo's pair as below.
 _ROW_REVENUE = "Total Revenue"
 _ROW_OPERATING_REVENUE = "Operating Revenue"
 _ROW_GROSS_PROFIT = "Gross Profit"
@@ -94,6 +109,7 @@ _ROW_COST_OF_REVENUE = "Cost Of Revenue"
 _ROW_TOTAL_EXPENSES = "Total Expenses"
 _ROW_OPERATING = "Operating Income"
 _ROW_NET = "Net Income"
+_ROW_NET_COMMON = "Net Income Common Stockholders"  # after preferred dividends (a bank's differ)
 _ROW_EPS = "Diluted EPS"
 # "Operating Revenue" vs a total revenue rebuilt from the same response. The identities are
 # exact when the line is total revenue (0.000% in all 36 periods of the four companies, and
@@ -106,6 +122,11 @@ _MULTIPLE_TOL = 0.05  # a multiple vs its own numerator / denominator
 _RATIO_DIGITS = 4  # computed EPS and multiples (a sum of two-decimal EPS has float noise)
 _EPS_DIFF_ABS = 0.02  # Yahoo rounds EPS to cents; four rounded quarters can be 2 cents off
 _EPS_MAX_FACTOR = 1.5  # statement EPS vs Yahoo's: beyond this it is another quantity
+# Checks of an EPS made from net income and a share count (`_eps_from_net_income`).
+_NET_INCOME_TOL = 0.01  # the statement's twelve months vs `info["netIncomeToCommon"]`
+_SHARES_TOL = 0.05  # average vs outstanding: 0.0-2.3% for five companies, 22% for TSLA (unvested)
+_EPS_YAHOO_TOL = 0.10  # vs trailingEps, which a few days of price moves put 4.4% off at most
+_MIN_REVENUE_PER_SHARE = 0.1  # given with three decimals: below this its rounding is over 0.5%
 _DIFF_ABS = 0.5  # percentage points: when `info` is worth a warning next to the statement
 _DIFF_REL = 0.05
 _EXACT_ABS = 1.0  # percentage points: an `info` ratio vs the same ratio from `info` itself
@@ -115,6 +136,8 @@ _ROUGH_FACTOR = 2.5
 _PCT_DIGITS = 4  # Yahoo's fractions carry float32 noise (0.41169998): 41.17, not 41.169998
 _QUARTER_GAP = (80, 100)  # days between consecutive quarter ends
 _YEAR_GAP = (350, 380)  # days between a quarter and the same quarter a year before
+_SAME_QUARTER_DAYS = 20  # an exact fiscal date vs the month end of the statement column
+_NEWER_QUARTER_MAX_DAYS = 200  # two quarters (or one half-year) and that slack
 
 
 class YFinanceProvider:
@@ -294,10 +317,12 @@ def parse_fundamentals(
     and a positive revenue it is None.
 
     Likewise the trailing EPS is the statements' (four newest quarters of diluted EPS, or
-    the fiscal year that ends with the newest quarter), the trailing PER is the price over
-    that EPS and the PSR is the market cap over the four newest quarters' revenue. Without
-    those rows, or when the statements are in another currency than the quote (an ADR),
-    Yahoo's own pair stands in, checked as before.
+    the fiscal year that ends with the newest quarter), or without that line the net income
+    to common of the same twelve months over the average share count, and the trailing PER is
+    the price over that EPS. When neither can be computed and checked, or the statements are
+    in another currency than the quote (an ADR), both are None: Yahoo's own pair moves with
+    the price (see the top of this module). The PSR is the market cap over the four newest
+    quarters' revenue, with Yahoo's own multiple as the fallback.
 
     Everything else comes from `info` and is checked against a figure recomputed from the
     same response (the price and per-share values, the income statement). One that
@@ -321,7 +346,7 @@ def parse_fundamentals(
     # when that is known to be the statement currency (`Fundamentals.currency`).
     same_ccy = bool(statement_ccy and quote_ccy and statement_ccy.upper() == quote_ccy.upper())
 
-    eps_trailing = _first(info, "trailingEps", "epsTrailingTwelveMonths")
+    eps_yahoo = _first(info, "trailingEps", "epsTrailingTwelveMonths")  # only to compare with
     eps_forward = _first(info, "forwardEps", "epsForward")
     book = _num(info.get("bookValue"))
     market_cap = _first_positive(info, "marketCap")
@@ -336,52 +361,40 @@ def parse_fundamentals(
     # `info` describes (right after a release the two can be a quarter apart).
     aligned = newest is not None and _same_quarter(info.get("mostRecentQuarter"), newest.period_end)
 
-    # Trailing EPS and PER, statement first. Yahoo was seen moving `trailingEps` with the
-    # price for some tickers while holding `trailingPE` (8.98 -> 9.16 overnight with the same
-    # statements), and the two agree with each other either way, so the pair cannot vouch
-    # for itself. The statement's EPS is per share in the statement currency, hence only
-    # when that is the quote currency.
-    eps_statement = _eps_ttm(quarterly, quarterly_rows, annual, annual_rows) if same_ccy else None
-    if eps_statement is not None and not _eps_plausible(
-        round(eps_statement, _RATIO_DIGITS), eps_trailing
-    ):
-        # Too far from Yahoo's to be the same quantity drifted a little: neither is trusted.
-        log.warning(
-            "%s: income statement EPS %.6g and trailingEps=%r differ beyond a factor of %s or "
-            "in sign; EPS and PER left out",
-            symbol,
-            eps_statement,
-            eps_trailing,
-            _EPS_MAX_FACTOR,
-        )
-        eps_trailing = None
-        per_trailing = None
-    elif eps_statement is not None:
-        _warn_if_far(symbol, "trailingEps", eps_trailing, eps_statement, _EPS_DIFF_ABS, 0.01)
-        eps_trailing = round(eps_statement, _RATIO_DIGITS)
-        if eps_trailing <= 0:
-            per_trailing = None
-        elif price is not None:
-            per_trailing = round(price / eps_trailing, _RATIO_DIGITS)
-        else:  # no price to divide: Yahoo's multiple, unchecked
-            per_trailing = _multiple(symbol, "trailingPE", _num(info.get("trailingPE")), None, None)
-    else:
-        # No trailing PER for a loss: judged by EPS, or by the statements without one.
-        earned = eps_trailing if eps_trailing is not None else net_ttm
-        loss = earned is not None and earned <= 0
-        per_trailing = (
-            None
-            if loss
-            else _multiple(symbol, "trailingPE", _num(info.get("trailingPE")), price, eps_trailing)
-        )
-    if not same_ccy:
-        eps_trailing = None
-    if eps_trailing is None and per_trailing is None:
-        eps_source = None
-    elif eps_statement is None or (price is None and per_trailing is not None):
-        eps_source = "provider"
-    else:
-        eps_source = "statement"
+    provider_quarter_end = _newer_quarter_end(symbol, info, quarterly_rows)
+
+    # Trailing EPS and PER. Both candidates are per share in the statement currency, hence
+    # only when that is the quote currency. Yahoo's own pair is never the answer: its EPS is
+    # today's price over an older PER (see the top of this module).
+    eps_trailing = per_trailing = eps_source = None
+    if same_ccy:
+        eps = _statement_ttm(quarterly, quarterly_rows, annual, annual_rows, _ROW_EPS)
+        if eps is None:
+            eps, eps_source = _eps_from_net_income(
+                symbol,
+                info,
+                _statement_ttm(quarterly, quarterly_rows, annual, annual_rows, _ROW_NET_COMMON),
+                aligned=aligned,
+                ahead=provider_quarter_end is not None,
+            )
+        elif _eps_plausible(round(eps, _RATIO_DIGITS), eps_yahoo):
+            _warn_if_far(symbol, "trailingEps", eps_yahoo, eps, _EPS_DIFF_ABS, 0.01)
+            eps_source = "statement"
+        else:
+            # Too far from Yahoo's to be the same quantity drifted a little: neither is trusted.
+            log.warning(
+                "%s: income statement EPS %.6g and trailingEps=%r differ beyond a factor of %s "
+                "or in sign; EPS and PER left out",
+                symbol,
+                eps,
+                eps_yahoo,
+                _EPS_MAX_FACTOR,
+            )
+            eps, eps_source = None, "unconfirmed"
+        if eps is not None:
+            eps_trailing = round(eps, _RATIO_DIGITS)
+            if eps_trailing > 0 and price is not None:
+                per_trailing = round(price / eps_trailing, _RATIO_DIGITS)
 
     # PSR on the revenue of the rows that are returned (a bank's `totalRevenue` in `info`
     # was 4% off the sum of its four quarters); Yahoo's own multiple otherwise.
@@ -469,6 +482,7 @@ def parse_fundamentals(
         annual=annual_rows,
         quarterly=quarterly_rows,
         eps_source=eps_source,
+        provider_quarter_end=provider_quarter_end,
     )
 
 
@@ -601,7 +615,7 @@ def _warn_if_lines_missing(
     frames = [f for f in (annual, quarterly) if isinstance(f, pd.DataFrame) and not f.empty]
     if (annual_rows or quarterly_rows) and not any(_ROW_EPS in f.index for f in frames):
         log.warning(
-            "%s: no %s line in the income statement; Yahoo's trailingEps stands in",
+            "%s: no %s line in the income statement; EPS is made from the net income if it can be",
             symbol,
             _ROW_EPS,
         )
@@ -723,20 +737,21 @@ def _line(frame: Any, row: str) -> dict[date, float | None]:
     return out
 
 
-def _eps_ttm(
+def _statement_ttm(
     quarterly: Any,
     quarterly_rows: tuple[StatementRow, ...],
     annual: Any,
     annual_rows: tuple[StatementRow, ...],
+    line: str,
 ) -> float | None:
-    """Diluted EPS of the last twelve months from the statements, in the statement currency:
-    the sum of the four newest quarters when all four report it and are consecutive; or the
-    fiscal year's, when the year ends with the newest quarter (Yahoo leaves the fourth
-    quarter's EPS empty, the annual column is those same twelve months). None otherwise.
-    Basic EPS is not a substitute."""
+    """One line (diluted EPS, net income to common) of the last twelve months from the
+    statements, in the statement currency: the sum of the four newest quarters when all four
+    report it and are consecutive; or the fiscal year's, when the year ends with the newest
+    quarter (Yahoo leaves the fourth quarter's EPS empty, the annual column is those same
+    twelve months). None otherwise. Basic EPS is not a substitute for diluted."""
     head = _last_four(quarterly_rows)
     if head is not None:
-        by_period = _line(quarterly, _ROW_EPS)
+        by_period = _line(quarterly, line)
         values = [by_period.get(row.period_end) for row in head]
         if all(v is not None for v in values):
             return sum(values)
@@ -746,8 +761,61 @@ def _eps_ttm(
         # (or long) "annual" column, which is not the last twelve months.
         span = (year_end - annual_rows[1].period_end).days
         if year_end == quarterly_rows[0].period_end and _YEAR_GAP[0] <= span <= _YEAR_GAP[1]:
-            return _line(annual, _ROW_EPS).get(year_end)
+            return _line(annual, line).get(year_end)
     return None
+
+
+def _eps_from_net_income(
+    symbol: str,
+    info: dict[str, Any],
+    net_income: float | None,
+    *,
+    aligned: bool,
+    ahead: bool,
+) -> tuple[float | None, str | None]:
+    """EPS of the statement's twelve months without an EPS line (ISSUE-134): `net_income` (to
+    common, from the statement) over the average share count of the same response,
+    `totalRevenue` / `revenuePerShare`. Basic shares, so normally a little above the reported
+    diluted EPS (the sizes are at the top of this module).
+
+    With its `Fundamentals.eps_source`: (EPS, "net_income"); (None, None) when an input is
+    missing, so that there is nothing to calculate; (None, "unconfirmed") when the inputs are
+    there and one of these speaks against the result:
+    - the revenue per share is large enough for its three decimals;
+    - the average is within 5% of the shares outstanding. Off means another unit (BRK-B: the
+      average is in class A shares, 1500 times fewer), a split only one of the two reflects,
+      or shares that count in one and not the other (TSLA: 22%, and neither gives the reported
+      EPS);
+    - Yahoo's 12-month net income is the statement's, unless Yahoo's is known to be a quarter
+      ahead (`ahead`);
+    - Yahoo's net income over the average is within 10% (or two cents) of `trailingEps`,
+      which is diluted and only a few days' price move away from the reported one. This is
+      what is left to notice a large dilution by."""
+    given = _num(info.get("netIncomeToCommon"))
+    revenue, per_share = _num(info.get("totalRevenue")), _num(info.get("revenuePerShare"))
+    outstanding = _first_positive(info, "impliedSharesOutstanding", "sharesOutstanding")
+    if net_income is None or given is None or outstanding is None:
+        return None, None
+    if revenue is None or revenue <= 0 or per_share is None or per_share <= 0:
+        return None, None
+    average = revenue / per_share
+    eps_yahoo = _first(info, "trailingEps", "epsTrailingTwelveMonths")
+    failed = []
+    if per_share < _MIN_REVENUE_PER_SHARE:
+        failed.append(f"revenue per share {per_share:.6g} is rounded too coarsely")
+    if abs(outstanding / average - 1) > _SHARES_TOL:
+        failed.append(f"{average:.6g} average shares vs {outstanding:.6g} outstanding")
+    same_income = abs(net_income - given) <= _NET_INCOME_TOL * abs(given)
+    if not same_income and (aligned or not ahead):
+        failed.append(f"net income {net_income:.6g} vs netIncomeToCommon {given:.6g}")
+    if eps_yahoo is not None and abs(given / average - eps_yahoo) > max(
+        _EPS_DIFF_ABS, _EPS_YAHOO_TOL * abs(eps_yahoo)
+    ):
+        failed.append(f"{given / average:.6g} a share vs trailingEps {eps_yahoo:.6g}")
+    if failed:
+        log.warning("%s: EPS and PER left out: %s", symbol, "; ".join(failed))
+        return None, "unconfirmed"
+    return net_income / average, "net_income"
 
 
 def _eps_plausible(computed: float, yahoo: float | None) -> bool:
@@ -798,14 +866,67 @@ def _same_quarter(most_recent_quarter: Any, period_end: date) -> bool:
     Yahoo labels statement columns with the month end while the info field has the exact
     fiscal date (2026-09-26 vs 2026-09-30), so a few weeks of slack. Unknown counts as same.
     """
-    seconds = _num(most_recent_quarter)
+    quarter = _epoch_date(most_recent_quarter)
+    return quarter is None or abs((quarter - period_end).days) <= _SAME_QUARTER_DAYS
+
+
+def _epoch_date(value: Any) -> date | None:
+    """The UTC day of an `info` time in epoch seconds, None when it is not one."""
+    seconds = _num(value)
     if seconds is None:
-        return True
+        return None
     try:
-        quarter = (datetime(1970, 1, 1) + timedelta(seconds=seconds)).date()
+        return (datetime(1970, 1, 1) + timedelta(seconds=seconds)).date()
     except (OverflowError, ValueError):
-        return True
-    return abs((quarter - period_end).days) <= 20
+        return None
+
+
+def _newer_quarter_end(
+    symbol: str, info: dict[str, Any], rows: tuple[StatementRow, ...]
+) -> date | None:
+    """The end of the quarter Yahoo's summary values run to when the quarterly table does not
+    have that quarter yet, else None (ISSUE-129).
+
+    `info["mostRecentQuarter"]` is that day in epoch seconds. Checked on live responses
+    (2026-12-11): where it falls in the table's newest quarter the four quarters sum to
+    `info["totalRevenue"]` exactly (AAPL, MSFT, TSLA: 0.000%). For NVDA it was 2026-10-25 with
+    a table up to 2026-07-31; the sum was 16.3% short, and the missing quarter implied by
+    `totalRevenue` was 103.22% above the same quarter a year before, which is
+    `info["revenueGrowth"]` (103.2%).
+
+    It is only passed on when nothing in the response speaks against it: one or two quarters
+    after the newest row, not after the quote's own time, and neither the revenue nor the net
+    income of the table's four quarters is already Yahoo's 12-month figure (the summary
+    would still be the table's twelve months). The net income is what can be held against it
+    for a bank or an insurer, whose rows have no revenue."""
+    quarter = _epoch_date(info.get("mostRecentQuarter"))
+    if quarter is None or not rows:
+        return None
+    ahead = (quarter - rows[0].period_end).days
+    if ahead <= _SAME_QUARTER_DAYS:
+        return None
+    quoted = _epoch_date(info.get("regularMarketTime"))
+    unmoved = []  # 12-month figures that are still the sum of the table's four quarters
+    for line, field in (("revenue", "totalRevenue"), ("net_income", "netIncomeToCommon")):
+        computed, given = _ttm(rows, line), _num(info.get(field))
+        if computed is not None and given is not None and _revenue_close(computed, given):
+            unmoved.append(field)
+    if ahead > _NEWER_QUARTER_MAX_DAYS:
+        reason = "more than two quarters ahead"
+    elif quoted is not None and quarter > quoted:
+        reason = f"after the quote ({quoted})"
+    elif unmoved:
+        reason = f"{' and '.join(unmoved)} still the table's four quarters"
+    else:
+        return quarter
+    log.warning(
+        "%s: mostRecentQuarter %s is not used, newest statement quarter %s: %s",
+        symbol,
+        quarter,
+        rows[0].period_end,
+        reason,
+    )
+    return None
 
 
 def _multiple(

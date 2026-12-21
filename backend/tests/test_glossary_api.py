@@ -164,7 +164,8 @@ def test_drawdown_walks_the_largest_holding_through_its_worst_fall_of_the_year(c
     body = mine(client, "drawdown")
     assert body["available"] is True, body
     name = top["symbol"].removesuffix("-USD")
-    assert body["lines_ko"][0].startswith(f"{name}을 지금 가진 만큼(")
+    # No particle right after the ticker, whatever it is (ISSUE-125).
+    assert body["lines_ko"][0].startswith(f"{name} 지금 가진 만큼(")
     assert "원" in body["lines_ko"][0]
     assert body["caveat_ko"] == gs.PAST_CAVEAT_KO
 
@@ -262,7 +263,7 @@ def test_drawdown_falls_back_when_no_crash_covers_enough_of_my_money(client):
     client.app.dependency_overrides[get_stress_service] = lambda: stub
     body = mine(client, "drawdown")
     assert body["available"] is True
-    assert "을 지금 가진 만큼(" in body["lines_ko"][0]
+    assert " 지금 가진 만큼(" in body["lines_ko"][0]
 
 
 def test_drawdown_with_the_real_stress_service_names_a_scenario(client):
@@ -274,4 +275,4 @@ def test_drawdown_with_the_real_stress_service_names_a_scenario(client):
     if any(first.startswith(n) for n in names):
         assert body["lines_ko"][-1] == CASH_EXCLUDED_KO
     else:  # every covered window happened to rise for these random walks
-        assert "을 지금 가진 만큼(" in first
+        assert " 지금 가진 만큼(" in first

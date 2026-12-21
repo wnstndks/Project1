@@ -5260,6 +5260,18 @@
             "type": "array",
             "title": "Quarterly"
           },
+          "provider_quarter_end": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Provider Quarter End"
+          },
           "notes": {
             "items": {
               "type": "string",
@@ -5274,7 +5286,10 @@
                 "net_income_above_operating_income_annual",
                 "currency_mismatch",
                 "revenue_not_confirmed",
-                "eps_from_provider"
+                "eps_from_provider",
+                "eps_newer_period",
+                "eps_from_net_income",
+                "eps_not_confirmed"
               ]
             },
             "type": "array",
@@ -5318,6 +5333,7 @@
           "debt_to_equity_pct",
           "annual",
           "quarterly",
+          "provider_quarter_end",
           "notes",
           "source_ko",
           "disclaimer_ko"
@@ -6838,6 +6854,10 @@
             },
             "type": "array",
             "title": "Warnings"
+          },
+          "refreshing": {
+            "type": "boolean",
+            "title": "Refreshing"
           }
         },
         "type": "object",
@@ -6847,7 +6867,8 @@
           "days",
           "finnhub_enabled",
           "sentiment_enabled",
-          "warnings"
+          "warnings",
+          "refreshing"
         ],
         "title": "NewsOut"
       },
@@ -7883,7 +7904,8 @@
                   "below_stop",
                   "rebalance_reduce",
                   "class_over",
-                  "crypto_over_cap"
+                  "crypto_over_cap",
+                  "cash_under"
                 ]
               },
               {
@@ -8886,6 +8908,17 @@
             },
             "type": "array",
             "title": "Labels"
+          },
+          "note_ko": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note Ko"
           },
           "approx_qty": {
             "anyOf": [

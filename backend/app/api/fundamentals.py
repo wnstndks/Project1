@@ -136,8 +136,16 @@ def _notes(data: Fundamentals | None) -> list[NoteCode]:
     statements = (*data.quarterly, *data.annual)
     if statements and all(row.revenue is None for row in statements):
         notes.append("revenue_not_confirmed")
-    if data.eps_source == "provider":
+    if data.eps_source == "net_income":
+        notes.append("eps_from_net_income")
+    elif data.eps_source == "provider":
         notes.append("eps_from_provider")
+        # An EPS computed from the statement ends with the same quarter as the rows, so only
+        # the provider's own can run to a later one.
+        if data.provider_quarter_end is not None:
+            notes.append("eps_newer_period")
+    elif data.eps_source == "unconfirmed":
+        notes.append("eps_not_confirmed")
     return notes
 
 

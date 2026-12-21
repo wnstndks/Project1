@@ -57,7 +57,7 @@ from app.services.transactions import IMPORT_NOTE_ESTIMATED, IMPORT_NOTES
 from app.strategy import coach as engine
 from app.strategy.coach import CashRecord, HoldingView, Policy, RiskWindow, TradeView
 from app.strategy.execution import KillSwitch
-from app.strategy.risk import Book, RiskLimits, apply_decision, kill_switch_triggers, max_drawdown
+from app.strategy.risk import Book, RiskLimits, kill_switch_triggers, max_drawdown
 from app.strategy.rules import BLOCK_LABELS, RuleSettings
 
 # A hand-entered cash balance older than this is flagged (D-033 §5).
@@ -1469,7 +1469,9 @@ class CoachService:
                 | {
                     "status_label_ko": labels[c.status],
                     # Names the line's own figure ("이 매수로 비중이 커져요"), V-4.
-                    "effect_label_ko": engine.pretrade_effect_label_ko(c.code, c.effect),
+                    "effect_label_ko": engine.pretrade_effect_label_ko(
+                        c.code, c.effect, c.passed_target
+                    ),
                     "already_outside": flag,
                 }
                 for c, flag in zip(result.checks, outside, strict=True)
@@ -1577,14 +1579,15 @@ class CoachService:
     @staticmethod
     def _already_outside(c: engine.PretradeItem) -> bool:
         """Whether a line is one of those `PretradeCheck.already_outside` counts: outside
-        the policy before the buy and after it, and not made worse by it. The engine keeps
+        the policy before the buy and after it, and known not to be made worse by it (an
+        "unknown" effect is not that, ISSUE-128). The engine keeps
         only the count, so the line is read back from its own fields the way the engine
         defines them: every line, a class band included, is outside when its status is
         "over" (a class outside its band after the buy is "over" even when the buy brings it
         nearer the target; that is its `effect` "better"), and `status_before` is "over"
         exactly when it was outside before. `pretrade` refuses to answer if these flags do
         not add up to the engine's count."""
-        if c.status_before != "over" or c.effect == "worse":
+        if c.status_before != "over" or c.effect in ("worse", "unknown"):
             return False
         return c.status == "over"
 
@@ -1725,8 +1728,10 @@ class CoachService:
 
     def rebalance(self) -> dict:
         """The orders a move to the policy's targets would mean, over the current holdings
-        only, checked against the limits the way paper trading checks them. Nothing is placed;
-        fees are 0 and the UI says so."""
+        only, checked against the limits the way paper trading checks them, and down to the
+        caps whatever the allowed difference (ISSUE-126). An increase of a symbol the rule
+        check puts under its stop line says so on its row (`note_ko`, ISSUE-132). Nothing is
+        placed; fees are 0 and the UI says so."""
         policy = self._policy_obj(self.get_policy())
         cash = self._cash_record(self.get_cash())
         fx_now = self._fx_now()
@@ -1757,12 +1762,24 @@ class CoachService:
         )
         book = Book(cash_krw or 0.0, {h.symbol: h.value_krw for h in views})
         decisions = engine.rebalance_plan(book, plan, limits, policy.rebalance_band_pt)
+        # The rule check is asked only when there is an increase to remark on.
+        under = (
+            [c["symbol"] for c in self.rules.check_all()["checks"] if c["below_stop"]]
+            if any(d.order.side == "buy" for d in decisions)
+            else []
+        )
+        row_notes = engine.rebalance_order_notes(
+            plan, book, decisions, limits, policy.rebalance_band_pt, under
+        )
         w = {x.symbol: x for x in engine.weights(views, cash_krw)}
         by_symbol = {h.symbol: h for h in views}
+        # Without a cash target each target is a share of what stays invested, so the row shows
+        # where the orders stop, not a share of the book before them.
+        ends = engine.plan_after(plan, book, decisions)
 
         targets = []
         for h in views:
-            target = plan.targets.get(h.symbol, 0.0) * 100
+            target = ends.targets.get(h.symbol, 0.0) * 100
             current = w[h.symbol].weight_pct
             targets.append(
                 {
@@ -1772,12 +1789,11 @@ class CoachService:
                     "target_pct": target,
                     "drift_pt": current - target,
                     "source": plan.source.get(h.symbol, "remainder"),
-                    "capped": h.symbol in plan.capped,
+                    "capped": h.symbol in ends.capped,
                 }
             )
 
         orders = []
-        after = book
         for d in decisions:
             h = by_symbol[d.order.symbol]
             allowed = d.notional
@@ -1796,6 +1812,7 @@ class CoachService:
                     "status": d.status,
                     "reasons": list(d.reasons),
                     "labels": [BLOCK_LABELS.get(r, r) for r in d.reasons],
+                    "note_ko": row_notes.get(h.symbol),
                     "approx_qty": qty,
                     "price": h.price,
                     "currency": h.currency,
@@ -1803,13 +1820,12 @@ class CoachService:
                     "realized_pnl_krw_if_sold": realized,
                 }
             )
-            after = apply_decision(after, d)
 
+        after = engine.book_after(book, decisions)
         equity_after = after.equity
+        # The plan's first note is the one line about cash (where the buys' money comes from).
         notes = list(plan.notes)
-        notes += engine.rebalance_notes(views, plan, decisions, policy, cash_krw)
-        if cash is None:
-            notes.append(engine.NO_CASH_NOTE_KO)
+        notes += engine.rebalance_notes(views, plan, decisions, policy, cash_krw, limits)
         notes.append(FEES_CAVEAT_KO)
         return headline | {
             "empty": False,

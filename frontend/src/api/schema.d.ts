@@ -2124,8 +2124,10 @@ export interface components {
             annual: components["schemas"]["StatementRowOut"][];
             /** Quarterly */
             quarterly: components["schemas"]["StatementRowOut"][];
+            /** Provider Quarter End */
+            provider_quarter_end: string | null;
             /** Notes */
-            notes: ("per_negative_earnings" | "per_forward_negative_earnings" | "operating_loss_net_profit" | "operating_loss_net_profit_annual" | "operating_income_not_reported" | "zero_revenue_quarter" | "net_income_above_operating_income" | "net_income_above_operating_income_annual" | "currency_mismatch" | "revenue_not_confirmed" | "eps_from_provider")[];
+            notes: ("per_negative_earnings" | "per_forward_negative_earnings" | "operating_loss_net_profit" | "operating_loss_net_profit_annual" | "operating_income_not_reported" | "zero_revenue_quarter" | "net_income_above_operating_income" | "net_income_above_operating_income_annual" | "currency_mismatch" | "revenue_not_confirmed" | "eps_from_provider" | "eps_newer_period" | "eps_from_net_income" | "eps_not_confirmed")[];
             /** Source Ko */
             source_ko: string;
             /** Disclaimer Ko */
@@ -2715,6 +2717,8 @@ export interface components {
             sentiment_enabled: boolean;
             /** Warnings */
             warnings: string[];
+            /** Refreshing */
+            refreshing: boolean;
         };
         /** OverlapOut */
         OverlapOut: {
@@ -3077,7 +3081,7 @@ export interface components {
             /** Room After Krw */
             room_after_krw: number | null;
             /** Room Withheld */
-            room_withheld: ("below_stop" | "rebalance_reduce" | "class_over" | "crypto_over_cap") | null;
+            room_withheld: ("below_stop" | "rebalance_reduce" | "class_over" | "crypto_over_cap" | "cash_under") | null;
             /** Room Withheld Ko */
             room_withheld_ko: string | null;
             /** Room Limit */
@@ -3374,6 +3378,8 @@ export interface components {
             reasons: string[];
             /** Labels */
             labels: string[];
+            /** Note Ko */
+            note_ko?: string | null;
             /** Approx Qty */
             approx_qty: number | null;
             /** Price */

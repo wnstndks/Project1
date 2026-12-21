@@ -74,15 +74,16 @@ class Fundamentals:
     they are the numbers the rows next to them give. Where the rows cannot give them, the
     net margin and the revenue growth fall back to the provider's own figure of the same
     definition; the operating margin does not (the provider's has no fixed period) and is
-    None. The trailing EPS, the trailing PER and the PSR follow the same rule: the last four
-    quarters of the income statement (diluted EPS summed, price over it, market cap over
-    the summed revenue), and the provider's own figures, checked against each other, only
-    where the statement cannot give them.
+    None. The PSR is the market cap over the last four quarters' revenue, with the same
+    fallback. The trailing EPS is the last four quarters' diluted EPS, or their net income
+    to common over the average share count when there is no EPS line (`eps_source`); the
+    trailing PER is the price over that EPS. Neither falls back to the provider's own: that
+    one moves with the share price (ISSUE-134), so both are None when nothing better is there.
 
     When the quote currency is not known to be the statement currency (an ADR: statements
     in TWD, quoted in USD), the figures denominated in or mixing the quote currency
-    (`market_cap`, both EPS, `book_value_per_share`, `pbr`, `psr`) are None; ratios within
-    one currency and the statements themselves are still given.
+    (`market_cap`, both EPS, `per_trailing`, `book_value_per_share`, `pbr`, `psr`) are None;
+    ratios within one currency and the statements themselves are still given.
     """
 
     symbol: str
@@ -108,10 +109,19 @@ class Fundamentals:
     debt_to_equity_pct: float | None  # total debt / shareholders' equity, percent
     annual: tuple[StatementRow, ...] = ()  # newest first, at most 4
     quarterly: tuple[StatementRow, ...] = ()  # newest first, at most 5
-    # Where `eps_trailing` and `per_trailing` come from: "statement" when both follow from the
-    # income statement, "provider" when either one given here is the provider's own figure
-    # (no diluted EPS in the statement, an ADR), None when neither is given or it is unknown.
+    # Where `eps_trailing` (and with it `per_trailing`) comes from: "statement" = the reported
+    # diluted EPS in the income statement; "net_income" = net income to common over the
+    # average share count, close to the reported one but not it; "provider" = the provider's
+    # own figure, only in payloads cached before ISSUE-134. Without an EPS: "unconfirmed" = one
+    # could be calculated but a check of the same response spoke against it, so EPS and PER were
+    # both left out; None = there was nothing to calculate it from (or an ADR).
     eps_source: str | None = None
+    # The last day of the newest quarter the provider's own summary figures cover, only when
+    # that is a later quarter than `quarterly[0]` (right after a release the summary moves
+    # first; ISSUE-129). The provider's 12-month figures then end on this day and the ones
+    # computed from the rows end with `quarterly[0].period_end`. None when both end with the
+    # same quarter, and when the provider's date is missing or does not hold up.
+    provider_quarter_end: date | None = None
 
 
 def split_fraction(ratio: Decimal) -> Fraction:

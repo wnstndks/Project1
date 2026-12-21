@@ -857,7 +857,7 @@ def test_targets_remainder_zero_when_explicit_targets_fill_the_class_is_noted():
         WIDE,
         cash_known=True,
     )
-    assert "2개(C, D)" in next(n for n in many.notes if "목표 0%" in n)
+    assert "2개(C·D)" in next(n for n in many.notes if "목표 0%" in n)
     some = construct_targets([holding("A", target=50), holding("C")], pol, WIDE, cash_known=True)
     assert some.targets["C"] == pytest.approx(0.30)
     assert not any("목표 0%" in n for n in some.notes)
@@ -937,8 +937,11 @@ def test_targets_apply_symbol_and_crypto_caps_and_sum_to_at_most_one():
     assert plan.targets["A"] == pytest.approx(0.20)
     assert set(plan.capped) == {"A", "X", "Y"}
     assert sum(plan.targets.values()) == pytest.approx(0.50)
-    assert any("전체의 50.0%는 현금으로 남습니다" in n for n in plan.notes)
-    assert coach.CASH_UNKNOWN_TARGET_NOTE_KO in plan.notes
+    # What stays cash is said from the book after the orders, not from the targets (ISSUE-126).
+    assert not any("현금으로 남" in n for n in plan.notes)
+    assert plan.crypto == ("X", "Y") and plan.max_crypto_weight == pytest.approx(0.30)
+    # One line about cash: the before-buy check's sentence and where the buys' money comes from.
+    assert plan.notes == (coach.REBALANCE_CASH_UNKNOWN_KO,)
 
 
 def test_targets_all_explicit_zero_leaves_class_unallocated():
@@ -1027,8 +1030,16 @@ def test_rebalance_without_cash_funds_buys_from_sales_only():
     orders = rebalance_plan(Book(0.0, {"A": 44.0, "B": 44.0, "C": 12.0}), plan, WIDE, band_pt=5)
     assert [(d.order.symbol, d.order.side, d.status) for d in orders] == [("C", "buy", "rejected")]
     assert "cash" in orders[0].reasons
-    funded = rebalance_plan(Book(10.0, {"A": 44.0, "B": 44.0, "C": 12.0}), plan, WIDE, band_pt=5)
-    assert funded[0].status == "accepted" and funded[0].notional == pytest.approx(10.0)
+    # With no cash target, cash in the book is not spent either (ISSUE-136); with one, it is.
+    unfunded = rebalance_plan(Book(10.0, {"A": 44.0, "B": 44.0, "C": 12.0}), plan, WIDE, band_pt=5)
+    assert [(d.order.symbol, d.status, d.notional) for d in unfunded] == [("C", "rejected", 0.0)]
+    pol = policy(target_stock_pct=90, target_crypto_pct=0, target_cash_pct=10)
+    plan = construct_targets(hs, pol, WIDE, cash_known=True, cash_krw=20.0)
+    funded = rebalance_plan(Book(20.0, {"A": 44.0, "B": 44.0, "C": 12.0}), plan, WIDE, band_pt=5)
+    # 20 of 120 is cash and 12 of it is the cash target: 8 is what a buy may take (ISSUE-138 d).
+    (buy,) = funded
+    assert (buy.order.symbol, buy.order.side, buy.status) == ("C", "buy", "clipped")
+    assert buy.notional == pytest.approx(8.0) and buy.reasons == ("cash_target",)
 
 
 def test_rebalance_band_zero_trades_every_difference_and_rejects_bad_band():
@@ -2410,16 +2421,36 @@ def test_pretrade_a_buy_that_takes_a_class_out_of_its_band_says_so():
     assert (r.status_from_buy, r.already_outside) == ("over", 1)
 
 
-def test_pretrade_passing_through_the_target_is_judged_by_distance_alone():
-    # Cash 20% against 10%: +10 → −8 is nearer ("better"), +10 → −10 is as far ("same");
-    # both end outside the band, so both are "over".
-    through = pre(mixed_book(), 200.0, buy_krw=180.0, cap_pct_of=no_cap)
-    cash = item(through, "class_drift", "cash")
-    assert (cash.status, cash.status_before, cash.effect) == ("over", "over", "better")
-    assert "지금 20.0%, 사면 2.0%로 목표 10.0%보다 적어요" in cash.detail_ko
-    emptied = pre(mixed_book(), 200.0, buy_krw=200.0, cap_pct_of=no_cap)
-    cash = item(emptied, "class_drift", "cash")
-    assert (cash.status, cash.status_before, cash.effect) == ("over", "over", "same")
+def test_pretrade_passing_the_target_out_the_other_side_is_worse():
+    # Cash 20% against 10%: +10 → −8 and +10 → −10 both end outside on the other side of the
+    # target, so this buy went too far, nearer by distance or not (ISSUE-130).
+    for buy in (180.0, 200.0):
+        r = pre(mixed_book(), 200.0, buy_krw=buy, cap_pct_of=no_cap)
+        cash = item(r, "class_drift", "cash")
+        assert (cash.status, cash.status_before, cash.effect) == ("over", "over", "worse")
+        assert cash.passed_target
+        assert cash.detail_ko.endswith(" · 이 매수로 목표를 지나쳐 허용 범위를 벗어나요")
+        assert "가까워" not in cash.detail_ko
+        assert r.status_from_buy == "over"
+    # Inside the range on the far side: the distance decides, as before (+10 → −4, band 5).
+    inside = item(pre(mixed_book(), 200.0, buy_krw=140.0, cap_pct_of=no_cap), "class_drift", "cash")
+    assert (inside.status, inside.effect, inside.passed_target) == ("ok", "better", False)
+    label = coach.pretrade_effect_label_ko
+    assert label("class_drift", "worse", True) == "이 매수로 목표를 지나쳐요"
+    assert label("class_drift", "worse") == "이 매수로 목표 비중에서 멀어져요"
+
+
+def test_a_first_buy_of_a_class_past_its_target_says_so():
+    # ISSUE-130: 0% → 400,000 / 1,400,000 = 28.6% against a target of 20%.
+    book = [holding(s, value=200_000.0) for s in ("AAA", "BBB", "CCC", "DDD", "EEE")]
+    coin = {"symbol": "XXX", "asset_class": "crypto", "currency": "KRW", "policy": policy()}
+    r = pre(book, None, buy_krw=400_000.0, **coin)
+    for cls in ("stock", "crypto"):
+        line = item(r, "class_drift", cls)
+        assert (line.status, line.status_before, line.effect) == ("over", "ok", "worse")
+        assert line.detail_ko.endswith(coach.PRETRADE_PASSED_TARGET_KO)
+        assert "가까워" not in line.detail_ko
+    assert r.status_from_buy == "over"
 
 
 def test_pretrade_coin_cap_outside_already_diluted_or_untouched_by_a_stock_buy():
@@ -3545,17 +3576,17 @@ def test_preset_keeps_goal_contribution_cash_target_and_symbol_rules(clean_env):
         500_000.0,
     )
     assert (careful.target_stock_pct, careful.target_crypto_pct, careful.target_cash_pct) == (
-        70.0,
-        10.0,
+        72.0,
+        8.0,
         20.0,
     )
     bold = coach.preset_policy("bold", s, current)
     bold_classes = (bold.target_stock_pct, bold.target_crypto_pct, bold.target_cash_pct)
-    assert bold_classes == (50.0, 30.0, 20.0)
-    # A cash target that leaves less than the preset's coin target caps the coins there.
+    assert bold_classes == (56.0, 24.0, 20.0)
+    # Little is left beside the cash: still shared 70:30, never all of it coins.
     mostly_cash = Policy(target_stock_pct=0.0, target_crypto_pct=5.0, target_cash_pct=95.0)
     squeezed = coach.preset_policy("bold", s, mostly_cash)
-    assert (squeezed.target_stock_pct, squeezed.target_crypto_pct) == (0.0, 5.0)
+    assert (squeezed.target_stock_pct, squeezed.target_crypto_pct) == (3.5, 1.5)
 
     rules = RuleSettings(ma_long=100, targets={"AAA": SymbolRule(cut_loss_pct=12.0)})
     after = coach.preset_rule_settings("careful", s, rules)
@@ -3565,6 +3596,43 @@ def test_preset_keeps_goal_contribution_cash_target_and_symbol_rules(clean_env):
     # A number changed by hand afterwards is no preset any more.
     assert coach.matching_preset(careful, after, s) == "careful"
     assert coach.matching_preset(replace_policy(careful, max_total_risk_pct=6.0), after, s) is None
+
+
+def test_a_preset_shares_what_the_cash_target_leaves_in_its_own_proportion(clean_env):
+    """ISSUE-139: coins first gave "과감하게" 5/30/65 with 65% cash and no stocks from 70%."""
+    from decimal import Decimal
+
+    s = config()
+
+    def split(name, cash, settings=s):
+        rest = round(100.0 - cash, 10)
+        current = Policy(target_stock_pct=rest, target_crypto_pct=0.0, target_cash_pct=cash)
+        p = coach.preset_policy(name, settings, current)
+        assert p.target_cash_pct == cash and p.target_crypto_pct <= p.max_crypto_weight_pct
+        assert coach.matching_preset(p, coach.preset_rule_settings(name, settings), settings) == (
+            name
+        )
+        return p.target_stock_pct, p.target_crypto_pct
+
+    coin = {"careful": 10.0, "normal": 20.0, "bold": 30.0}
+    for name, share in coin.items():
+        assert split(name, 0.0) == (100.0 - share, share)  # without a cash target, as before
+        assert split(name, 100.0) == (0.0, 0.0)
+        for tenths in range(1, 1000):
+            cash = tenths / 10
+            stock, crypto = split(name, cash)
+            assert stock > 0 and crypto > 0, (name, cash)
+            assert crypto == pytest.approx((100 - cash) * share / 100, abs=0.0501)
+            # What is stored (the decimal text of each) adds up to exactly 100.
+            assert sum(Decimal(str(x)) for x in (stock, crypto, cash)) == 100, (name, cash)
+    assert split("normal", 10.0) == (72.0, 18.0)
+    assert split("bold", 65.0) == (24.5, 10.5)
+    # Settings whose own split leaves cash: "normal" is that split, and keeps its proportion
+    # (60:30 here) with another cash target, inside the coin cap of 30.
+    other = config(strategy_budget_stock="0.6", strategy_budget_crypto="0.3")
+    assert coach.preset_policy("normal", other) == Policy.from_config(other)
+    assert split("normal", 55.0, other) == (30.0, 15.0)
+    assert split("normal", 0.0, other) == (70.0, 30.0)
 
 
 def replace_policy(p: Policy, **kwargs) -> Policy:
@@ -5136,7 +5204,8 @@ def test_rebalance_keeps_the_written_down_cash_and_pays_buys_from_sells():
     pol = policy(**STOCKS_ONLY)
     plan = construct_targets(book, pol, WIDE, cash_known=True, cash_krw=1_000.0)
     assert plan.targets == pytest.approx({"AAA": 0.20, "BBB": 0.30})  # of 2,000
-    assert coach.CASH_KEPT_SYMBOL_TARGET_NOTE_KO in plan.notes
+    # In the one line about cash, not a line of its own.
+    assert plan.notes == (f"{coach.CASH_KEPT_NOTE_KO}. {coach.CASH_KEPT_SYMBOL_TARGET_NOTE_KO}",)
     orders = rebalance_plan(Book(1_000.0, {"AAA": 700.0, "BBB": 300.0}), plan, WIDE, band_pt=5)
     assert [(d.order.symbol, d.order.side, d.status) for d in orders] == [
         ("AAA", "sell", "accepted"),
@@ -5354,7 +5423,7 @@ def test_rebalance_notes_say_what_the_orders_leave_unsaid():
         orders = rebalance_plan(
             Book(0.0, {h.symbol: h.value_krw for h in book}), plan, WIDE, pol.rebalance_band_pt
         )
-        return orders, coach.rebalance_notes(book, plan, orders, pol, None)
+        return orders, coach.rebalance_notes(book, plan, orders, pol, None, WIDE)
 
     # Coins 26% against 20%, each 3 points over: outside as a class, nothing to reduce.
     book = [
@@ -5364,7 +5433,10 @@ def test_rebalance_notes_say_what_the_orders_leave_unsaid():
     ]
     orders, said = notes(book)
     assert not any(d.order.side == "sell" for d in orders)
-    assert said == ("코인 전체는 목표보다 많지만 종목마다 차이가 작아 줄일 종목은 없어요",)
+    assert said == (
+        "가진 종목 안에서 주식 비중은 목표보다 적게, 코인 비중은 목표보다 많게 남아요. "
+        "목표보다 많은 종목은 모두 그대로 두는 범위 안이라, 줄여서 늘릴 돈으로 쓰지 않았어요",
+    )
     # Stocks 90% against 80% and AAA short of its own 50%: AAA takes BBB's place.
     book = [
         holding("AAA", value=300.0, target=50.0),
@@ -5596,3 +5668,953 @@ def test_preset_crypto_stops_fall_back_to_the_stock_distances():
     assert coach.preset_crypto_stops(p) == (25.0, 30.0)
     bare = replace(p, crypto_cut_loss_pct=None, crypto_trailing_drop_pct=None)
     assert coach.preset_crypto_stops(bare) == (p.cut_loss_pct, p.trailing_drop_pct)
+
+
+# --- ISSUE-126, 127, 131, 132: the caps are limits, the same ones everywhere ----------------------
+
+
+def rebalance_of(book, cash, pol, limits):
+    """(plan, book before, decisions, book after, notes) as the rebalance answer builds them."""
+    plan = construct_targets(book, pol, limits, cash_known=cash is not None, cash_krw=cash)
+    before = Book(cash or 0.0, {h.symbol: h.value_krw for h in book})
+    orders = rebalance_plan(before, plan, limits, pol.rebalance_band_pt)
+    after = coach.book_after(before, orders)
+    return plan, before, orders, after, coach.rebalance_notes(book, plan, orders, pol, cash, limits)
+
+
+def test_a_symbol_above_its_cap_by_less_than_the_difference_comes_down_to_the_cap():
+    # Stocks only, cap 20: AAA 24% is above its cap by 4 points, inside the 5 of the band.
+    pol = policy()
+    limits = RiskLimits()
+    book = [holding("AAA", value=240.0)] + [holding(s, value=190.0) for s in SIX[1:5]]
+    plan, before, orders, after, notes = rebalance_of(book, None, pol, limits)
+    (sell,) = orders
+    assert (sell.order.symbol, sell.order.side, sell.status) == ("AAA", "sell", "accepted")
+    assert sell.notional == pytest.approx(40.0)
+    assert after.positions["AAA"] / after.equity == pytest.approx(0.20)
+    rows = coach.rebalance_order_notes(plan, before, orders, limits, pol.rebalance_band_pt)
+    assert rows == {"AAA": "한 종목 최대 비중을 넘은 만큼만 줄여요"}
+    # 40 of 1,000 stays cash; without it in the whole AAA reads 200 / 960 = 20.8%. One line.
+    assert notes == (
+        "모두 맞추고 나면 전체의 4.0%는 현금으로 남아요. 남은 돈을 어디에 넣을지는 정하지 "
+        "않아요. 맞춘 뒤에는 남은 돈을 세부 조정의 현금 칸에 더해 주세요. 그러지 않으면 AAA "
+        "비중이 최대 비중보다 많다고 나와요",
+    )
+    # With cash written down the share after is the one beside "현금" on the same screen.
+    *_, after, notes = rebalance_of(book, 100.0, pol, limits)
+    share = after.cash / after.equity * 100
+    assert notes == (
+        f"줄이고 남은 돈이 현금에 더해져, 현금이 전체의 {share:.1f}%가 돼요. "
+        "남은 돈을 어디에 넣을지는 정하지 않아요",
+    )
+
+
+def test_coins_over_their_cap_together_share_the_excess():
+    # Coins 34% against a 30% cap (target 25), each one's own gap inside the band. The gaps
+    # above the targets are 3 + 4 + 2 = 9 points; 4 of them have to go, in that proportion.
+    pol = policy(target_stock_pct=75.0, target_crypto_pct=25.0, max_crypto_weight_pct=30.0)
+    coins = {"XXX": 100.0, "YYY": 140.0, "ZZZ": 100.0}
+    target = {"XXX": 7.0, "YYY": 10.0, "ZZZ": 8.0}
+    book = [holding(s, value=165.0) for s in SIX[:4]] + [
+        holding(s, "crypto", value=v, target=target[s], currency="KRW") for s, v in coins.items()
+    ]
+    limits = pol.limits(RiskLimits())
+    plan, before, orders, after, notes = rebalance_of(book, None, pol, limits)
+    sold = {d.order.symbol: d.notional for d in orders}
+    assert sold == {
+        "XXX": pytest.approx(40 * 3 / 9),
+        "YYY": pytest.approx(40 * 4 / 9),
+        "ZZZ": pytest.approx(40 * 2 / 9),
+    }
+    assert sum(after.positions[s] for s in coins) / after.equity == pytest.approx(0.30)
+    rows = coach.rebalance_order_notes(plan, before, orders, limits, pol.rebalance_band_pt)
+    assert set(rows.values()) == {"코인 전체가 최대 비중을 넘은 만큼 나눠서 줄여요"}
+    assert any("코인 전체 비중이 최대 비중보다 많다고" in n for n in notes)
+
+
+def test_an_increase_under_the_stop_line_carries_a_note():
+    pol = policy()
+    book = [holding("AAA", value=300.0, target=60.0), holding("BBB", value=700.0)]
+    plan, before, orders, *_ = rebalance_of(book, None, pol, WIDE)
+    assert {d.order.side for d in orders if d.order.symbol == "AAA"} == {"buy"}
+    rows = coach.rebalance_order_notes(plan, before, orders, WIDE, 5.0, ["AAA", "BBB"])
+    assert rows == {"AAA": "지금 손절선 아래인 종목이에요. 늘리기 전에 손절선부터 확인해 보세요"}
+    assert coach.rebalance_order_notes(plan, before, orders, WIDE, 5.0) == {}
+
+
+def test_the_per_order_maximum_that_leaves_a_class_outside_says_the_rest_is_for_next_time():
+    # Coins 60 of 100 against 20: one stock buy stops at 5%, so coins come down to their cap of
+    # 30 and no further, the sale money past the buy being cash already.
+    pol = policy(max_crypto_weight_pct=30.0)
+    book = [holding("AAA", value=400.0), holding("XXX", "crypto", value=600.0, currency="KRW")]
+    said = "나머지는 다음에 이어서 맞추면 돼요"
+    tight = RiskLimits(max_position_weight=1.0, max_order_fraction=0.05)
+    *_, notes = rebalance_of(book, 0.0, replace_targets(pol, 70, 20, 10), tight)
+    (note,) = [n for n in notes if said in n]
+    assert note.startswith("주식 비중은 목표보다 적게, 코인·현금 비중은 목표보다 많게 남아요. ")
+    assert "한 번에 살 수 있는 최대 금액까지만" in note
+    *_, notes = rebalance_of(book, 0.0, replace_targets(pol, 70, 20, 10), WIDE)
+    assert not any(said in n for n in notes)
+
+
+def test_a_class_still_above_after_sells_down_to_a_cap_says_why_the_rest_stays():
+    # Stocks 91% against 80 ± 5: only AAA is above its cap (23% of 20%), the others' own gaps
+    # are inside the difference, and the 3 points AAA brings in are all the coin can buy with.
+    pol = replace_targets(policy(max_crypto_weight_pct=30.0), 80, 20, 0)
+    book = [holding("AAA", value=230.0), *(holding(s, value=136.0) for s in SIX[1:6])]
+    book += [holding("XXX", "crypto", value=90.0, currency="KRW")]
+    *_, orders, after, notes = rebalance_of(book, None, pol, pol.limits(RiskLimits()))
+    assert [(d.order.symbol, d.order.side) for d in orders] == [("AAA", "sell"), ("XXX", "buy")]
+    assert after.positions["XXX"] / after.equity == pytest.approx(0.12)
+    assert notes == (
+        "가진 종목 안에서 주식 비중은 목표보다 많게, 코인 비중은 목표보다 적게 남아요. "
+        "맞추고 나면 목표보다 많은 종목은 모두 그대로 두는 범위 안이라, 더 줄여서 늘릴 돈을 "
+        "만들지는 않았어요",
+    )
+
+
+def test_no_order_at_all_still_says_which_classes_are_outside():
+    # Cash 40% against 20 ± 5, and every holding within 5 points of its own target.
+    pol = replace_targets(policy(), 60, 20, 20)
+    book = [holding(s, value=90.0) for s in SIX[:5]]
+    book += [holding("XXX", "crypto", value=150.0, currency="KRW")]
+    *_, orders, _after, notes = rebalance_of(book, 400.0, pol, pol.limits(RiskLimits()))
+    assert orders == []
+    assert notes == (
+        "주식 비중은 목표보다 적게, 현금 비중은 목표보다 많게 남아요. "
+        "종목마다 보면 목표와 벌어진 정도가 그대로 두는 범위 안이라서예요",
+    )
+
+
+def replace_targets(pol, stock, crypto, cash):
+    from dataclasses import replace
+
+    return replace(
+        pol,
+        target_stock_pct=float(stock),
+        target_crypto_pct=float(crypto),
+        target_cash_pct=float(cash),
+    )
+
+
+def test_cash_under_its_range_withholds_the_room():
+    # ISSUE-132 (b): 30 / 1,000 = 3% of cash against 20% ± 5.
+    pol = replace_targets(policy(), 60, 20, 20)
+    book = [
+        *(holding(s, value=153.0) for s in SIX[:5]),
+        holding("XXX", "crypto", value=205.0, currency="KRW"),
+    ]
+    r = pre(book, 30.0, buy_krw=10.0, policy=pol, symbol="FFF")
+    assert item(r, "class_drift", "stock").status_before == "over"
+    assert r.room_withheld == "class_over"  # the class reason comes first
+    pol = replace_targets(policy(), 60, 20, 20)
+    book = [
+        *(holding(s, value=130.0) for s in SIX[:5]),
+        holding("XXX", "crypto", value=220.0, currency="KRW"),
+    ]
+    r = pre(book, 130.0, buy_krw=10.0, policy=pol, symbol="FFF")
+    assert (r.room_krw, r.room_withheld) == (None, "cash_under")
+    assert r.room_withheld_ko == (
+        "현금 비중이 이미 목표보다 적어 더 넣을 수 있는 돈을 계산하지 않아요"
+    )
+    assert r.room_withheld_ko in item(r, "position_cap").detail_ko
+    # No cash target: cash has no range to be under.
+    assert pre(book, 130.0, buy_krw=10.0, policy=policy(), symbol="FFF").room_withheld is None
+
+
+def test_a_line_whose_effect_is_unknown_is_not_counted_as_outside_already():
+    # ISSUE-128: AAA sits under its stop, so its loss is left out of a total that is over.
+    book = [held_aaa(10, 100.0), holding("BBB", value=1_000_000.0)]
+    r = pre(
+        book,
+        None,
+        buy_krw=10_000.0,
+        policy=policy(),
+        cap_pct_of=no_cap,
+        stop_basis=basis(10, 150.0, 100.0, 150.0),
+        below_stop_symbols=["AAA"],
+        total_risk_pct_equity=12.0,
+    )
+    line = item(r, "total_risk")
+    assert (line.status_before, line.status, line.effect) == ("over", "over", "unknown")
+    others = [
+        c
+        for c in r.checks
+        if (c.status_before, c.status) == ("over", "over") and c.effect in ("same", "better")
+    ]
+    assert r.already_outside == len(others) and line not in others
+
+
+def test_the_stop_total_names_its_whole_when_cash_is_written_down():
+    pol = policy()
+    book = two_stocks()
+
+    def said(cash):
+        record = None if cash is None else CashRecord(krw=cash, as_of=TODAY)
+        found = violations(
+            pol, weights(book, cash), exposure(book, cash), None, 12.0, record, TODAY, False, WIDE
+        )
+        return next(v.detail for v in found if v.code == "total_risk_over_cap")
+
+    assert "모든 손절선에 닿으면 전체의 12.0%를" in said(None)
+    assert "모든 손절선에 닿으면 현금을 뺀 가진 종목의 12.0%를" in said(100.0)
+
+
+@pytest.mark.parametrize("cash_target", [0.0, 20.0])
+@pytest.mark.parametrize("preset", coach.PRESET_NAMES)
+def test_random_books_end_inside_the_caps_and_every_place_names_the_same_cap(
+    preset, cash_target, monkeypatch
+):
+    """The mistake that came back three times: one place's idea of a cap. Random books of an
+    index fund, several stocks and two or three coins, with no, some and a lot of cash:
+    (i) the book after every rebalance order, judged again, is above no cap, and a row left as
+        it is never was;
+    (ii) nobody holds a buy back for the weight of a symbol another place calls inside;
+    (iii) the rule check, the diagnosis, the before-buy check, the learn page and the
+        glossary example name the same cap for a symbol."""
+    import random
+    from types import SimpleNamespace
+
+    from app.services import glossary as gs
+    from app.strategy.caps import holding_shares, limit_status
+    from app.strategy.rules import LimitState, PositionView, RuleSettings, evaluate
+    from app.strategy.skills import concentration_evidence
+
+    settings = config()
+    current = replace_targets(Policy.from_config(settings), 80 - cash_target, 20, cash_target)
+    pol = coach.preset_policy(preset, settings, current)
+    limits = pol.limits(RiskLimits())
+    frame = pd.DataFrame({"date": [TODAY - timedelta(days=1)], "close": [100.0]})
+    card = gs.GlossaryService(
+        None, None, SimpleNamespace(db=None, market=None, settings=None, get_policy=dict)
+    )
+    monkeypatch.setattr(gs, "effective_limits", lambda db, s: limits)
+
+    def cap_of(symbol: str) -> float:
+        return limits.symbol_cap(symbol) * 100
+
+    def view(h, share):
+        return PositionView(h.symbol, h.asset_class, 1.0, 100.0, 100.0, share, 0, h.currency)
+
+    rng = random.Random(f"{preset}{cash_target}")
+    seen = {"reduced to a cap": 0, "coins shared": 0, "inside, near": 0, "still over": 0}
+    for i in range(240):
+        names = ["SPY", *SIX[: rng.randint(2, 6)]]
+        book = [holding(s, value=10 ** rng.uniform(4.5, 6.5)) for s in names]
+        book += [
+            holding(s, "crypto", value=10 ** rng.uniform(4.0, 6.0), currency="KRW")
+            for s in ("XXX", "YYY", "ZZZ")[: rng.randint(2, 3)]
+        ]
+        invested = sum(h.value_krw for h in book)
+        cash = (None, invested * rng.uniform(0.0, 0.3), invested * rng.uniform(1.0, 5.0))[i % 3]
+        where = (preset, cash_target, i)
+        shares = holding_shares({h.symbol: h.value_krw for h in book}, cash)
+
+        # (i) after every order nothing is above a cap
+        plan, before, orders, after, notes = rebalance_of(book, cash, pol, limits)
+        assert after.equity == pytest.approx(before.equity), where
+        assert min(after.positions.values()) >= 0 and after.cash >= -1e-6, where
+        for s, value in after.positions.items():
+            assert limit_status(value / after.equity * 100, cap_of(s)) != "over", (where, s)
+        coins = sum(after.positions.get(s, 0.0) for s in plan.crypto)
+        assert limit_status(coins / after.equity * 100, pol.max_crypto_weight_pct) != "over", where
+        left = [
+            holding(h.symbol, h.asset_class, value=after.positions[h.symbol], currency=h.currency)
+            for h in book
+            if h.symbol in after.positions
+        ]
+        again = violations(
+            pol,
+            weights(left, after.cash),
+            exposure(left, after.cash),
+            None,
+            None,
+            None,
+            TODAY,
+            False,
+            limits,
+        )
+        assert not {v.code for v in again} & {"position_over_cap", "crypto_over_cap"}, where
+        for d in orders:
+            assert d.order.side == "buy" or d.status == "accepted", where
+        moved = {d.order.symbol for d in orders}
+        for s in shares:
+            assert s in moved or limit_status(shares[s], cap_of(s)) != "over", (where, s)
+        # The leftover sentence is the book's own cash, and the unwritten leftover is said.
+        pct = f"{after.cash / after.equity * 100:.1f}%"
+        grew = after.cash - before.cash >= 1.0 and after.cash / after.equity >= 5e-4
+        said = [n for n in notes if "현금으로 남아요" in n or "현금에 더해져" in n]
+        assert (len(said) == 1 and pct in said[0]) if grew else not said, (where, notes)
+        alone = holding_shares(after.positions)
+        still = {s for s in alone if limit_status(alone[s], cap_of(s)) == "over"}
+        warned = [n for n in notes if "현금 칸에 더해 주세요" in n]
+        if cash is None and grew and still:
+            top = max(alone[s] for s in still)
+            heaviest = [s for s in still if alone[s] > top - 1e-5]  # some share a cap
+            counted = any(f"{s} 등 {len(still)}개" in warned[0] for s in heaviest)
+            named = all(s in warned[0] for s in still) if len(still) <= 3 else counted
+            assert len(warned) == 1 and named, (where, warned)
+            seen["still over"] += 1
+        if any(g > 1e-6 for g in coach._class_gaps(pol, plan, after, cash is not None).values()):
+            assert notes, (where, "a class ends outside its range and nothing says so")
+        rows = coach.rebalance_order_notes(plan, before, orders, limits, pol.rebalance_band_pt)
+        seen["reduced to a cap"] += sum("한 종목" in n for n in rows.values())
+        seen["coins shared"] += sum("코인 전체" in n for n in rows.values())
+        # (iv) ISSUE-136: one rebalance followed is the end of it. Asked again with the leftover
+        # written down as cash: no order unless a per-order maximum cut the first, and then
+        # never one that turns a first-round order back (ISSUE-138 d: with a cash target too).
+        # Not with a cash target and cash not written down: writing the leftover down is the
+        # first the app hears of cash, which then has a target to meet.
+        _, _, second, _, _ = rebalance_of(left, after.cash, pol, limits)
+        tiny = 1e-6 * after.equity
+        first = {d.order.symbol: d.order.side for d in orders if d.notional > tiny}
+        moves = [d for d in second if d.notional > tiny]
+        clipped = any(r.startswith("max_order") for d in orders for r in d.reasons)
+        if cash_target == 0.0 or cash is not None:
+            assert clipped or not moves, (where, moves)
+            assert all(first.get(d.order.symbol, d.order.side) == d.order.side for d in moves), (
+                where
+            )
+        # (v) without a cash target, or with cash not written down, buys are paid by the sells
+        bought = sum(d.notional for d in orders if d.order.side == "buy")
+        sold = sum(d.notional for d in orders if d.order.side == "sell")
+        if cash_target == 0.0 or cash is None:
+            assert bought <= sold + tiny, where
+        # (vi) every class still outside its range is named with "목표" in one sentence
+        sentences = [s for n in notes for s in n.split(". ")]
+        for c, gap in coach._class_gaps(pol, plan, after, cash is not None).items():
+            if gap > 1e-6:
+                label = coach.CLASS_LABELS_KO[c]
+                assert any(f"{label}" in s and "목표" in s for s in sentences), (where, c, notes)
+
+        # (ii) and (iii), symbol by symbol
+        reduce = coach.rebalance_reduces(book, cash, pol, limits)
+        assert reduce == {d.order.symbol for d in orders if d.order.side == "sell"}
+        diagnosed = violations(
+            pol, weights(book, cash), exposure(book, cash), None, None, None, TODAY, False, limits
+        )
+        over = {v.subject: v.limit for v in diagnosed if v.code == "position_over_cap"}
+        for h in book:
+            s = h.symbol
+            checked = evaluate(view(h, shares[s]), frame, RuleSettings(), LimitState(limits=limits))
+            named = shares[s] + checked.weight_room_pt - checked.over_cap_pt
+            r = pre(
+                book,
+                cash,
+                symbol=s,
+                asset_class=h.asset_class,
+                currency=h.currency,
+                policy=pol,
+                cap_pct_of=cap_of,
+                reduce_symbols=reduce,
+            )
+            line = item(r, "position_cap")
+            assert named == pytest.approx(cap_of(s)), (where, s)
+            assert r.cap_pct == line.limit == pytest.approx(named), (where, s)
+            assert line.status_before == checked.cap_status, (where, s)
+            assert (s in over) == (checked.cap_status == "over"), (where, s)
+            if s in over:
+                assert over[s] == pytest.approx(named)
+                assert s in reduce, (where, s)
+            at_cap = shares[s] >= cap_of(s) - 1e-9
+            weight_codes = {"max_position_weight", "max_index_fund_weight"}
+            assert bool(weight_codes & set(checked.blocked_by)) == at_cap, (where, s)
+            assert (rows.get(s) or "").startswith("한 종목") <= at_cap, (where, s)
+            if r.room_withheld is None and not at_cap and r.room_limit == "position_cap":
+                assert r.room_krw > 0, (where, s)
+            seen["inside, near"] += checked.cap_status == "warn"
+
+        # The learn habit and the glossary card name the largest holding beside its cap.
+        top = max(book, key=lambda h: h.value_krw)
+        habit = concentration_evidence(book, cash, pol, cap_of, TODAY)
+        assert f"최대 비중 {cap_of(top.symbol):g}%" in habit.lines[0].text_ko, (where, habit)
+        monkeypatch.setattr(gs, "recorded_cash_krw", lambda db, m, cash=cash: cash)
+        lines = card._concentration(
+            "weight",
+            [
+                SimpleNamespace(
+                    symbol=h.symbol,
+                    weight=h.value_krw / invested * 100,
+                    market_value_krw=h.value_krw,
+                )
+                for h in book
+            ],
+        ).lines_ko
+        assert lines[0].startswith(f"가장 큰 종목은 {top.symbol}, ")
+        assert f" {cap_of(top.symbol):g}%예요." in lines[1], (where, lines)
+    assert seen["reduced to a cap"] > 20 and seen["inside, near"] > 20, seen
+    assert seen["still over"] > 20, seen
+    # "보통" aims coins 10 points under their cap, more than the allowed difference.
+    assert seen["coins shared"] > 5 or preset == "normal", seen
+
+
+# --- ISSUE-136, 138: one rebalance is the end of it, and it says little ---------------------------
+
+
+@pytest.mark.parametrize("cash", [None, 0.0])
+def test_following_the_rebalance_once_leaves_nothing_to_do(cash):
+    # AAA 80% (cap 20) and XXX 20% on its 20% target. XXX is not below its target, so nothing
+    # can be bought: only AAA's excess is sold, and XXX is not touched by the second pass.
+    settings = config()
+    pol = coach.preset_policy("normal", settings, Policy.from_config(settings))
+    limits = pol.limits(RiskLimits())
+    book = [holding("AAA", value=800_000.0)]
+    book += [holding("XXX", "crypto", value=200_000.0, currency="KRW")]
+    _, _, orders, after, notes = rebalance_of(book, cash, pol, limits)
+    (sell,) = [d for d in orders if d.notional > 1]
+    assert (sell.order.symbol, sell.order.side) == ("AAA", "sell")
+    assert sell.notional == pytest.approx(600_000.0)
+    assert after.cash == pytest.approx(600_000.0)
+    # Stocks end outside their range and the sentence gives the cap as the reason.
+    assert any("주식 비중은 목표보다 적게" in n for n in notes), notes
+    assert any(
+        n.endswith("지금 가진 종목으로는 최대 비중까지만 담을 수 있어서예요") for n in notes
+    ), notes
+    left = [
+        holding(h.symbol, h.asset_class, value=after.positions[h.symbol], currency=h.currency)
+        for h in book
+    ]
+    _, _, second, _, _ = rebalance_of(left, after.cash, pol, limits)
+    assert [d for d in second if d.notional > 1] == []
+
+
+@pytest.mark.parametrize("preset", coach.PRESET_NAMES)
+def test_the_rebalance_notes_stay_short(preset):
+    """At most four lines with the fee line the service adds (ISSUE-136), or five when stocks or
+    coins trade places inside their class, without a target of one's own on a symbol."""
+    import random
+
+    settings = config()
+    pol = coach.preset_policy(preset, settings, Policy.from_config(settings))
+    limits = pol.limits(RiskLimits())
+    rng = random.Random(f"short {preset}")
+    moved = coach.REBALANCE_WITHIN_CLASS_KO.split("{cls}")[-1]
+    for i in range(300):
+        book = random_book(rng, ("mixed", "stock", "crypto")[i % 3])
+        invested = sum(h.value_krw for h in book)
+        for cash in (None, invested * rng.uniform(0.0, 1.0)):
+            plan, *_, notes = rebalance_of(book, cash, pol, limits)
+            lines = (*plan.notes, *notes)
+            inside = sum(n.endswith(moved) for n in lines)
+            assert inside <= 1 and len(lines) + 1 - inside <= 4, (preset, i, lines)
+            assert len(set(lines)) == len(lines), lines
+            assert not any(n.endswith("니다") for n in lines), lines
+
+
+ONE_ORDER = RiskLimits(max_order_fraction=1.0)
+
+
+def won(**values: float) -> list[HoldingView]:
+    """Holdings by value; XXX, YYY and ZZZ are coins."""
+    coins = ("XXX", "YYY", "ZZZ")
+    return [
+        holding(s, "crypto", value=v, currency="KRW") if s in coins else holding(s, value=v)
+        for s, v in values.items()
+    ]
+
+
+def amounts(orders) -> dict[str, float]:
+    return {
+        d.order.symbol: d.notional if d.order.side == "buy" else -d.notional
+        for d in orders
+        if d.notional > 0
+    }
+
+
+def test_the_reason_for_a_class_left_outside_is_true_of_the_book():
+    """ISSUE-138 (a): the caps are the reason only when nothing held in the class has room."""
+    pol = policy(max_crypto_weight_pct=30.0)
+    limits = pol.limits(RiskLimits())
+    why = coach.REBALANCE_OUTSIDE_WHY_KO
+    # SPY stands at 5% of an 80% cap; what AAA cannot take is not passed on to it.
+    *_, notes = rebalance_of(won(AAA=800_000, SPY=50_000, XXX=150_000), 0.0, pol, limits)
+    assert notes[-1] == (
+        "가진 종목 안에서 주식 비중은 목표보다 적게, 코인 비중은 목표보다 많게 남아요. "
+        "최대 비중 때문에 다 담지 못한 몫을 다른 종목에 더 넣으라고 하지는 않아서예요"
+    )
+    # AAA is the only stock and on its cap.
+    *_, notes = rebalance_of(won(AAA=800_000, XXX=200_000), 0.0, pol, limits)
+    assert notes[-1].endswith(why["cap"])
+    # XXX is 10 points over and five stocks are 2 short each: no one to spend XXX's money on.
+    five = won(**dict.fromkeys(SIX[:5], 140_000), XXX=300_000)
+    wide = policy(max_crypto_weight_pct=40.0)
+    *_, orders, _, notes = rebalance_of(five, None, wide, WIDE)
+    assert orders == [] and notes[-1].endswith(why["no_use"])
+
+
+def test_a_typed_target_left_unmet_is_named():
+    """ISSUE-138 (c): AAA is cut to its cap, not to the 10% the user typed, and a line says so."""
+    pol = policy(max_crypto_weight_pct=30.0)
+    limits = pol.limits(RiskLimits())
+    book = [holding("AAA", value=210_000.0, target=10.0)]
+    book += won(BBB=200_000, DDD=200_000, EEE=190_000, XXX=200_000)
+    *_, orders, _, notes = rebalance_of(book, None, pol, limits)
+    assert amounts(orders) == pytest.approx({"AAA": -10_000.0})
+    said = (
+        "AAA 비중은 적어 둔 목표보다 많게 남아요. "
+        "지금 더 줄이면 그 돈이 현금으로만 남아서, 여기까지만 계산했어요"
+    )
+    assert notes[-1] == said
+    # Two such symbols share the line.
+    book[1] = holding("BBB", value=200_000.0, target=5.0)
+    *_, notes = rebalance_of(book, None, pol, limits)
+    assert [n for n in notes if "적어 둔 목표보다" in n] == [said.replace("AAA", "AAA·BBB")]
+    # SPY can be bought, 50,000 at a time: the rest is for the next visit.
+    book = [holding("AAA", value=210_000.0, target=10.0), *won(SPY=590_000, XXX=200_000)]
+    *_, orders, _, notes = rebalance_of(book, None, pol, limits)
+    assert amounts(orders) == pytest.approx({"AAA": -50_000.0, "SPY": 50_000.0})
+    (line,) = [n for n in notes if "적어 둔 목표보다" in n]
+    assert "한 번에 살 수 있는 최대 금액까지만" in line and "다음에" in line
+    # Within the allowed difference of the typed target there is nothing to say.
+    book = [holding("AAA", value=140_000.0, target=10.0), *won(SPY=660_000, XXX=200_000)]
+    *_, notes = rebalance_of(book, None, pol, limits)
+    assert not any("적어 둔 목표보다" in n for n in notes)
+
+
+@pytest.mark.parametrize("base", [RiskLimits(), ONE_ORDER])
+def test_with_a_cash_target_nothing_just_sold_is_bought_back(base):
+    """ISSUE-138 (d): SPY was sold for 71,493 and bought back the next time. The list is the
+    difference between the book and where following it stops."""
+    pol = Policy(
+        max_position_weight_pct=10,
+        max_crypto_weight_pct=10,
+        target_stock_pct=80,
+        target_crypto_pct=10,
+        target_cash_pct=10,
+    )
+    limits = pol.limits(base)
+    *_, orders, after, notes = rebalance_of(won(SPY=700_000, AAA=290_000), 10_000.0, pol, limits)
+    # No coin is held: stock 80/90 and cash 10/90 of everything. AAA comes down to its 10%,
+    # then SPY's share of the stock target is 700/800 of 888,889 = 777,778.
+    bought = min(700_000 / 9, base.max_order_fraction * 1_000_000)
+    assert amounts(orders) == pytest.approx({"AAA": -190_000.0, "SPY": bought}, rel=1e-5)
+    assert after.cash == pytest.approx(200_000 - bought)
+    assert any(f"현금이 전체의 {after.cash / 10_000:.1f}%가 돼요" in n for n in notes)
+    left = [holding(s, value=v) for s, v in after.positions.items()]
+    _, _, second, *_ = rebalance_of(left, after.cash, pol, limits)
+    assert amounts(second) == {}
+
+
+def test_cash_spent_on_increases_says_its_share_after():
+    """The screen prints no cash share after the orders, so the line does."""
+    pol = replace_targets(policy(max_crypto_weight_pct=30.0), 70, 20, 10)
+    book = won(SPY=600_000, XXX=100_000)
+    *_, orders, after, notes = rebalance_of(book, 300_000.0, pol, WIDE)
+    assert amounts(orders) == pytest.approx({"SPY": 100_000.0, "XXX": 100_000.0})
+    assert after.cash == pytest.approx(100_000.0)  # its target, not under it
+    assert notes == ("늘리는 데 적어 둔 현금을 써서, 현금이 전체의 10.0%가 돼요",)
+    # Sells that only bring cash up to its target leave nothing over.
+    *_, after, notes = rebalance_of(won(SPY=800_000, XXX=200_000), 0.0, pol, WIDE)
+    assert after.cash == pytest.approx(100_000.0)
+    assert notes == ("줄인 돈이 현금에 더해져, 현금이 전체의 10.0%가 돼요",)
+    # Nothing moves: no line about cash.
+    *_, orders, _, notes = rebalance_of(won(SPY=700_000, XXX=200_000), 100_000.0, pol, WIDE)
+    assert orders == [] and notes == ()
+
+
+def test_too_little_money_is_shared_by_what_each_still_needs():
+    """ISSUE-138, the proportional share: not in the order of the alphabet."""
+    pol = replace_targets(policy(max_crypto_weight_pct=30.0), 90, 0, 10)
+    book = [
+        holding("AAA", value=100_000.0, target=20.0),  # 100,000 short
+        holding("BBB", value=100_000.0, target=40.0),  # 300,000 short
+        holding("DDD", value=340_000.0, target=30.0),  # 40,000 above, inside the difference
+    ]
+    plan = construct_targets(book, pol, WIDE, cash_known=True, cash_krw=460_000.0)
+    assert plan.targets == pytest.approx({"AAA": 0.2, "BBB": 0.4, "DDD": 0.3})
+    # 460,000 of cash less the 100,000 it is to keep = 360,000 for 400,000: nine tenths each.
+    orders = rebalance_plan(
+        Book(460_000.0, {h.symbol: h.value_krw for h in book}), plan, WIDE, band_pt=5
+    )
+    assert amounts(orders) == pytest.approx({"AAA": 90_000.0, "BBB": 270_000.0})
+    assert all(d.reasons == ("cash_target",) for d in orders)
+
+
+def test_unwritten_cash_says_the_list_changes_only_with_a_cash_target():
+    """With a cash target, writing the leftover down gives a new list (ISSUE-138): the first
+    line says so beforehand. Without one it gives no new list, and nothing is said."""
+    said = (
+        "먼저 세부 조정에 현금을 적어 보세요. "
+        "적으면 현금 목표까지 넣어 계산해서 줄이거나 늘릴 금액이 달라져요. "
+    )
+    book = won(SPY=800_000, XXX=200_000)
+    for cash_target, shown in ((0, False), (10, True)):
+        pol = replace_targets(policy(max_crypto_weight_pct=30.0), 80 - cash_target, 20, cash_target)
+        plan, *_, notes = rebalance_of(book, None, pol, WIDE)
+        lines = (*plan.notes, *notes)
+        assert sum(said in n for n in lines) == shown, lines
+        assert (coach.REBALANCE_CASH_UNKNOWN_KO in lines) == shown, lines
+        assert (coach.REBALANCE_NO_CASH_TARGET_KO in lines) != shown, lines
+        # Written down, the cash is known and the line is gone.
+        plan, *_, notes = rebalance_of(book, 0.0, pol, WIDE)
+        assert not any(said in n for n in (*plan.notes, *notes))
+
+
+# --- ISSUE-139: every reason is true of the book it is said of ------------------------------------
+
+NEXT_TIME = "나머지는 다음에 이어서 맞추면 돼요"
+
+
+def following(book, after):
+    """The holdings after the orders, with the targets the user typed kept."""
+    return [
+        holding(
+            h.symbol,
+            h.asset_class,
+            value=after.positions[h.symbol],
+            target=h.target_pct,
+            currency=h.currency,
+        )
+        for h in book
+        if h.symbol in after.positions
+    ]
+
+
+def test_the_rest_is_for_next_time_only_when_the_next_list_goes_on():
+    """DDD comes down to its 20%, XXX takes one order of 50,000, and the 150,000 left over is
+    cash the next list does not touch: it buys nothing, so nothing is promised."""
+    book = won(SPY=450_000, DDD=400_000, XXX=50_000)
+    *_, orders, after, notes = rebalance_of(book, 100_000.0, policy(), RiskLimits())
+    assert amounts(orders) == pytest.approx({"DDD": -200_000.0, "XXX": 50_000.0})
+    assert notes[-1] == (
+        "가진 종목 안에서 주식 비중은 목표보다 많게, 코인 비중은 목표보다 적게 남아요. "
+        "한 번에 살 수 있는 최대 금액까지만 계산해서예요"
+    )
+    _, _, second, *_ = rebalance_of(following(book, after), after.cash, policy(), RiskLimits())
+    assert amounts(second) == {}
+
+
+@pytest.mark.parametrize("cash_target", [0, 10])
+def test_next_time_is_promised_exactly_when_it_is_kept(cash_target):
+    """Both lines that can say it, on random books with symbol targets: said when the next list
+    buys a symbol the per-order maximum cut (with the leftover written down, and also without
+    when it was not), and only the maximum is named when it does not."""
+    import random
+
+    rng = random.Random(f"next {cash_target}")
+    pol = replace_targets(policy(max_crypto_weight_pct=30.0), 80 - cash_target, 20, cash_target)
+    limits = pol.limits(RiskLimits())
+    only = coach.REBALANCE_OUTSIDE_WHY_KO["max_order_only"]
+    seen = {"kept": 0, "not promised": 0, "typed, kept": 0}
+    for i in range(400):
+        book = [
+            holding(
+                h.symbol,
+                h.asset_class,
+                value=h.value_krw,
+                target=rng.choice([0.0, 5.0, 10.0, 20.0]) if rng.random() < 0.3 else None,
+                currency=h.currency,
+            )
+            for h in random_book(rng, "mixed")
+        ]
+        invested = sum(h.value_krw for h in book)
+        cash = (None, 0.0, invested * rng.uniform(0.0, 1.0))[i % 3]
+        *_, orders, after, notes = rebalance_of(book, cash, pol, limits)
+        cut = {d.order.symbol for d in orders if any(r.startswith("max_order") for r in d.reasons)}
+        promised = [n for n in notes if NEXT_TIME in n]
+        named = [n for n in notes if n.endswith(only)]
+        assert cut or not (promised or named), (i, notes)
+        if not promised and not named:
+            continue
+        kept = True
+        for then in {after.cash, cash if cash is None else after.cash}:
+            _, _, second, *_ = rebalance_of(following(book, after), then, pol, limits)
+            kept &= any(
+                d.order.side == "buy" and amounts([d]) for d in second if d.order.symbol in cut
+            )
+        assert kept == bool(promised) and not (promised and named), (i, notes)
+        seen["kept"] += bool(promised)
+        seen["not promised"] += bool(named)
+        seen["typed, kept"] += any("적어 둔 목표보다" in n for n in promised)
+    # The typed-target line keeps its own reason only where no class line has just given it.
+    assert seen["kept"] > 20 and seen["not promised"] > 20 and seen["typed, kept"], seen
+
+
+def test_a_class_that_grows_is_not_said_to_change_places():
+    """XXX +45,000 with YYY −25,000: there are more coins in all, so the line is not said."""
+    pol = replace_targets(policy(max_crypto_weight_pct=30.0), 70, 20, 10)
+    book = [holding("XXX", "crypto", value=50_000.0, target=15.0, currency="KRW")]
+    book += won(BBB=650_000, YYY=200_000)
+    *_, orders, _, notes = rebalance_of(book, 0.0, pol, RiskLimits())
+    assert amounts(orders) == pytest.approx({"BBB": -470_000.0, "XXX": 45_000.0, "YYY": -25_000.0})
+    assert not any("늘리는 게 아니라" in n for n in notes), notes
+    # Coins that only change places still say so.
+    book = [holding("XXX", "crypto", value=50_000.0, target=15.0, currency="KRW")]
+    book += won(SPY=700_000, YYY=250_000)
+    *_, orders, _, notes = rebalance_of(book, 0.0, replace_targets(pol, 80, 20, 0), WIDE)
+    moved = amounts(orders)
+    assert moved["XXX"] > 0 and moved["XXX"] + moved["YYY"] <= 1e-6
+    assert any(n.startswith("XXX 늘리기는 코인 전체를 늘리는 게 아니라") for n in notes), notes
+
+
+def test_the_coin_total_is_named_when_it_is_the_cap_that_binds():
+    """Coins only, a 40% cash target: coins stop at 30% together, not at a symbol's own cap."""
+    said = "코인은 코인 전체 최대 비중까지만 담을 수 있어서예요"
+    pol = replace_targets(policy(max_crypto_weight_pct=30.0), 30, 30, 40)
+    for book in (
+        won(XXX=500_000, YYY=500_000, ZZZ=500_000),  # each at 10%: only the total binds
+        won(XXX=750_000, YYY=750_000),  # each at 15%
+    ):
+        *_, after, notes = rebalance_of(book, 0.0, pol, RiskLimits())
+        assert sum(after.positions.values()) / after.equity == pytest.approx(0.30)
+        assert notes[-1].endswith(said), notes
+    # One coin on its own 20%: the total has room, the symbol's cap is the reason.
+    *_, after, notes = rebalance_of(won(XXX=1_000_000), 0.0, pol, RiskLimits())
+    assert after.positions["XXX"] / after.equity == pytest.approx(0.20)
+    assert notes[-1].endswith("지금 가진 종목으로는 최대 비중까지만 담을 수 있어서예요")
+
+
+@pytest.mark.parametrize("preset", coach.PRESET_NAMES)
+def test_a_class_target_of_zero_keeps_the_guarantees(preset):
+    """Random books with stocks or coins targeted at 0%, per-order maximum or not: no cap is
+    crossed, nothing is borrowed, nothing is reversed, and the second list is empty unless the
+    first was cut by the per-order maximum. The class ends sold or inside its allowed range,
+    and a sell of part of it is only down to a cap (ISSUE-139 F)."""
+    import random
+
+    from app.strategy.caps import limit_status
+
+    settings = config()
+    base = coach.preset_policy(preset, settings, Policy.from_config(settings))
+    coin = base.max_crypto_weight_pct
+    seen = {"sold": 0, "left": 0}
+    rng = random.Random(f"zero {preset}")
+    for i in range(400):
+        split = ((100, 0, 0), (90, 0, 10), (0, coin, 100 - coin), (0, 0, 100))[i // 2 % 4]
+        pol = replace_targets(base, *split)
+        limits = pol.limits(ONE_ORDER if i % 2 else RiskLimits())
+        book = random_book(rng, "mixed")
+        invested = sum(h.value_krw for h in book)
+        if i % 5 == 0 and split[1] == 0:  # coins small enough to stand inside the range
+            book = [
+                holding(h.symbol, "crypto", value=h.value_krw / 100, currency=h.currency)
+                if h.asset_class == "crypto"
+                else h
+                for h in book
+            ]
+            invested = sum(h.value_krw for h in book)
+        cash = (None, 0.0, invested * rng.uniform(0.0, 1.0), invested * 20)[i // 8 % 4]
+        where = (preset, i, split, cash)
+        plan, before, orders, after, _ = rebalance_of(book, cash, pol, limits)
+        tiny = 1e-6 * before.equity
+        whole = after.equity if cash is not None and split[2] else sum(after.positions.values())
+        moved = {d.order.symbol for d in orders}
+        for cls, target in zip(("stock", "crypto"), split[:2], strict=True):
+            if target:
+                continue
+            names = [h.symbol for h in book if h.asset_class == cls]
+            left = sum(after.positions.get(s, 0.0) for s in names)
+            assert left <= pol.rebalance_band_pt / 100 * whole + tiny, (where, cls)
+            seen["sold"] += bool(names) and not left
+            seen["left"] += left > 0
+            for s in moved & after.positions.keys() & set(names):
+                assert after.positions[s] == pytest.approx(limits.symbol_cap(s) * after.equity)
+        if cash is None and split[2]:
+            continue  # written down, the leftover meets the cash target for the first time
+        assert after.equity == pytest.approx(before.equity) and after.cash >= -tiny, where
+        for s, value in after.positions.items():
+            over = limit_status(value / after.equity * 100, limits.symbol_cap(s) * 100)
+            assert over != "over", (where, s)
+        coins = sum(after.positions.get(s, 0.0) for s in plan.crypto)
+        assert limit_status(coins / after.equity * 100, coin) != "over", where
+        first = {d.order.symbol: d.order.side for d in orders if d.notional > tiny}
+        _, _, second, *_ = rebalance_of(following(book, after), after.cash, pol, limits)
+        moves = [d for d in second if d.notional > tiny]
+        cut = any(r.startswith("max_order") for d in orders for r in d.reasons)
+        assert cut or not moves, (where, moves)
+        assert all(first.get(d.order.symbol, d.order.side) == d.order.side for d in moves), where
+    assert seen["sold"] > 50 and seen["left"] > 10, seen
+
+
+@pytest.mark.parametrize("cash", [None, 0.0])
+def test_a_class_written_as_zero_is_sold_outside_its_range_and_left_inside(cash):
+    pol = replace_targets(policy(max_crypto_weight_pct=30.0), 100, 0, 0)
+    # 10% of coins against 0 ± 5, each coin's own gap on the edge: both are sold in full.
+    book = won(AAA=900_000, XXX=50_000, YYY=50_000)
+    *_, orders, after, notes = rebalance_of(book, cash, pol, WIDE)
+    assert amounts(orders) == pytest.approx({"XXX": -50_000.0, "YYY": -50_000.0})
+    assert set(after.positions) == {"AAA"}
+    assert not any("코인" in n for n in notes), notes
+    # 4%: inside, left, and nothing is said of it.
+    plan, *_, orders, after, notes = rebalance_of(won(AAA=960_000, XXX=40_000), cash, pol, WIDE)
+    assert orders == [] and notes == ()
+    # 4% again, until AAA's excess over its cap leaves the holdings: 40,000 of 240,000 is 17%.
+    limits = pol.limits(RiskLimits())
+    *_, orders, after, _ = rebalance_of(won(AAA=960_000, XXX=40_000), cash, pol, limits)
+    assert amounts(orders) == pytest.approx({"AAA": -760_000.0, "XXX": -40_000.0})
+    # Stocks written as 0% the same.
+    pol = replace_targets(policy(max_crypto_weight_pct=30.0), 0, 30, 70)
+    *_, orders, after, _ = rebalance_of(won(SPY=200_000, XXX=150_000), 650_000.0, pol, limits)
+    assert amounts(orders)["SPY"] == pytest.approx(-200_000.0)
+
+
+@pytest.mark.parametrize("cash", [None, 0.0])
+def test_a_row_sold_in_full_for_a_target_of_zero_says_so(cash):
+    def remarks(book, pol, cash=cash):
+        plan, before, orders, after, _ = rebalance_of(book, cash, pol, WIDE)
+        full = {d.order.symbol for d in orders} - set(after.positions)
+        rows = coach.rebalance_order_notes(plan, before, orders, WIDE, pol.rebalance_band_pt)
+        return full, rows
+
+    own = "이 종목의 목표를 0%로 적어 둬서 모두 줄여요"
+    of_class = (
+        "{} 목표를 0%로 정해 둬서 모두 줄여요. "
+        "그럴 생각이 아니었다면 세부 조정에서 목표를 바꿔 주세요"
+    )
+    coins, stocks = of_class.format("코인"), of_class.format("주식")
+    wide = policy(max_crypto_weight_pct=90.0)
+
+    no_coins = replace_targets(wide, 100, 0, 0)
+    book = won(AAA=900_000, XXX=60_000, YYY=40_000)
+    assert remarks(book, no_coins) == ({"XXX", "YYY"}, {"XXX": coins, "YYY": coins})
+    # Inside the allowed range: no row, so no remark.
+    assert remarks(won(AAA=960_000, XXX=40_000), no_coins) == (set(), {})
+    # The old split of a large cash target left no stocks.
+    no_stocks = replace_targets(wide, 0, 30, 70)
+    assert remarks(won(AAA=300_000, XXX=100_000), no_stocks)[1]["AAA"] == stocks
+    # Cash 100%: each row names its own class, once.
+    all_cash = replace_targets(wide, 0, 0, 100)
+    assert remarks(won(AAA=600_000, XXX=400_000), all_cash)[1] == {"AAA": stocks, "XXX": coins}
+
+    # The symbol's own 0%, alone and with its class at 0% too.
+    typed = [holding("AAA", value=400_000.0, target=0.0), *won(BBB=600_000)]
+    assert remarks(typed, replace_targets(wide, 80, 20, 0)) == ({"AAA"}, {"AAA": own})
+    both = [*won(AAA=900_000, YYY=60_000), holding("XXX", "crypto", value=40_000.0, target=0.0)]
+    assert remarks(both, no_coins)[1] == {"XXX": own, "YYY": coins}
+
+
+@pytest.mark.parametrize(
+    "cash,split", [(None, (80, 20, 0)), (0.0, (80, 20, 0)), (0.0, (72, 8, 20))]
+)
+def test_a_typed_target_left_above_says_more_would_only_be_cash(cash, split):
+    """Never "no symbol to put it in": BBB is still short, its buy cut by the per-order maximum."""
+    pol = replace_targets(policy(), *split)
+    limits = pol.limits(RiskLimits(max_order_fraction=0.05))
+    book = [holding("AAA", value=900_000.0, target=5.0), *won(BBB=100_000)]
+    *_, orders, _, notes = rebalance_of(book, cash, pol, limits)
+    assert amounts(orders)["BBB"] == pytest.approx(50_000.0)
+    (line,) = [n for n in notes if n.startswith("AAA 비중은 적어 둔 목표보다 많게 남아요")]
+    assert line.endswith(". 지금 더 줄이면 그 돈이 현금으로만 남아서, 여기까지만 계산했어요")
+    assert not any("넣을 종목이 없어" in n for n in notes)
+
+
+def test_a_class_typed_as_zero_does_not_hide_why_the_other_is_short():
+    pol = replace_targets(policy(max_position_weight_pct=10.0), 72, 8, 20)
+    coin = holding("YYY", "crypto", value=50_000.0, target=0.0)
+    plan, _, orders, after, notes = rebalance_of(
+        [*won(AAA=100_000), coin], 850_000.0, pol, pol.limits(RiskLimits())
+    )
+    assert plan.unallocated_pct == pytest.approx(8.0)
+    assert amounts(orders) == pytest.approx({"YYY": -50_000.0}) and set(after.positions) == {"AAA"}
+    (line,) = [n for n in notes if "주식" in n and "목표보다" in n]
+    assert line.endswith(coach.REBALANCE_OUTSIDE_WHY_KO["cap"])
+
+
+def test_cash_filled_to_the_target_made_again_is_not_called_left_over():
+    # 9/1/90 with the coins typed as 0%: once they are sold, cash is to be 90 of 99 = 90.9%.
+    pol = replace_targets(policy(), 9, 1, 90)
+    book = [*won(AAA=200_000), holding("XXX", "crypto", value=100_000.0, target=0.0)]
+    *_, after, notes = rebalance_of(book, 700_000.0, pol, WIDE)
+    assert after.cash == pytest.approx(1_000_000 * 90 / 99)
+    assert coach.REBALANCE_CASH_RAISED_KO.format(pct="90.9%") in notes
+    assert not any("남은 돈" in n for n in notes), notes
+
+
+def test_a_reason_does_not_deny_the_rows_above_it():
+    """No symbol to increase, under a 늘리기 row, or nothing reduced, under a 줄이기 row: the
+    reasons are then said of what is left after the list."""
+    import random
+
+    rng = random.Random("deny")
+    why = coach.REBALANCE_OUTSIDE_WHY_KO
+    seen = dict.fromkeys(("no_use", "no_use_after", "no_money", "no_money_after"), 0)
+    for i in range(900):
+        book = random_book(rng, "mixed")
+        if i % 3:  # targets of the user's own pull symbols apart inside a class
+            book = [
+                holding(
+                    h.symbol,
+                    h.asset_class,
+                    value=h.value_krw,
+                    target=rng.choice([5.0, 10.0, 20.0]) if rng.random() < 0.5 else None,
+                    currency=h.currency,
+                )
+                for h in book
+            ]
+        pol = policy(max_crypto_weight_pct=40.0)
+        *_, orders, _, notes = rebalance_of(book, (None, 0.0)[i % 2], pol, WIDE)
+        sides = {d.order.side for d in orders if d.notional > 0}
+        for key in seen:
+            if any(n.endswith(f"남아요. {why[key]}") for n in notes):
+                seen[key] += 1
+                row = "buy" if key.startswith("no_use") else "sell"
+                assert (row in sides) == key.endswith("_after"), (i, notes, amounts(orders))
+    assert seen["no_use"] and seen["no_money"] and seen["no_use_after"] + seen["no_money_after"]
+
+
+def test_two_lines_with_one_reason_give_it_once():
+    """Coins 30% against 15 and AAA above its typed 10%, with no one short enough to buy."""
+    pol = replace_targets(policy(max_crypto_weight_pct=40.0), 80, 20, 0)
+    typed = "AAA 비중은 적어 둔 목표보다 많게 남아요"
+    book = [holding("AAA", value=200_000.0, target=10.0)]
+    book += [*won(**dict.fromkeys(SIX[1:6], 100_000)), *won(XXX=300_000)]
+    *_, orders, _, notes = rebalance_of(book, None, pol, WIDE)
+    assert orders == []
+    assert notes[-2].endswith(coach.REBALANCE_OUTSIDE_WHY_KO["no_use"]) and notes[-1] == typed
+    # The per-order maximum behind both, once.
+    book = [holding("AAA", value=290_000.0, target=10.0), *won(SPY=210_000, XXX=500_000)]
+    wide = RiskLimits(max_position_weight=1.0, max_order_fraction=0.05)
+    *_, orders, _, notes = rebalance_of(book, None, pol, wide)
+    assert sum("한 번에 살 수 있는 최대 금액까지만" in n for n in notes) == 1, notes
+    assert notes[-1] == typed
+
+
+def test_the_unwritten_leftover_names_three_symbols_or_counts_them():
+    limits = RiskLimits(max_position_weight=0.1, max_order_fraction=1.0)
+    pol = policy(max_crypto_weight_pct=20.0)
+
+    def named(book):
+        *_, notes = rebalance_of(book, None, pol, limits)
+        (line,) = [n for n in notes if "현금 칸에 더해 주세요" in n]
+        return line.split("그러지 않으면 ")[1]
+
+    tail = " 비중이 최대 비중보다 많다고 나와요"
+    assert named(won(AAA=500_000, BBB=400_000)) == "AAA·BBB" + tail
+    five = won(AAA=200_000, BBB=200_000, DDD=200_000, EEE=200_000, FFF=200_000)
+    assert named(five) == "AAA 등 5개" + tail
+    # Coins as a whole are no symbol: beside the count, not in it.
+    mixed = won(AAA=200_000, BBB=200_000, DDD=200_000, XXX=200_000, YYY=200_000)
+    assert named(mixed) == "AAA 등 5개와 코인 전체" + tail
+    assert named(won(AAA=600_000, XXX=200_000, YYY=200_000)) == "AAA·XXX·YYY·코인 전체" + tail
+
+
+def test_notes_print_short_targets_and_display_names():
+    """The scaled-target note read "11.1111%" and "BTC-USD, ETH-USD" (ISSUE-139 K)."""
+    pol = replace_targets(policy(max_crypto_weight_pct=30.0), 80, 10, 10)  # coins 10/90 = 11.1%
+    book = [
+        holding("AAA", value=800_000.0),
+        holding("XRP-USD", "crypto", value=50_000.0, target=15.0),
+        holding("BTC-USD", "crypto", value=100_000.0),
+        holding("ETH-USD", "crypto", value=50_000.0),
+    ]
+    plan = construct_targets(book, pol, WIDE, cash_known=False)
+    (note,) = [n for n in plan.notes if "비례로" in n]
+    assert note.startswith(
+        "코인 종목 목표의 합 15%가 코인 전체 목표 11.1%를 넘어 비례로 줄였어요. "
+        "코인에서 목표를 적지 않은 종목 2개(BTC·ETH)는 "
+    )
+    # A class nobody holds: its scaled target too.
+    (note,) = [
+        n
+        for n in construct_targets(book[:1], pol, WIDE, cash_known=False).notes
+        if "보유가 없어" in n
+    ]
+    assert note.startswith("코인 목표 11.1%가")
+    # Two targets that would read the same keep the digits that tell them apart.
+    assert coach._short_pcts(11.14, 11.1111) == ("11.14", "11.11")
+    found = violations(
+        pol, weights(book, None), exposure(book, None), None, None, None, TODAY, False, RiskLimits()
+    )
+    details = [v.detail for v in found]
+    assert any("목표의 합 15%가 코인 전체 목표 11.1%를" in d for d in details), details
+    assert not any("-USD" in d or ".11111" in d for d in details), details

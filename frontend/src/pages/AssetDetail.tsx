@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 
 import type { Holding } from '../api/client'
-import { useAssetInfo, useAssetKinds, useConvertCurrency, useForecast, useHistory, useHoldings, useUsdKrw } from '../api/hooks'
+import { useAssetInfo, useAssetKinds, useConvertCurrency, useForecast, useHistory, useHoldings, useRuleCheck, useUsdKrw } from '../api/hooks'
 import { KindBadge, KindCaution } from '../components/AssetKindBadge'
 import { CandleChart, type CandleMa } from '../components/CandleChart'
 import { CongressMention } from '../components/CongressTrades'
@@ -24,6 +24,7 @@ import { DEFAULT_MA_PERIODS, dayChange, fiftyTwoWeek, MA_PERIODS, sma } from '..
 import { MA_STYLE, type MaLine } from '../lib/priceChart'
 import { changeLabel, quoteTimeLabel } from '../lib/quoteTime'
 import { RANGE_OPTIONS, rangeStart, type RangeKey } from '../lib/ranges'
+import { HOLDINGS_WITHOUT_CASH_KO } from '../lib/rules'
 import { useDemoMode } from '../lib/session'
 import { PRICE_CHECK_REASON } from '../lib/transactionChecks'
 
@@ -355,6 +356,8 @@ const MY_HOLDING_TITLE = '내 보유'
 function MyHolding({ position, qty, suspicious }: { position: Holding; qty: string; suspicious: boolean }) {
   const { currency, pick, format, formatOther } = useMoney()
   const pair = costVsPrice(position, currency)
+  // The rule card's own query (same cache); it says whether cash is written down.
+  const withCash = useRuleCheck().data?.checks.find((c) => c.symbol === position.symbol)?.weight_includes_cash ?? false
   return (
     <Card title={MY_HOLDING_TITLE}>
       <div className="grid grid-cols-2 gap-3">
@@ -427,7 +430,17 @@ function MyHolding({ position, qty, suspicious }: { position: Holding; qty: stri
           }
         />
         <InfoRow label="실현손익" value={<PnL value={pick(position.realized_pnl, position.realized_pnl_krw)} />} />
-        <InfoRow label={<Term id="weight" />} value={<span data-figure="비중">{`${position.weight.toFixed(1)}%`}</span>} />
+        {/* The ledger's weight never counts written-down cash, while the card below then speaks of
+            "현금까지 넣은 전체": with cash on record this one names its whole too (ISSUE-125). */}
+        <InfoRow
+          label={<Term id="weight" />}
+          value={
+            <>
+              {withCash && <span className="mr-1.5 text-[13px] font-normal text-muted">{HOLDINGS_WITHOUT_CASH_KO}의</span>}
+              <span data-figure="비중">{`${position.weight.toFixed(1)}%`}</span>
+            </>
+          }
+        />
       </dl>
     </Card>
   )

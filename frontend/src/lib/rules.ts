@@ -122,8 +122,8 @@ export function reviewGroups(checks: RuleChipInput[]): ReviewGroup[] {
 
 /** The names of the two stop levels on a holding: the stop line, and the one from the recent high. */
 export const STOP_LINE_KO = '손절선'
-/** Named after the chip's "고점에서 내려옴" so the card has one name for it. */
-export const TRAILING_STOP_LINE_KO = '고점 기준 손절선'
+/** The server's words for that basis (`STOP_BASIS_LABELS_KO`: "최근 고점 기준"), so the card has one name for it. */
+export const TRAILING_STOP_LINE_KO = '최근 고점 기준 손절선'
 /** `20일 평균 가격`: a moving average in everyday words. */
 export const maPriceKo = (days: number) => `${days}일 평균 가격`
 /** "추매" spelled out for the beginner's asset page. */
@@ -244,7 +244,34 @@ export function offHighInProfit(check: Pick<RuleCheck, 'below_stop' | 'cut_dista
 export const PROB_FOLD_KO = '예측으로 본 손절선 가능성 (참고만)'
 export const PROB_NO_EDGE_KO = '이 종목의 예측은 아직 못 미더워요(우위 없음). 참고로만 보세요.'
 
-/** `추가 매수 보류: 한 종목 최대 비중, 킬스위치 발동 중` or nothing. */
+/**
+ * What a figure is a share of, in the server's words (`strategy/rules.py`, `strategy/coach.py`,
+ * ISSUE-125). With cash written down a weight counts that cash; the loss down to a stop line and the
+ * class weights without a cash target never do.
+ */
+export const WHOLE_WITH_CASH_KO = '현금까지 넣은 전체'
+export const HOLDINGS_WITHOUT_CASH_KO = '현금을 뺀 가진 종목'
+/** The server's `CLASS_OF_INVESTED_KO`: a class weight with cash written down but no cash target. */
+export const WITHIN_HOLDINGS_KO = '가진 종목 안에서'
+
+/**
+ * What the stock/coin/cash weights are shares of (the server's `class_basis`): the holdings plus the
+ * written-down cash when a cash target is set too, the holdings alone when none is, and simply the
+ * whole when no cash is written down. `compared`: the answer says cash is one of the classes.
+ */
+export function classShareBasis(withCash = false, compared = false): 'whole' | 'with_cash' | 'holdings' {
+  return !withCash ? 'whole' : compared ? 'with_cash' : 'holdings'
+}
+
+/** `총 자산의 1.9%`; with cash written down (`weight_includes_cash`) `현금을 뺀 가진 종목의 1.9%`. */
+export function riskSharePhrase(pct: number, withCash: boolean): string {
+  return `${withCash ? HOLDINGS_WITHOUT_CASH_KO : '총 자산'}의 ${pct.toFixed(1)}%`
+}
+
+/**
+ * `추가 매수 보류: 한 종목 최대 비중, 킬스위치 발동 중` or nothing. The reasons are the server's
+ * (`blocked_labels`); no weight is compared with a cap here (ISSUE-127).
+ */
 export function blockedPhrase(labels: string[]): string | undefined {
   return labels.length ? `추가 매수 보류: ${labels.join(', ')}` : undefined
 }
@@ -334,7 +361,8 @@ export const GLOBAL_LABELS: Record<GlobalPctKey | GlobalIntKey | 'add_requires_a
   add_requires_above_ma_short: '짧은 평균 가격 위에 있을 때만 추가 매수를 알려 주기',
   // A gap between two weights: "목표 20%, 지금 15%면 5" (no "%포인트" on the easy screens, ISSUE-100).
   target_weight_gap_pt: '목표 비중보다 모자란 정도 (목표 20%·지금 15%면 5)',
-  max_risk_pct: '한 종목 손절선까지 손실 한도 (전체의 %)',
+  // A share of the holdings alone, never of the written-down cash (ISSUE-125): the server's own words.
+  max_risk_pct: `한 종목 손절선까지 손실 한도 (${HOLDINGS_WITHOUT_CASH_KO}의 %)`,
 }
 
 export const CRYPTO_LABELS: Record<CryptoKey, string> = {

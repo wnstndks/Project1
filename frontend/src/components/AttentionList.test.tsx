@@ -263,7 +263,7 @@ describe('AttentionList', () => {
   })
 
   it('shows a holding off its recent high its high figures, and the average too only when both fired (ISSUE-118)', () => {
-    const HIGH = '고점 기준: 최근 60거래일 중 가장 높았던 값 $112.50보다 20.0% 내려왔어요(손절선 −15%)'
+    const HIGH = '최근 고점 기준: 최근 60거래일 중 가장 높았던 값 $112.50보다 20.0% 내려왔어요(손절선 −15%)'
     const offHigh = (symbol: string, codes: string[]) => ({
       ...trend(symbol, 5),
       label_ko: '고점에서 내려옴',
@@ -325,5 +325,21 @@ describe('AttentionList', () => {
     expect(text).not.toMatch(GRADE_WORDS_RE)
     expect(text).not.toMatch(/[▲▼]|AM_|봉|%p|자세히/)
     expect(container.querySelector('[class*="text-gain"], [class*="text-loss"], [class*="danger"]')).toBeNull()
+  })
+
+  it('keeps every coin in its own row when the coins are at their cap together (ISSUE-136)', () => {
+    const blocked = { blocked_by: ['max_crypto_weight'], blocked_labels: ['코인 전체 최대 비중'] }
+    const overCoins = { code: 'crypto_over_cap', severity: 'warn', label_ko: '코인 전체 최대 비중 넘음', detail: '코인', value: 45, limit: 30, subject: 'crypto' }
+    // ETH was at its add-on price: the server sends `hold` now. The other two are sell reviews.
+    const held = { ...hold('ETH-USD'), ...blocked, triggers: [{ code: 'add_step' }] }
+    state.rules = { data: { checks: [{ ...stop('BTC-USD', 20), ...blocked }, { ...trend('SOL-USD', 5), ...blocked }, held] } }
+    state.diagnosis = { data: { empty: false, policy_set: true, violations: [overCoins], weights: [] } }
+    renderList()
+    expect(rows()).toHaveLength(3)
+    expect(rows()[0]).toHaveTextContent(/1종목이 내 손절선.*: BTC/)
+    expect(rows()[1]).toHaveTextContent('코인 전체가 전체의 45%예요.')
+    expect(rows()[2]).toHaveTextContent('60일 평균 아래 1종목: SOL')
+    // The held coin wants nothing by itself, as a buy-more review never did: the coins' row says why.
+    expect(document.body.textContent).not.toMatch(/ETH|max_crypto_weight/)
   })
 })

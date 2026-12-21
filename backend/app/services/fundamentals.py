@@ -62,19 +62,22 @@ _REFRESH_LOCK = threading.Lock()
 
 _TEXT_FIELDS = ("symbol", "currency", "name", "sector", "industry", "summary", "eps_source")
 _STATEMENT_FIELDS = ("annual", "quarterly")
+_DATE_FIELDS = ("provider_quarter_end",)
 _FIELD_NAMES = tuple(f.name for f in fields(Fundamentals))
 _NUMBER_FIELDS = tuple(
-    name for name in _FIELD_NAMES if name not in _TEXT_FIELDS + _STATEMENT_FIELDS
+    name for name in _FIELD_NAMES if name not in _TEXT_FIELDS + _STATEMENT_FIELDS + _DATE_FIELDS
 )
 _ROW_NUMBERS = ("revenue", "operating_income", "net_income")
 
 # Raise when the provider's parser changes what the same response yields. 2: revenue from a
 # checked "Operating Revenue" line after Yahoo stopped filling "Total Revenue" (ISSUE-120).
-# 3: `eps_source` (ISSUE-122).
-PAYLOAD_VERSION = 3
+# 3: `eps_source` (ISSUE-122). 4: `provider_quarter_end` (ISSUE-129). 5: EPS and PER no
+# longer the provider's, whose EPS moves with the share price (ISSUE-134). 6: `eps_source`
+# tells an EPS left out by a check ("unconfirmed") from one there was nothing to make from.
+PAYLOAD_VERSION = 6
 _VERSION_KEY = "payload_version"
 # Fields that came with a later generation: a payload written before it reads them as None.
-_FIELD_SINCE = {"eps_source": 3}
+_FIELD_SINCE = {"eps_source": 3, "provider_quarter_end": 4}
 
 
 def _utcnow() -> datetime:
@@ -101,9 +104,11 @@ class FundamentalsView:
 
 
 def to_payload(data: Fundamentals) -> dict[str, Any]:
-    """`dataclasses.asdict` with the statement rows as lists and their dates as ISO strings,
+    """`dataclasses.asdict` with the statement rows as lists and every date as an ISO string,
     so the result is plain JSON, plus the parser generation (`PAYLOAD_VERSION`)."""
     payload = asdict(data)
+    for name in _DATE_FIELDS:
+        payload[name] = payload[name].isoformat() if payload[name] is not None else None
     for name in _STATEMENT_FIELDS:
         payload[name] = [
             {**row, "period_end": row["period_end"].isoformat()} for row in payload[name]
@@ -142,6 +147,7 @@ def from_payload(payload: Any) -> Fundamentals | None:
             return None
         values |= {name: _number(payload[name]) for name in _NUMBER_FIELDS}
         values |= {name: _rows(payload[name]) for name in _STATEMENT_FIELDS}
+        values |= {name: _date(payload[name]) for name in _DATE_FIELDS}
     except (TypeError, ValueError, KeyError):
         return None
     return Fundamentals(**values)
@@ -159,6 +165,10 @@ def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise TypeError(f"not a number: {value!r}")
     return float(value)
+
+
+def _date(value: Any) -> date | None:
+    return None if value is None else date.fromisoformat(value)  # TypeError when not text
 
 
 def _rows(value: Any) -> tuple[StatementRow, ...]:

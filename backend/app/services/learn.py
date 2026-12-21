@@ -772,6 +772,8 @@ class LearnService:
                         h.window_start,
                         today,
                         total_risk_left_out=check["total_risk_left_out"],
+                        cap_pct_of=lambda s: limits.symbol_cap(s) * 100,
+                        cash_recorded=cash_krw is not None,
                     )
                 )
                 # The rebuy flags come from the coach's one-year pattern window, so the

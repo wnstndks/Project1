@@ -16,7 +16,8 @@ async def news(
     service: NewsService = Depends(get_news_service),
 ):
     resolved = base_symbol(resolve_symbol(symbol))  # news is per coin, not per exchange
-    # Network fetches (GDELT is throttled to one call per 6 s) and FinBERT scoring block.
+    # Returns what is stored; the sources are asked behind it. Only a first visit with nothing
+    # stored waits for them, a few seconds at most (services/news.py).
     summary = await run_in_threadpool(service.summary, resolved, days)
     return NewsOut(
         symbol=resolved,
@@ -25,4 +26,5 @@ async def news(
         finnhub_enabled=summary.finnhub_enabled,
         sentiment_enabled=summary.sentiment_enabled,
         warnings=summary.warnings,
+        refreshing=summary.refreshing,
     )

@@ -209,7 +209,8 @@ class RuleCheckOut(BaseModel):
     below_stop: bool = False
     # Which basis set `levels.cut_price`; "trailing" only when the recent-high stop is higher.
     stop_basis: Literal["avg_cost", "trailing"] = "avg_cost"
-    # That basis in words (`strategy/rules.STOP_BASIS_LABELS_KO`): "평균단가 기준" / "고점 기준".
+    # That basis in words (`strategy/rules.STOP_BASIS_LABELS_KO`): "평균단가 기준" or
+    # "최근 고점 기준".
     stop_basis_ko: str = "평균단가 기준"
     notes: list[str]
     # Date of the last final bar the bar-based conditions used.

@@ -101,6 +101,14 @@ def effective_limits(db: Session, settings: Settings) -> RiskLimits:
     return base if policy is None else policy.limits(base)
 
 
+def crypto_cap_pct(db: Session, settings: Settings) -> float:
+    """The "코인 전체 최대 비중" (percent) of the stored policy, the coach's own crypto cap; the
+    defaults' while none is stored or the row cannot be read. Not a `RiskLimits` field: paper
+    trading has no crypto cap (D-033)."""
+    policy = _policy(db, settings)
+    return (policy or Policy.from_config(settings)).max_crypto_weight_pct
+
+
 def cash_has_target(db: Session, settings: Settings) -> bool:
     """Whether written-down cash is one of the compared classes (`coach.cash_is_compared`):
     the symbol targets are then shares of the holdings plus cash, else of the holdings."""

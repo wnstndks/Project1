@@ -36,7 +36,8 @@ export const OPERATING_LOSS_SHORT_KO = '영업적자'
 /** Home row marks beside a missing operating margin, so the dash does not read as a failed fetch. */
 export const NO_OPERATING_INCOME_SHORT_KO = '항목 없음'
 export const ZERO_REVENUE_SHORT_KO = '매출 0'
-export const REVENUE_UNCONFIRMED_SHORT_KO = '확인 못 함'
+/** Beside a dash whose figure failed its check: the revenue, or the EPS and PER. */
+export const UNCONFIRMED_SHORT_KO = '확인 못 함'
 
 /** A figure the provider did not give. */
 export const MISSING = '–'
@@ -95,7 +96,7 @@ export const SECTION_TITLES_KO = { value: '가치', profit: '수익성·성장',
  * shows that the figure alone does not. The operating-loss notes restate two figures (operating
  * income of the named period, twelve-month net income); they give no cause and no verdict.
  */
-type NoteCode = Exclude<FundamentalsNote, 'currency_mismatch'>
+type NoteCode = Exclude<FundamentalsNote, 'currency_mismatch' | 'eps_newer_period'>
 
 export const NOTE_TEXT_KO: Record<NoteCode, string> = {
   per_negative_earnings: '적자라 PER을 계산할 수 없어요',
@@ -114,13 +115,19 @@ export const NOTE_TEXT_KO: Record<NoteCode, string> = {
     '최근 회계연도 순이익이 영업이익보다 커요. 순이익에는 영업 외 손익이 더해져 있어요.',
   // Card-level (`cardNotes`): the table's whole column is blank, not one figure.
   revenue_not_confirmed: '이 회사는 매출을 지금 확인하지 못해 비워 뒀어요.',
-  // On nearly every stock today (ISSUE-122): one short line of small print by the source
-  // (`epsSourceNote`), not a notice beside a figure. Short enough for one line on a phone.
+  // Both are left out because their checks against the same answer disagreed (ISSUE-134).
+  eps_not_confirmed: 'EPS·PER은 받은 숫자가 서로 맞지 않아 비워 뒀어요.',
+  // Where the EPS comes from, one short line of small print by the source (`epsSourceNote`), not a
+  // notice beside a figure. The first is on nearly every stock (ISSUE-134): the reported EPS also
+  // counts shares that options may still add. The second is for figures kept from before it.
+  eps_from_net_income: 'EPS·PER은 순이익 ÷ 평균 주식 수로 계산했어요. 회사가 발표하는 EPS는 보통 이보다 조금 낮아요.',
   eps_from_provider: 'EPS·PER은 시세 공급처 값이라 조금 다를 수 있어요.',
 }
 
+export const EPS_ONLY_NOT_CONFIRMED_KO = 'EPS는 받은 숫자가 서로 맞지 않아 비워 뒀어요.'
+
 /** Whether the response carries a note; a code this app does not know is never asked for. */
-const hasNote = (d: Pick<Fundamentals, 'notes'>, code: NoteCode | 'currency_mismatch') =>
+const hasNote = (d: Pick<Fundamentals, 'notes'>, code: NoteCode | 'currency_mismatch' | 'eps_newer_period') =>
   (d.notes as readonly string[]).includes(code)
 
 /** The lines over the figures, about the whole card: statements in another currency, revenue left blank. */
@@ -128,12 +135,39 @@ export function cardNotes(d: Pick<Fundamentals, 'notes' | 'currency'>): string[]
   return [
     ...(hasNote(d, 'currency_mismatch') ? [currencyMismatchNote(d.currency)] : []),
     ...(hasNote(d, 'revenue_not_confirmed') ? [NOTE_TEXT_KO.revenue_not_confirmed] : []),
+    // At a loss the PER line has its own reason right under it, so this one is about the EPS alone.
+    ...(hasNote(d, 'eps_not_confirmed')
+      ? [hasNote(d, 'per_negative_earnings') ? EPS_ONLY_NOT_CONFIRMED_KO : NOTE_TEXT_KO.eps_not_confirmed]
+      : []),
   ]
 }
 
-/** The small print over the source line when the EPS is the provider's, not from the statements. */
+/** The small print over the source line: how the EPS was found (at most one of the two applies). */
 export const epsSourceNote = (d: Pick<Fundamentals, 'notes'>): string | undefined =>
-  hasNote(d, 'eps_from_provider') ? NOTE_TEXT_KO.eps_from_provider : undefined
+  (['eps_from_net_income', 'eps_from_provider'] as const).filter((code) => hasNote(d, code)).map((code) => NOTE_TEXT_KO[code])[0]
+
+/** `2026-06-30` → `2026년 6월`. */
+const monthKo = (iso: string) => {
+  const m = /^(\d{4})-(\d{2})/.exec(iso)
+  return m ? `${m[1]}년 ${Number(m[2])}월` : iso
+}
+
+/**
+ * Until when the figures run, said once over them (ISSUE-129): "최근 분기" and "최근 12개월" in the
+ * meanings are the statement's last quarter. When the provider's own figures cover a later quarter
+ * (`provider_quarter_end`), the ones read from it are named with that month: the earnings growth
+ * and the ROE, and for figures kept from before ISSUE-134 (`eps_newer_period`) the EPS and PER.
+ * Nothing without quarterly rows: there is no date to name.
+ */
+export function periodLine(d: Pick<Fundamentals, 'quarterly' | 'provider_quarter_end' | 'notes'>): string | undefined {
+  const end = d.quarterly[0]?.period_end
+  if (!end) return undefined
+  const base = `'최근 분기'는 ${monthKo(end)}에 끝난 분기, '최근 12개월'은 그때까지 12개월이에요.`
+  if (!d.provider_quarter_end) return base
+  const later = [METRICS_KO.earnings_growth_pct.label, METRICS_KO.roe_pct.label]
+  if (hasNote(d, 'eps_newer_period')) later.push(METRICS_KO.eps_trailing.label, METRICS_KO.per_trailing.label)
+  return `${base} ${later.join('·')}만 ${monthKo(d.provider_quarter_end)}까지의 값이에요.`
+}
 
 /** The notes that sit on the PER line, in the order they are looked for (at most one applies). */
 const PER_NOTES = ['per_negative_earnings', 'operating_loss_net_profit', 'operating_loss_net_profit_annual'] as const
@@ -380,14 +414,15 @@ export function heldRows(items: Fundamentals[]): HeldRow[] {
           : undefined
       const growth = formatPercent(d.revenue_growth_pct, { signed: true })
       // Beside a dash only, so it does not read as a failed fetch.
-      const unconfirmed = (v: string) => (v === MISSING && hasNote(d, 'revenue_not_confirmed') ? `${v} (${REVENUE_UNCONFIRMED_SHORT_KO})` : v)
+      const unconfirmed = (v: string, code: NoteCode = 'revenue_not_confirmed') =>
+        v === MISSING && hasNote(d, code) ? `${v} (${UNCONFIRMED_SHORT_KO})` : v
       return {
         symbol: d.symbol,
         ticker,
         name: d.name && d.name !== d.symbol ? d.name : undefined,
         missing: d.as_of === null,
         cells: [
-          { label: METRICS_KO.per_trailing.label, value: perMark ? `${per} (${perMark})` : per },
+          { label: METRICS_KO.per_trailing.label, value: perMark ? `${per} (${perMark})` : unconfirmed(per, 'eps_not_confirmed') },
           { label: METRICS_KO.pbr.label, value: formatMultiple(d.pbr) },
           { label: METRICS_KO.operating_margin_pct.label, value: marginMark ? `${margin} (${marginMark})` : unconfirmed(margin) },
           { label: METRICS_KO.revenue_growth_pct.label, value: unconfirmed(growth) },

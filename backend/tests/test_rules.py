@@ -126,7 +126,7 @@ def test_trailing_stop_measures_from_the_window_high_even_in_profit():
     assert STATUS_LABELS[check.status] == "팔지 다시 볼 때"  # compatibility value
     assert check.triggers[0].label_ko == "고점에서 내려옴"
     assert check.triggers[0].detail == (
-        "고점 기준: 최근 60거래일 중 가장 높았던 값 150보다 20.7% 내려왔어요(손절선 −20%)"
+        "최근 고점 기준: 최근 60거래일 중 가장 높았던 값 150보다 20.7% 내려왔어요(손절선 −20%)"
     )
     # in profit: not "손절선 아래", not counted on home
     assert check.below_stop is False and check.stop_basis == "trailing"
@@ -135,7 +135,7 @@ def test_trailing_stop_measures_from_the_window_high_even_in_profit():
 def test_trailing_stop_in_a_loss_is_the_one_stop_line_below():
     # Spiked to 115 then settled at 101 (above the 60-day average); price 88 is −12% on
     # cost, so only the trailing stop (115 × 0.8 = 92) fires. The screen names one stop
-    # line, 92 (the higher one, 고점 기준), and the price is under it in a loss: the review
+    # line, 92 (the higher one, 최근 고점 기준), and the price is under it in a loss: the review
     # is "손절선 아래" and the home count reads `below_stop` (lead's live-page finding).
     closes = [100.0] * 59 + [115.0] + [101.0] * 4
     check = evaluate(position(88.0), bars(closes), SETTINGS, NO_LIMITS)
@@ -144,8 +144,10 @@ def test_trailing_stop_in_a_loss_is_the_one_stop_line_below():
     assert check.below_stop is True and check.stop_basis == "trailing"
     assert check.label_ko == "손절선 아래" and check.chip_ko == "팔지 다시 볼 때"
     assert check.triggers[0].label_ko == "손절선 아래"
-    assert check.triggers[0].detail.startswith("고점 기준: 최근 60거래일 중 가장 높았던 값 115")
-    assert STOP_BASIS_LABELS_KO == {"avg_cost": "평균단가 기준", "trailing": "고점 기준"}
+    assert check.triggers[0].detail.startswith(
+        "최근 고점 기준: 최근 60거래일 중 가장 높았던 값 115"
+    )
+    assert STOP_BASIS_LABELS_KO == {"avg_cost": "평균단가 기준", "trailing": "최근 고점 기준"}
     # at the average cost exactly (no loss): the trailing stop reads "고점에서 내려옴"
     even = evaluate(position(88.0, avg_cost=88.0), bars(closes), SETTINGS, NO_LIMITS)
     assert codes(even) == ["trailing_stop"] and even.below_stop is False
@@ -155,7 +157,7 @@ def test_trailing_stop_in_a_loss_is_the_one_stop_line_below():
     assert codes(deep) == ["cut_loss", "trailing_stop"] and deep.below_stop
     assert [t.label_ko for t in deep.triggers[:2]] == ["손절선 아래", "손절선 아래"]
     assert deep.triggers[0].detail.startswith("평균단가 기준:")
-    assert deep.triggers[1].detail.startswith("고점 기준:")
+    assert deep.triggers[1].detail.startswith("최근 고점 기준:")
     # the moving average alone never sets `below_stop`
     ma_only = evaluate(position(96.0), bars([100.0] * 65 + [90.0] * 5), SETTINGS, NO_LIMITS)
     assert codes(ma_only) == ["below_ma"] and ma_only.below_stop is False
@@ -341,16 +343,18 @@ def test_below_target_weight_fires_at_the_gap_regardless_of_the_average():
 # --- limits ---------------------------------------------------------------------------------
 
 
-def test_weight_cap_blocks_an_add_that_would_pass_the_cap():
-    # Cap 20%, one order up to 5%: from 15% an order fits exactly, from 15.1% it does not.
-    fits = evaluate(position(94.0, weight=15.0), flat(50), SETTINGS, NO_LIMITS)
-    assert fits.status == "add" and fits.blocked_by == ()
-    over = evaluate(position(94.0, weight=15.1), flat(50), SETTINGS, NO_LIMITS)
-    assert over.status == "hold"
-    assert codes(over) == ["add_step"]  # the condition stays visible
-    assert over.blocked_by == ("max_position_weight",)
-    at_cap = evaluate(position(94.0, weight=20.0), flat(50), SETTINGS, NO_LIMITS)
-    assert at_cap.blocked_by == ("max_position_weight",)
+def test_weight_blocks_an_add_only_at_the_cap_or_over_it():
+    # ISSUE-127: inside the cap (19.3% of 20%) a smaller buy still fits, as the before-buy
+    # check says, so the weight is no reason there, however little room is left.
+    for weight in (15.0, 15.1, 19.3, 19.999):
+        inside = evaluate(position(94.0, weight=weight), flat(50), SETTINGS, NO_LIMITS)
+        assert inside.status == "add" and inside.blocked_by == (), weight
+        assert inside.cap_status != "over" and inside.weight_room_pt > 0
+    for weight in (20.0, 20.0 - 1e-12, 20.1, 35.0):
+        full = evaluate(position(94.0, weight=weight), flat(50), SETTINGS, NO_LIMITS)
+        assert full.status == "hold", weight
+        assert codes(full) == ["add_step"]  # the condition stays visible
+        assert full.blocked_by == ("max_position_weight",)
 
 
 def test_weight_room_is_the_distance_to_the_cap():
@@ -398,14 +402,18 @@ def test_over_cap_is_reported_and_worded_instead_of_a_clipped_zero():
 def test_index_fund_uses_its_own_cap():
     spy = evaluate(position(94.0, weight=20.0, symbol="SPY"), flat(50), SETTINGS, NO_LIMITS)
     assert spy.status == "add" and spy.blocked_by == ()
-    capped = evaluate(position(94.0, weight=76.0, symbol="SPY"), flat(50), SETTINGS, NO_LIMITS)
+    room = evaluate(position(94.0, weight=76.0, symbol="SPY"), flat(50), SETTINGS, NO_LIMITS)
+    assert room.status == "add" and room.blocked_by == ()
+    capped = evaluate(position(94.0, weight=80.0, symbol="SPY"), flat(50), SETTINGS, NO_LIMITS)
     assert capped.status == "hold" and capped.blocked_by == ("max_index_fund_weight",)
 
 
 def test_tighter_limits_from_settings_apply():
     limits = LimitState(limits=RiskLimits(max_position_weight=0.10))
-    check = evaluate(position(94.0, weight=6.0), flat(50), SETTINGS, limits)
+    check = evaluate(position(94.0, weight=10.0), flat(50), SETTINGS, limits)
     assert check.status == "hold" and check.blocked_by == ("max_position_weight",)
+    inside = evaluate(position(94.0, weight=8.6), flat(50), SETTINGS, limits)
+    assert inside.status == "add" and inside.blocked_by == ()
 
 
 def test_kill_switch_blocks_adds_but_still_reports_cuts():
@@ -438,17 +446,32 @@ def test_book_runs_the_same_pre_trade_check_as_paper_trading():
     assert check.status == "hold" and check.blocked_by == ("max_position_weight",)
 
 
-def test_absolute_order_cap_bounds_the_add_size_and_the_weight_test():
+def test_a_room_smaller_than_one_order_cuts_the_buy_to_the_room():
+    # ISSUE-127: 1,930,000 of 10,000,000 is 19.3%; one order is 500,000, the room 70,000.
+    book = Book(cash=8_070_000.0, positions={"AAPL": 1_930_000.0})
+    check = evaluate(position(94.0, weight=19.3), flat(50), SETTINGS, LimitState(book=book))
+    assert check.status == "add" and check.blocked_by == ()
+    assert check.add_cap_krw == pytest.approx(70_000.0)
+    # No cash: the refusal is the cash, not the weight that only cut the order first.
+    broke = Book(cash=0.0, positions={"AAPL": 1_930_000.0, "MSFT": 8_070_000.0})
+    check = evaluate(position(94.0, weight=19.3), flat(50), SETTINGS, LimitState(book=broke))
+    assert check.blocked_by == ("cash",) and check.add_cap_krw is None
+    # The book itself at the cap: its refusal is kept whatever the weight passed in says.
+    full = Book(cash=8_000_000.0, positions={"AAPL": 2_000_000.0})
+    check = evaluate(position(94.0, weight=19.3), flat(50), SETTINGS, LimitState(book=full))
+    assert check.status == "hold" and check.blocked_by == ("max_position_weight",)
+
+
+def test_absolute_order_cap_bounds_the_add_size():
     limits = LimitState(
         limits=RiskLimits(max_order_krw=100_000.0),
         book=Book(cash=10_000_000.0, positions={"AAPL": 1_000_000.0}),
     )
     check = evaluate(position(94.0, weight=100 / 11), flat(50), SETTINGS, limits)
     assert check.add_cap_krw == pytest.approx(100_000.0)
-    # The absolute cap is under 1% of equity here, so 19% + one order still fits.
-    check = evaluate(position(94.0, weight=19.0), flat(50), SETTINGS, limits)
-    assert "max_position_weight" not in check.blocked_by
     check = evaluate(position(94.0, weight=19.5), flat(50), SETTINGS, limits)
+    assert "max_position_weight" not in check.blocked_by
+    check = evaluate(position(94.0, weight=20.0), flat(50), SETTINGS, limits)
     assert "max_position_weight" in check.blocked_by
 
 
@@ -771,7 +794,7 @@ def test_every_rule_sentence_uses_one_name_per_concept():
         evaluate(position(125.0), RALLIED, SETTINGS, NO_LIMITS),  # add_below_cut
         evaluate(position(119.0), RALLIED, SETTINGS, NO_LIMITS),  # trailing stop
         evaluate(position(94.0), flat(100), SETTINGS, NO_LIMITS),  # add held below ma
-        evaluate(position(94.0, weight=19.0), flat(50), SETTINGS, NO_LIMITS),  # blocked
+        evaluate(position(94.0, weight=20.0), flat(50), SETTINGS, NO_LIMITS),  # blocked
         evaluate(position(100.0, weight=5.0), flat(100), RuleSettings(targets=targets), NO_LIMITS),
         evaluate(position(90.0, quantity=100.0), flat(100), SETTINGS, NO_LIMITS, equity=10_000.0),
         evaluate(position(94.0, weight=15.0), flat(50), SETTINGS, NO_LIMITS, as_of=None),
@@ -821,7 +844,7 @@ def test_coin_detail_counts_days_and_names_prices_in_the_position_currency():
     coin = PositionView("CCC-USD", "crypto", 1.0, 100.0, 78.0, 10.0, 0, "USD")
     check = evaluate(coin, bars(closes), SETTINGS, NO_LIMITS)
     trail = next(t for t in check.triggers if t.code == "trailing_stop")
-    assert trail.detail.startswith("고점 기준: 최근 60일 중 가장 높았던 값 $115.00보다")
+    assert trail.detail.startswith("최근 고점 기준: 최근 60일 중 가장 높았던 값 $115.00보다")
     assert "거래일" not in trail.detail
     # a stock in USD names the high like the stop line, "$359.98"
     stock = PositionView("AAA", "stock", 1.0, 400.0, 271.0, 10.0, 0, "USD")
@@ -1095,3 +1118,54 @@ def test_own_target_is_read_on_its_own_base_and_the_note_knows_about_cash():
         evaluate(replace(view, target_share_pct=-1.0), flat(100), rules, NO_LIMITS)
     check = evaluate(view, flat(100), rules, LimitState(cash_recorded=True))
     assert check.notes == (CASH_ELSEWHERE_NOTE_KO,)
+
+
+def test_coins_at_their_cap_together_hold_back_a_coin_add():
+    """ISSUE-137: coins 35% of 30% gave no room in the before-buy check while the symbol
+    screen showed a buy-more with no reason. The verdict is the symbol cap's: at it or over."""
+    from dataclasses import replace
+
+    coin = position(90.0, weight=5.0, symbol="XXX", asset_class="crypto")  # past the 8% step
+    for together in (30.0, 30.0 - 1e-12, 35.0):
+        limits = LimitState(crypto_weight_pct=together, max_crypto_weight_pct=30.0)
+        held = evaluate(coin, flat(50), SETTINGS, limits)
+        assert held.status == "hold" and codes(held) == ["add_step"], together
+        assert held.blocked_by == ("max_crypto_weight",) and held.add_cap_krw is None
+        assert BLOCK_LABELS["max_crypto_weight"] == "코인 전체 최대 비중"
+        # A stock is not held back by the coins.
+        stock = evaluate(
+            replace(coin, symbol="AAA", asset_class="stock"), flat(50), SETTINGS, limits
+        )
+        assert stock.status == "add" and stock.blocked_by == ()
+    # Under the coins' cap, or with it not known, nothing changes.
+    for limits in (
+        LimitState(crypto_weight_pct=29.9, max_crypto_weight_pct=30.0),
+        LimitState(crypto_weight_pct=35.0),
+        NO_LIMITS,
+    ):
+        free = evaluate(coin, flat(50), SETTINGS, limits)
+        assert free.status == "add" and free.blocked_by == ()
+    # With a book the amount is not given either: the coins have no room.
+    book = Book(1_000.0, {"XXX": 350.0, "AAA": 650.0})
+    limits = LimitState(book=book, crypto_weight_pct=35.0 / 2, max_crypto_weight_pct=15.0)
+    held = evaluate(coin, flat(50), SETTINGS, limits)
+    assert held.blocked_by == ("max_crypto_weight",) and held.add_cap_krw is None
+    # The kill switch is still said first.
+    both = evaluate(coin, flat(50), SETTINGS, replace(limits, kill_switch_tripped=True))
+    assert both.blocked_by == ("kill_switch", "max_crypto_weight")
+
+
+def test_a_coin_add_is_no_larger_than_what_the_coins_together_have_room_for():
+    """ISSUE-138 (b): coins 29% of 30% leave 1% of the whole, less than one order and less
+    than the coin's own room; stocks keep theirs."""
+    from dataclasses import replace
+
+    book = Book(660_000.0, {"XXX": 150_000.0, "YYY": 140_000.0, "AAA": 50_000.0})
+    coin = position(90.0, weight=15.0, symbol="XXX", asset_class="crypto")
+    stock = replace(coin, symbol="AAA", asset_class="stock", weight_pct=5.0)
+    limits = LimitState(book=book, crypto_weight_pct=29.0, max_crypto_weight_pct=30.0)
+    assert evaluate(coin, flat(50), SETTINGS, limits).add_cap_krw == pytest.approx(10_000.0)
+    assert evaluate(stock, flat(50), SETTINGS, limits).add_cap_krw == pytest.approx(50_000.0)
+    # With more room than one order of 5%, the order is the limit as before.
+    free = replace(limits, crypto_weight_pct=20.0)
+    assert evaluate(coin, flat(50), SETTINGS, free).add_cap_krw == pytest.approx(50_000.0)

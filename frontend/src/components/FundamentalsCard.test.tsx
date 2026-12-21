@@ -300,4 +300,15 @@ describe('FundamentalsCard', () => {
     expect(eps).toHaveLength(1)
     expect(eps[0].closest('dl')).toBeNull()
   })
+
+  it('says the period of the figures once, over them, for the annual and the quarterly table alike', () => {
+    state.query = { data: { ...AAA, provider_quarter_end: '2026-09-30', notes: ['eps_from_net_income'] } }
+    renderCard()
+    const line = screen.getByTestId('fundamentals-period')
+    expect(line).toHaveTextContent('2026년 6월에 끝난 분기')
+    expect(line).toHaveTextContent('이익 성장률·ROE만 2026년 9월까지의 값이에요.')
+    expect(line.compareDocumentPosition(screen.getByText('시가총액')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(document.body.textContent?.match(/2026년 6월/g)).toHaveLength(1)
+    expect(screen.getAllByText(/회사가 발표하는 EPS는 보통 이보다 조금 낮아요/)).toHaveLength(1)
+  })
 })

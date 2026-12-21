@@ -23,6 +23,7 @@ import {
   pretradeFigures,
   pretradeInput,
   pretradeInputFromSearch,
+  pretradeItemSentence,
   pretradeMoreSummary,
   pretradeMovedListTitle,
   pretradeNotes,
@@ -285,7 +286,7 @@ describe('status', () => {
     const cap = check({ status: 'ok', status_before: 'ok', effect: 'worse', value: 12, limit: 20 })
     const risk = check({ code: 'total_risk', subject: null, status: 'warn', status_before: 'ok', effect: 'worse', value: 7.6, limit: 8 })
     const better = check({ code: 'crypto_cap', subject: 'crypto', status: 'warn', status_before: 'over', effect: 'better', value: 29, limit: 30 })
-    const p = { ...base, status_from_buy: 'warn' as const, checks: [cap, better, risk] }
+    const p = { ...base, cash_before_krw: null, status_from_buy: 'warn' as const, checks: [cap, better, risk] }
     // A line made better is not "from the buy", even at the same status.
     expect(pretradeReasonLine(p)).toBe(risk)
     expect(pretradeReason(p, MINE)).toBe('가진 종목이 모두 손절선까지 내려가면 평가액의 7.6%를 잃게 돼요. 내가 정한 한도는 8%예요.')
@@ -781,7 +782,7 @@ describe('the first screen of the result (ISSUE-097)', () => {
 
   it('says the stop-line total leaves out holdings already under their stop lines (ISSUE-114)', () => {
     const risk = check({ code: 'total_risk', subject: null, status: 'over', status_before: 'over', effect: 'worse', value: 9, limit: 8 })
-    const p = { ...base, status_from_buy: 'over' as const, checks: [risk], total_risk_left_out: 2 }
+    const p = { ...base, cash_before_krw: null, status_from_buy: 'over' as const, checks: [risk], total_risk_left_out: 2 }
     expect(pretradeReason(p, MINE)).toBe('손절선 아래 2종목은 빼고, 나머지가 모두 손절선까지 내려가면 평가액의 9.0%를 잃게 돼요. 내가 정한 한도는 8%예요.')
   })
 
@@ -798,5 +799,47 @@ describe('the first screen of the result (ISSUE-097)', () => {
     // Direction unknown but a status the buy raised still counts, as on the server.
     const raised = check({ code: 'crypto_cap', subject: 'crypto', status: 'over', status_before: 'ok', effect: 'unknown' })
     expect(pretradeBuyLines({ ...p, checks: [raised] })).toEqual([raised])
+  })
+
+  it('shows why there is no room when cash is already under its target, as sent (ISSUE-130)', () => {
+    const why = '현금이 이미 목표보다 적어 더 넣을 수 있는 돈을 계산하지 않아요'
+    expect(pretradeRoomLine({ room_krw: null, room_withheld: 'cash_under', room_withheld_ko: why })).toBe(why)
+  })
+
+  it('puts a line whose effect is not known under "확인하지 못한 것", never under "이미 기준 밖이던 것" (ISSUE-128)', () => {
+    // The server's shape: over before and after, the effect unknown, so not `already_outside`.
+    const unclear = check({ code: 'total_risk', subject: null, status: 'over', status_before: 'over', effect: 'unknown', already_outside: false })
+    const outside = check({ code: 'class_drift', subject: 'stock', status: 'over', status_before: 'over', effect: 'better', already_outside: true })
+    const groups = groupChecks([unclear, outside])
+    expect(groups.unknown).toEqual([unclear])
+    expect(groups.outside).toEqual([outside])
+    expect(pretradeBuyLines({ ...base, checks: [unclear, outside] })).toEqual([])
+    expect(pretradeMoreSummary(groups, 0)).toBe('자세히 보기 · 기준 넘는 것 1개 · 확인하지 못한 것 1개')
+  })
+
+  it('names what each share is a share of once cash is written down (ISSUE-125)', () => {
+    const noCash = { ...base, cash_before_krw: null }
+    const cap = check({ value: 12, limit: 20 })
+    const coins = check({ code: 'crypto_cap', subject: 'crypto', value: 33, limit: 30 })
+    const stocks = check({ code: 'class_drift', subject: 'stock', value: 90, limit: 80 })
+    const risk = check({ code: 'total_risk', subject: null, value: 7.6, limit: 8 })
+    const say = (item: PretradeItem, p: Pretrade) => pretradeItemSentence(item, p, MINE).split('. ')[0]
+    expect([cap, coins, stocks, risk].map((i) => say(i, noCash))).toEqual([
+      '사면 AAA 비중이 전체의 12.0%가 돼요',
+      '사면 코인 전체가 전체의 33.0%가 돼요',
+      '사면 주식이 전체의 90.0%가 돼요',
+      '가진 종목이 모두 손절선까지 내려가면 평가액의 7.6%를 잃게 돼요',
+    ])
+    // No cash target (the cash row has no share): the class weights are of the holdings alone.
+    const cashRow = { asset_class: 'cash', label_ko: '현금', before_pct: null, after_pct: null, target_pct: null, drift_pt: null, within_band: null }
+    const kept = { ...base, classes: [...base.classes, cashRow] }
+    expect([cap, coins, stocks, risk].map((i) => say(i, kept))).toEqual([
+      '사면 AAA 비중이 현금까지 넣은 전체의 12.0%가 돼요',
+      '사면 코인 전체가 현금까지 넣은 전체의 33.0%가 돼요',
+      '사면 가진 종목 안에서 주식이 90.0%가 돼요',
+      '가진 종목이 모두 손절선까지 내려가면 현금을 뺀 가진 종목의 7.6%를 잃게 돼요',
+    ])
+    const compared = { ...base, classes: [...base.classes, { ...cashRow, before_pct: 20, after_pct: 10, target_pct: 10 }] }
+    expect(say(stocks, compared)).toBe('사면 주식이 현금까지 넣은 전체의 90.0%가 돼요')
   })
 })

@@ -20,6 +20,7 @@ const state: {
   kinds?: unknown[]
   forecast?: { horizons: { direction_reason: string; range_reason: string }[] }
   chartHorizons: unknown[]
+  rules?: { checks: { symbol: string; weight_includes_cash: boolean }[] }
 } = { infoError: null, holdings: [], historySymbols: [], chartHorizons: [] }
 
 vi.mock('../api/hooks', () => ({
@@ -33,6 +34,7 @@ vi.mock('../api/hooks', () => ({
   },
   useForecast: () => ({ data: state.forecast }),
   useAssetKinds: () => ({ data: state.kinds }),
+  useRuleCheck: () => ({ data: state.rules }),
 }))
 
 // The cards under the header have their own tests and requests; here they are left out so the
@@ -74,6 +76,7 @@ beforeEach(() => {
   state.kinds = undefined
   state.forecast = undefined
   state.chartHorizons = []
+  state.rules = undefined
 })
 afterEach(() => {
   cleanup()
@@ -389,5 +392,15 @@ describe('AssetDetail: "내 보유", the one block of my own figures (plan N)', 
     state.holdings = []
     renderAt('AAA')
     expect(screen.queryByRole('heading', { name: '내 보유' })).toBeNull()
+  })
+
+  it('says what its weight is a share of only when cash is written down (the card below counts that cash)', () => {
+    renderAt('AAA')
+    expect(block()).not.toHaveTextContent('현금을 뺀')
+    cleanup()
+    state.rules = { checks: [{ symbol: 'AAA', weight_includes_cash: true }] }
+    renderAt('AAA')
+    const weight = document.querySelector('[data-figure="비중"]') as HTMLElement
+    expect(weight.parentElement?.textContent).toMatch(/^현금을 뺀 가진 종목의[\d.]+%$/)
   })
 })

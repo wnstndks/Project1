@@ -10,6 +10,12 @@ export const NEWS_UNAVAILABLE_KO = '뉴스를 지금 가져오지 못했어요.'
 /** Some sources failed but saved articles are shown. */
 export const NEWS_STALE_KO = '일부 뉴스를 새로 받지 못해 저장된 것을 보여 드려요.'
 export const NEWS_LOADING_KO = '해외 뉴스를 모으는 중… (처음에는 30초 정도 걸려요)'
+/** The server is still fetching and the card asks again by itself: not a failure. */
+export const NEWS_FETCHING_KO = '뉴스를 가져오는 중이에요.'
+export const NEWS_FETCHING_MORE_KO = '새 뉴스를 더 가져오는 중이에요.'
+/** Still fetching after the last automatic re-ask. */
+export const NEWS_STILL_FETCHING_KO = '아직 받는 중인 뉴스가 있어요. 잠시 뒤 이 화면을 다시 열어 주세요.'
+export const NEWS_NONE_KO = '최근 기사가 없어요.'
 export const HEADLINE_MOOD_KO = '헤드라인 분위기'
 export const COVERAGE_MOOD_KO = '해외 뉴스 전체 분위기 (30일 평균)'
 
@@ -37,12 +43,14 @@ function relative(iso: string): string {
  * setting names (GDELT, FinBERT, `AM_…`, `.env`) and no raw error text on screen. A failed
  * request, or a server that has neither headlines nor a news tone to show (no key, rate limit,
  * no scoring model), draws one plain line; sources that failed beside saved articles add one
- * quiet line, and the articles stay.
+ * quiet line, and the articles stay. While the server is still fetching (`refreshing`) the hook asks
+ * again a few times: that is said as fetching, never as a failure, and what is drawn stays drawn.
  */
 export function NewsCard({ symbol }: { symbol: string }) {
   const news = useNews(symbol)
 
-  if (news.error) {
+  // A failed re-ask keeps what is already drawn.
+  if (news.error && !news.data) {
     return (
       <Card title={NEWS_TITLE_KO}>
         <p className="text-[13px] text-muted">{NEWS_UNAVAILABLE_KO}</p>
@@ -57,7 +65,8 @@ export function NewsCard({ symbol }: { symbol: string }) {
     )
   }
 
-  const { articles, days, sentiment_enabled, warnings } = news.data
+  const { articles, days, sentiment_enabled, warnings, refreshing } = news.data
+  const failed = warnings.length > 0 || Boolean(news.error)
   const tones = days.map((d) => d.tone).filter((t): t is number => t != null)
   const avgTone = tones.length ? tones.reduce((a, b) => a + b, 0) / tones.length : null
   const recent = articles.slice(0, 8)
@@ -66,19 +75,30 @@ export function NewsCard({ symbol }: { symbol: string }) {
       ? articles.reduce((s, a) => s + a.positive - a.negative, 0) / articles.length
       : null
 
-  // Nothing to show at all: one plain line, whatever the reason was.
+  // Nothing to show at all: one plain line. `warnings` also lists sources still being fetched, so
+  // "still fetching" is asked first.
   if (recent.length === 0 && avgTone === null) {
+    const line = news.askingAgain
+      ? NEWS_FETCHING_KO
+      : refreshing
+        ? NEWS_STILL_FETCHING_KO
+        : failed
+          ? NEWS_UNAVAILABLE_KO
+          : NEWS_NONE_KO
     return (
       <Card title={NEWS_TITLE_KO}>
-        <p className="text-[13px] text-muted">{warnings.length > 0 ? NEWS_UNAVAILABLE_KO : '최근 기사가 없어요.'}</p>
+        <p role="status" className="text-[13px] text-muted">
+          {line}
+        </p>
       </Card>
     )
   }
+  const note = news.askingAgain ? NEWS_FETCHING_MORE_KO : refreshing ? NEWS_STILL_FETCHING_KO : failed ? NEWS_STALE_KO : undefined
 
   return (
     <Card title={NEWS_TITLE_KO}>
       <div className="space-y-4">
-        {warnings.length > 0 && <p className="text-[13px] text-muted">{NEWS_STALE_KO}</p>}
+        {note && <p className="text-[13px] text-muted">{note}</p>}
         <div className="grid grid-cols-2 gap-3 text-sm">
           {scored !== null && (
             <div>

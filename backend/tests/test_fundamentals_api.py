@@ -12,6 +12,7 @@ from dataclasses import asdict, replace
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
+import pandas as pd
 import pytest
 from fastapi import Depends
 from fastapi.testclient import TestClient
@@ -20,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.api.fundamentals import get_source
 from app.config import Settings, get_settings
 from app.data.provider import Fundamentals, MarketDataError, MarketDataProvider, StatementRow
+from app.data.yfinance_provider import parse_fundamentals
 from app.db.models import AssetType, FundamentalsRow, Side, Transaction
 from app.db.session import get_db
 from app.deps import get_fundamentals_service, get_provider, get_quote_cache
@@ -174,6 +176,7 @@ def test_symbol_returns_every_figure_with_source_date_and_disclaimer(client, pro
                 "net_income": 2.3e9,
             }
         ],
+        "provider_quarter_end": None,
         "notes": [],
         "source_ko": SOURCE_KO,
         "disclaimer_ko": DISCLAIMER_KO,
@@ -712,6 +715,7 @@ def no_revenue(rows: tuple[StatementRow, ...]) -> tuple[StatementRow, ...]:
         ({"quarterly": (), "annual": ()}, []),
         ({"eps_source": "provider"}, ["eps_from_provider"]),
         ({"eps_source": "statement"}, []),
+        ({"eps_source": "net_income"}, ["eps_from_net_income"]),
         ({"eps_source": None}, []),
         (
             {"eps_source": "provider", "eps_trailing": -1.2, "per_trailing": None},
@@ -724,3 +728,119 @@ def test_revenue_left_out_and_provider_eps_are_noted(client, provider, changes, 
     body = get(client, "AAA")
     assert body["notes"] == notes
     assert "eps_source" not in body  # the note carries it
+
+
+# --- notes: the provider's EPS runs to a later quarter than the rows (ISSUE-129) ---------------
+
+
+@pytest.mark.parametrize(
+    ("changes", "notes"),
+    [
+        ({"eps_source": "provider"}, ["eps_from_provider", "eps_newer_period"]),
+        (  # a loss: no PER, and the EPS is still to the later date
+            {"eps_source": "provider", "eps_trailing": -1.2, "per_trailing": None},
+            ["per_negative_earnings", "eps_from_provider", "eps_newer_period"],
+        ),
+        ({"eps_source": "statement"}, []),  # computed from the rows: the rows' own period
+        ({"eps_source": "net_income"}, ["eps_from_net_income"]),  # so is this one
+        ({"eps_source": None, "eps_trailing": None, "per_trailing": None}, []),  # none given
+    ],
+)
+def test_an_eps_to_a_later_quarter_is_noted_with_both_dates(client, provider, changes, notes):
+    later = date(2026, 12, 26)
+    provider.fundamentals["AAA"] = figures(provider_quarter_end=later, **changes)
+    body = get(client, "AAA")
+    assert body["notes"] == notes
+    assert body["provider_quarter_end"] == "2026-12-26"
+    assert body["quarterly"][0]["period_end"] == "2026-09-30"
+
+
+def test_no_later_quarter_no_note(client, provider):
+    provider.fundamentals["AAA"] = figures(eps_source="provider")
+    body = get(client, "AAA")
+    assert body["notes"] == ["eps_from_provider"] and body["provider_quarter_end"] is None
+
+
+# --- notes: EPS and PER left out because a check failed (ISSUE-134) ----------------------------
+
+
+def parsed(**changes) -> Fundamentals:
+    """The real parser on a response with a net income and no EPS line: 8.0 a share at 200."""
+    ends = [date(2026, 9, 30), date(2026, 6, 30), date(2026, 3, 31), date(2025, 12, 31)]
+    net = changes.pop("net", 2.0e9)
+    quarterly = pd.DataFrame(
+        {
+            pd.Timestamp(end): {
+                "Total Revenue": 1.0e10,
+                "Operating Income": 2.5e9 if net > 0 else -1.0e9,
+                "Net Income": net,
+                "Net Income Common Stockholders": net,
+            }
+            for end in ends
+        }
+    )
+    info = {
+        "currency": "USD",
+        "financialCurrency": "USD",
+        "currentPrice": 200.0,
+        "marketCap": 2.0e11,
+        "totalRevenue": 4.0e10,
+        "revenuePerShare": 40.0,
+        "netIncomeToCommon": net * 4,
+        "sharesOutstanding": 1.0e9,
+        "trailingEps": net * 4 / 1.0e9,
+    } | changes
+    return parse_fundamentals("AAA", info, None, quarterly)
+
+
+NOT_CONFIRMED = "eps_not_confirmed"
+
+
+@pytest.mark.parametrize(
+    ("changes", "notes"),
+    [
+        ({}, ["eps_from_net_income"]),  # every check passes
+        ({"sharesOutstanding": 1.3e9}, [NOT_CONFIRMED]),
+        ({"netIncomeToCommon": 9.0e9}, [NOT_CONFIRMED]),
+        ({"trailingEps": 5.0}, [NOT_CONFIRMED]),
+        ({"revenuePerShare": 0.04, "sharesOutstanding": 1.0e12}, [NOT_CONFIRMED]),
+        # Nothing to check it with: the response does not say why, and neither do we.
+        ({"revenuePerShare": None}, []),
+        # A loss: the EPS is there and only the PER is not.
+        ({"net": -2.0e9}, ["per_negative_earnings", "eps_from_net_income"]),
+        # A loss whose EPS failed a check: no PER for the loss, and no EPS for the check.
+        (
+            {"net": -2.0e9, "sharesOutstanding": 1.3e9},
+            ["per_negative_earnings", NOT_CONFIRMED],
+        ),
+        # Another currency: its own code, whatever the checks would have said.
+        ({"financialCurrency": "TWD"}, ["currency_mismatch"]),
+        ({"financialCurrency": "TWD", "sharesOutstanding": 1.3e9}, ["currency_mismatch"]),
+    ],
+)
+def test_an_eps_left_out_by_a_check_is_noted(client, provider, changes, notes):
+    provider.fundamentals["AAA"] = parsed(**changes)
+    body = get(client, "AAA")
+    assert body["notes"] == notes
+    if NOT_CONFIRMED in notes:
+        assert body["eps_trailing"] is None and body["per_trailing"] is None
+        assert body["quarterly"][0]["net_income"] is not None
+
+
+@pytest.mark.parametrize("source", ["statement", "net_income", "provider", "unconfirmed", None])
+def test_an_eps_has_one_origin_note_at_most(client, provider, source):
+    """`eps_newer_period` only dates `eps_from_provider`."""
+    given = {} if source not in ("unconfirmed", None) else dict.fromkeys(EPS_AND_PER)
+    provider.fundamentals["AAA"] = figures(eps_source=source, **given)
+    notes = set(get(client, "AAA")["notes"])
+    assert len(notes & {NOT_CONFIRMED, "eps_from_net_income", "eps_from_provider"}) <= 1
+    assert (NOT_CONFIRMED in notes) == (source == "unconfirmed")
+
+
+EPS_AND_PER = ("eps_trailing", "per_trailing")
+
+
+@pytest.mark.parametrize("symbol", ["SPY", "BTC-USD"])
+def test_an_etf_or_a_coin_has_no_eps_to_confirm(client, provider, symbol):
+    provider.fundamentals["SPY"] = None
+    assert get(client, symbol)["notes"] == []

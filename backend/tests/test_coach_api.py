@@ -24,10 +24,10 @@ from app.services.rules import RuleService
 from app.strategy import coach as coach_engine
 from app.strategy.coach import (
     LOOSER_THAN_PROJECT_KO,
-    NO_CASH_NOTE_KO,
     PAST_CAVEAT_KO,
     PRETRADE_EFFECT_LABELS_KO,
     REBALANCE_HEADLINE_KO,
+    REBALANCE_NO_CASH_TARGET_KO,
     PretradeItem,
     RiskWindow,
 )
@@ -274,9 +274,9 @@ def test_choosing_a_preset_sets_the_policy_and_rules_and_keeps_the_rest(client):
     assert after["policy"]["goal_krw"] == 100_000_000 and after["policy"]["goal_date"] == goal
     assert after["policy"]["target_cash_pct"] == 10
     assert after["cash"]["krw"] == 500_000
-    # The coin target is held at the careful coin cap; stocks take the rest.
-    assert after["policy"]["target_crypto_pct"] == careful.max_crypto_weight_pct
-    assert after["policy"]["target_stock_pct"] == 100 - 10 - careful.max_crypto_weight_pct
+    # What 10% of cash leaves is shared in the preset's own 90:10 (ISSUE-139).
+    assert after["policy"]["target_crypto_pct"] == 9 <= careful.max_crypto_weight_pct
+    assert after["policy"]["target_stock_pct"] == 81
     rules_after = client.get("/api/rules/settings").json()
     assert rules_after["global"]["cut_loss_pct"] == careful.cut_loss_pct
     assert rules_after["crypto"]["cut_loss_pct"] == careful.crypto_cut_loss_pct
@@ -545,12 +545,18 @@ def test_rebalance_sells_first_and_notes_the_missing_cash(client):
     body = client.get("/api/coach/rebalance").json()
     assert body["empty"] is False and body["cash_known"] is False
     assert body["headline_ko"] == REBALANCE_HEADLINE_KO
-    assert NO_CASH_NOTE_KO in body["notes"]
+    # One line about cash, first; at most four lines in all (ISSUE-136).
+    assert body["notes"][0] == REBALANCE_NO_CASH_TARGET_KO
+    assert len(body["notes"]) <= 4 and body["notes"][-1].startswith("수수료·세금")
     assert body["class_targets"]["cash"] is None
     assert body["class_targets"]["stock"] + body["class_targets"]["crypto"] == pytest.approx(100)
 
     targets = {t["symbol"]: t for t in body["targets"]}
-    assert targets["AAPL"]["capped"] is True and targets["AAPL"]["target_pct"] == pytest.approx(20)
+    # Without a cash target the row's target is where the orders stop (ISSUE-136): a share of
+    # what stays invested, at most the cap, and "capped" only when it is on the cap.
+    aapl = targets["AAPL"]
+    assert aapl["target_pct"] <= 20 + 1e-9
+    assert aapl["capped"] is (aapl["target_pct"] == pytest.approx(20))
     assert targets["AAPL"]["drift_pt"] == pytest.approx(
         targets["AAPL"]["current_pct"] - targets["AAPL"]["target_pct"]
     )
@@ -579,12 +585,14 @@ def test_rebalance_sells_first_and_notes_the_missing_cash(client):
     assert body["after"]["cash_pct"] is None and body["after"]["cash_krw"] >= 0
 
 
-def test_rebalance_within_the_band_proposes_nothing(client):
-    seed_mixed(client)
+def test_rebalance_within_the_band_proposes_nothing(client, provider):
+    # Every holding and the coin total inside their caps: those have no allowed difference.
+    shares = {"AAPL": 17, "MSFT": 17, "NVDA": 17, "TSLA": 17, "VOO": 17, "ETH-USD": 15}
+    buy_shares(client, provider, shares)
     put_policy(client, rebalance_band_pt="90")
     body = client.get("/api/coach/rebalance").json()
     assert body["band_pt"] == 90 and body["orders"] == []
-    assert len(body["targets"]) == 3
+    assert len(body["targets"]) == 6
 
 
 def test_rebalance_without_holdings_is_empty(client):
@@ -2355,3 +2363,97 @@ def test_presets_give_both_stop_distances(client):
         assert p["crypto_trailing_drop_pct"] == engine.crypto_trailing_drop_pct
         assert f"최근 고점보다 {p['trailing_drop_pct']:g}% 내리면" in p["summary_ko"]
         assert f"최근 고점보다 {p['crypto_trailing_drop_pct']:g}% 내리면" in p["crypto_summary_ko"]
+
+
+# --- ISSUE-126, 127, 131, 132: the caps over HTTP -------------------------------------------------
+
+
+def test_rebalance_brings_a_holding_down_to_its_cap_and_every_screen_agrees(client, provider):
+    """VOO 21% against 20%, inside the allowed difference: reduced to the cap, with a note, and
+    the holdings inside their caps are held back for their weight by nobody."""
+    buy_shares(client, provider, SIX_SHARES)
+    put_policy(client)
+    body = client.get("/api/coach/rebalance").json()
+    row = next(o for o in body["orders"] if o["symbol"] == "VOO")
+    assert row["side"] == "sell" and row["note_ko"] == "한 종목 최대 비중을 넘은 만큼만 줄여요"
+    after = {w["symbol"]: w["weight_pct"] for w in body["after"]["weights"]}
+    assert after["VOO"] == pytest.approx(20)
+    # ETH (9% against 20%) takes the money, so nothing is said to stay cash.
+    assert body["after"]["cash_krw"] == pytest.approx(0, abs=1)
+    assert not any("현금으로 남" in n for n in body["notes"])
+    checks = {c["symbol"]: c for c in client.get("/api/rules/check").json()["checks"]}
+    for symbol, c in checks.items():
+        held_back = "max_position_weight" in c["blocked_by"]
+        assert held_back == (c["cap_status"] == "over"), symbol
+        assert held_back == (symbol == "VOO")
+
+
+def test_an_increase_under_the_stop_line_says_so_on_its_row(client, provider):
+    price = provider.get_quote("AAPL").price
+    buy_shares(client, provider, {"MSFT": 60, "NVDA": 38})
+    # AAPL bought at twice today's price: under its stop line, and short of its own target.
+    qty = round(2_000 / price, 6)
+    assert buy(client, "AAPL", qty, round(price * 2, 4)).status_code == 201
+    settings = client.get("/api/rules/settings").json()
+    rules = {"global": settings["global"], "crypto": settings["crypto"]}
+    rules["targets"] = {"AAPL": {"target_weight_pct": "40"}}
+    assert client.put("/api/rules/settings", json=rules).status_code == 200
+    checks = {c["symbol"]: c for c in client.get("/api/rules/check").json()["checks"]}
+    assert checks["AAPL"]["below_stop"] is True
+    orders = {o["symbol"]: o for o in client.get("/api/coach/rebalance").json()["orders"]}
+    assert orders["AAPL"]["side"] == "buy"
+    assert orders["AAPL"]["note_ko"].startswith("지금 손절선 아래인 종목이에요")
+    # MSFT is above its cap and comes down to it, which its row says (ISSUE-136).
+    assert orders["MSFT"]["note_ko"] == "한 종목 최대 비중을 넘은 만큼만 줄여요"
+
+
+def test_an_index_fund_gets_its_own_cap_on_every_screen(client, provider):
+    """ISSUE-131: SPY at 48% is inside its 80%, and no screen says 20% for it."""
+    buy_shares(client, provider, {"SPY": 48, "AAPL": 18, "MSFT": 18, "ETH-USD": 16})
+    assert rule_caps(client)["SPY"] == pytest.approx(80)
+    assert pretrade(client, "SPY", 10_000).json()["cap_pct"] == pytest.approx(80)
+    weights = client.get("/api/coach/diagnosis").json()["weights"]
+    assert next(w for w in weights if w["symbol"] == "SPY")["cap_pct"] == pytest.approx(80)
+    example = client.get("/api/learn/glossary/max-single-weight/mine").json()["lines_ko"]
+    assert example[0].startswith("가장 큰 종목은 SPY, ")
+    assert example[1] == "지금 점검 기준의 지수 ETF 최대 비중은 80%예요."
+    skills = {s["code"]: s for s in client.get("/api/learn/skills").json()["skills"]}
+    assert "최대 비중 80%" in skills["concentration"]["lines"][0]["text_ko"]
+
+
+def test_cash_under_its_target_withholds_the_room_over_http(client, provider):
+    buy_shares(client, provider, {"AAPL": 15, "MSFT": 15, "NVDA": 15, "TSLA": 15, "ETH-USD": 40})
+    cash = {"krw": "1000000", "usd": "0", "as_of": DAY}
+    put_policy(
+        client,
+        cash=cash,
+        target_stock_pct="60",
+        target_crypto_pct="20",
+        target_cash_pct="20",
+    )
+    body = pretrade(client, "VOO", 10_000).json()
+    assert (body["room_krw"], body["room_withheld"]) == (None, "cash_under")
+    assert body["room_withheld_ko"].startswith("현금 비중이 이미 목표보다 적어")
+
+
+def test_coins_over_their_cap_hold_back_every_coin_add_on_the_rule_check(client, provider):
+    """ISSUE-136 (4): coins 35% against the 30% coin cap, each coin under its own cap. The
+    before-buy check gives a coin no room, so the rule check holds its buy-more back too, with
+    the reason named; stocks are not held back by the coins."""
+    buy_shares(client, provider, {"AAPL": 22, "MSFT": 22, "NVDA": 21, "ETH-USD": 18, "BTC-USD": 17})
+    body = client.get("/api/rules/check").json()
+    checks = {c["symbol"]: c for c in body["checks"]}
+    coins = [s for s in checks if s in ("ETH", "BTC", "ETH-USD", "BTC-USD")]
+    assert len(coins) == 2
+    assert sum(checks[s]["weight_pct"] for s in coins) == pytest.approx(35, abs=0.5)
+    for s, c in checks.items():
+        coin = s in coins
+        assert ("max_crypto_weight" in c["blocked_by"]) is coin, s
+        assert ("코인 전체 최대 비중" in c["blocked_labels"]) is coin, s
+        if coin:
+            assert c["status"] != "add" and c["add_cap_krw"] is None
+            assert pretrade(client, s, 10_000).json()["room_krw"] is None
+    assert body["labels"]["block"]["max_crypto_weight"] == "코인 전체 최대 비중"
+    # The learn page's week adds no kind for it.
+    kinds = {i["kind"] for i in client.get("/api/learn/week").json()["items"]}
+    assert "max_crypto_weight" not in kinds

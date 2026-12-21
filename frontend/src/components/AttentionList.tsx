@@ -88,6 +88,8 @@ export function AttentionList() {
   const d = diagnosis.data
   // With cash written down the coach's weights are shares of the holdings plus that cash.
   const withCash = (d?.cash_krw ?? 0) > 0
+  // The class weights count that cash only with a cash target (0 is "no target", ISSUE-109).
+  const cashTarget = (d?.policy?.target_cash_pct ?? 0) > 0
   const weekRows = weekAttentionItems(
     (week.data?.items ?? []).filter((i) => WEEK_ATTENTION_KINDS.includes(i.kind)),
     std,
@@ -106,7 +108,7 @@ export function AttentionList() {
   )
   const items = pickAttention([
     rules.data ? stopAttentionItem(stops, std) : undefined,
-    d && !d.empty ? coachAttentionItem(d.violations ?? [], std, { leftOut: d.total_risk_left_out, withCash }) : undefined,
+    d && !d.empty ? coachAttentionItem(d.violations ?? [], std, { leftOut: d.total_risk_left_out, withCash, cashTarget }) : undefined,
     ...weekRows.filter((r) => r.tone === 'warn'),
     suspiciousCostAttention(
       (holdings.data ?? [])

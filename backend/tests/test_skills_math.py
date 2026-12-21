@@ -496,6 +496,45 @@ def test_oversizing_window_drops_earlier_buys():
     assert loose.level == "strong"
 
 
+def test_oversizing_measures_each_symbol_against_its_own_cap():
+    # ISSUE-131, rule: an index fund (SPY) has an 80% cap, every other symbol 20%.
+    # fx 1, no fee. BBB 1,000 first (no share). SPY 1,500 → 1,500/2,500 = 60% (≤ 80, fine).
+    # AAA 1,000 → 1,000/3,500 = 28.6% (> 20, over). SPY 11,500 more → 13,000/15,000 = 86.7%
+    # (> 80, over). U 1 and V 1 → under 0.01%. n = 5, over = 2: 40% ≥ 30% → strong.
+    trades = [
+        trade(1, "BBB", "buy", day(0), 1, 1_000, 0, None, fx=1.0),
+        trade(2, "SPY", "buy", day(1), 1, 1_500, 0, None, fx=1.0),
+        trade(3, "AAA", "buy", day(2), 1, 1_000, 0, None, fx=1.0),
+        trade(4, "SPY", "buy", day(3), 1, 11_500, 1, 1_500.0, fx=1.0),
+        trade(5, "UUU", "buy", day(4), 1, 1, 0, None, fx=1.0),
+        trade(6, "VVV", "buy", day(5), 1, 1, 0, None, fx=1.0),
+    ]
+    caps = {"SPY": 80.0}
+    e = oversizing_evidence(
+        replay_trades(trades, TODAY),
+        CAP20,
+        None,
+        D0,
+        TODAY,
+        cap_pct_of=lambda symbol: caps.get(symbol, 20.0),
+    )
+    assert (e.level, e.sample_n, e.lines[0].trade_ids) == ("strong", 5, (3, 4))
+    assert e.lines[0].value == pytest.approx(40.0)
+    assert e.lines[0].text_ko == (
+        "5번 중 2번은 매수 뒤 그 종목이 투자원금의 20%(지수 ETF는 80%)를 넘었어요"
+    )
+    # Exactly 80% is on the cap, not over it: BBB 1,000 then SPY 4,000 = 4,000/5,000.
+    on = replay_trades(
+        [
+            trade(1, "BBB", "buy", day(0), 1, 1_000, 0, None, fx=1.0),
+            trade(2, "SPY", "buy", day(1), 1, 4_000, 0, None, fx=1.0),
+        ],
+        TODAY,
+    )
+    at_cap = oversizing_evidence(on, CAP20, None, D0, TODAY, cap_pct_of=lambda symbol: 80.0)
+    assert at_cap.lines[0].trade_ids == () and at_cap.lines[0].value == 0.0
+
+
 # --- 4. chasing -----------------------------------------------------------------------------
 
 

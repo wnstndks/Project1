@@ -36,14 +36,13 @@ from app.strategy.risk import (
     EPS,
     MIN_ORDER_SHARE,
     Book,
+    Order,
     OrderDecision,
     RiskLimits,
     apply_decision,
     cap_weights,
     check_order,
     max_drawdown,
-    plan_rebalance,
-    rebalance_orders,
 )
 
 if TYPE_CHECKING:
@@ -124,7 +123,6 @@ PATTERN_LABELS_KO: dict[str, str] = {
     "quick_rebuy_after_loss": "손실 매도 뒤 재매수",
 }
 CLASS_LABELS_KO: dict[str, str] = {"stock": "주식", "crypto": "코인", "cash": "현금"}
-NO_CASH_NOTE_KO = "현금을 적지 않아 판 돈 안에서만 살 금액을 계산했어요"
 CASH_UNKNOWN_TARGET_NOTE_KO = (
     "현금을 적지 않아 주식·코인 목표 비중을 가진 종목 안에서 다시 맞췄어요(현금 목표는 확인 못 함)"
 )
@@ -138,24 +136,119 @@ CASH_KEPT_NOTE_KO = (
     "현금 목표를 정하지 않아, 적어 둔 현금은 그대로 두고 가진 종목 안에서만 맞췄어요. "
     "종목 옆 비중은 적어 둔 현금까지 넣은 전체에서 차지하는 몫이에요"
 )
+# Added to the line above, not a line of its own, when a symbol has a target of its own.
 CASH_KEPT_SYMBOL_TARGET_NOTE_KO = (
     "종목마다 적은 목표 비중도 현금을 빼고 가진 종목 안에서의 몫으로 봤어요"
 )
-# A class above its range while the orders, judged symbol by symbol, look otherwise (ISSUE-112).
-REBALANCE_NOTHING_TO_REDUCE_KO = (
-    "{cls} 전체는 목표보다 많지만 종목마다 차이가 작아 줄일 종목은 없어요"
+# The two lines of the before-buy check each said together with where the buys' money comes
+# from, so the rebalance list opens with one line about cash.
+REBALANCE_NO_CASH_TARGET_KO = (
+    "현금 목표를 정하지 않아 가진 종목 안에서만 목표와 견줬고, 살 금액은 판 돈 안에서만 계산했어요"
 )
+# With a cash target, writing the cash down (the leftover too) is the first the app hears of it:
+# the list is then worked out against that target as well, so writing it down comes first.
+REBALANCE_CASH_UNKNOWN_KO = (
+    "먼저 세부 조정에 현금을 적어 보세요. "
+    "적으면 현금 목표까지 넣어 계산해서 줄이거나 늘릴 금액이 달라져요. "
+    "지금은 현금을 빼고 가진 종목 안에서만 맞췄고, 늘릴 금액은 줄인 돈 안에서만 계산했어요"
+)
+# Every class still outside its range once the orders are followed, in one sentence that is
+# always there ("주식 비중은 목표보다 적게, 코인 비중은 목표보다 많게 남아요"), and why.
+REBALANCE_OUTSIDE_KO = "{parts} 남아요"
+REBALANCE_OUTSIDE_PART_KO: dict[str, str] = {
+    "below": "{classes} 비중은 목표보다 적게",
+    "above": "{classes} 비중은 목표보다 많게",
+}
+# "그대로 두는 범위" is the screen's own "목표와 5만큼 벌어지기 전까지는 그대로 둬요".
+REBALANCE_OUTSIDE_WHY_KO: dict[str, str] = {
+    "max_order": (
+        "한 번에 살 수 있는 최대 금액까지만 계산해서예요. 나머지는 다음에 이어서 맞추면 돼요"
+    ),
+    # The same when the next list would not go on with it (ISSUE-139 A).
+    "max_order_only": "한 번에 살 수 있는 최대 금액까지만 계산해서예요",
+    "cap": "지금 가진 종목으로는 최대 비중까지만 담을 수 있어서예요",
+    "cap_coins": "코인은 코인 전체 최대 비중까지만 담을 수 있어서예요",
+    "cap_rest": "최대 비중 때문에 다 담지 못한 몫을 다른 종목에 더 넣으라고 하지는 않아서예요",
+    "no_use": (
+        "목표보다 적은 종목은 모두 그대로 두는 범위 안이라, "
+        "더 줄여도 그 돈으로 늘릴 종목이 없어서예요"
+    ),
+    "no_money": (
+        "목표보다 많은 종목은 모두 그대로 두는 범위 안이라, 줄여서 늘릴 돈으로 쓰지 않았어요"
+    ),
+    "small": "종목마다 보면 목표와 벌어진 정도가 그대로 두는 범위 안이라서예요",
+    # Under a list that does increase (no_use) or reduce (no_money) something, the two above
+    # would deny the row; they are about what is left after it.
+    "no_use_after": (
+        "맞추고 나면 목표보다 적은 종목은 모두 그대로 두는 범위 안이라, "
+        "더 줄여도 그 돈으로 늘릴 종목이 없어서예요"
+    ),
+    "no_money_after": (
+        "맞추고 나면 목표보다 많은 종목은 모두 그대로 두는 범위 안이라, "
+        "더 줄여서 늘릴 돈을 만들지는 않았어요"
+    ),
+}
+# The symbols that stay above the target the user typed for them (ISSUE-138 c): nothing is sold
+# only to sit as cash, so without this line a target typed yesterday reads as ignored. The
+# reason follows unless the line before it has just given the same one.
+REBALANCE_OWN_TARGET_KO = "{names} 비중은 적어 둔 목표보다 많게 남아요"
+REBALANCE_OWN_TARGET_WHY_KO: dict[str, str] = {
+    "max_order": REBALANCE_OUTSIDE_WHY_KO["max_order"],
+    "max_order_only": REBALANCE_OUTSIDE_WHY_KO["max_order_only"],
+    # Not "no symbol to put it in": one may still be short, its buy cut by the per-order maximum.
+    "no_use": "지금 더 줄이면 그 돈이 현금으로만 남아서, 여기까지만 계산했어요",
+}
 REBALANCE_WITHIN_CLASS_KO = (
     "{symbols} 늘리기는 {cls} 전체를 늘리는 게 아니라, {cls} 안에서 종목끼리 몫을 옮기는 거예요"
 )
+# What the orders do to cash, read off the book after them (ISSUE-126). The screen prints no
+# cash share after the orders when cash is written down, so these lines are the one place that
+# says it; with cash not written down the share is the one behind its "남는 돈 X".
+REBALANCE_LEFT_OVER_KO = (
+    "모두 맞추고 나면 전체의 {pct}는 현금으로 남아요. 남은 돈을 어디에 넣을지는 정하지 않아요"
+)
+REBALANCE_LEFT_OVER_CASH_KO = (
+    "줄이고 남은 돈이 현금에 더해져, 현금이 전체의 {pct}가 돼요. "
+    "남은 돈을 어디에 넣을지는 정하지 않아요"
+)
+# With a cash target, when the sells only bring cash up to it: nothing is left over.
+REBALANCE_CASH_RAISED_KO = "줄인 돈이 현금에 더해져, 현금이 전체의 {pct}가 돼요"
+# With a cash target, when buys are paid from the written-down cash above it.
+REBALANCE_CASH_USED_KO = "늘리는 데 적어 둔 현금을 써서, 현금이 전체의 {pct}가 돼요"
+# Cash not written down: the leftover is in no screen's whole until it is, so the same holdings
+# would go on reading "기준 넘음" after every order was followed. Said in the line above.
+REBALANCE_WRITE_CASH_KO = (
+    "맞춘 뒤에는 남은 돈을 세부 조정의 현금 칸에 더해 주세요. "
+    "그러지 않으면 {names} 비중이 최대 비중보다 많다고 나와요"
+)
+# More symbols than this are "VOO 등 7개", the heaviest first.
+REBALANCE_MAX_NAMES = 3
+# `_settle` ends long before this: each pass moves only gaps larger than the allowed
+# difference. A bound for an allowed difference of 0.
+REBALANCE_ROUNDS = 200
+# One short remark on an order row (`rebalance_order_notes`).
+REBALANCE_ORDER_NOTES_KO: dict[str, str] = {
+    "to_symbol_cap": "한 종목 최대 비중을 넘은 만큼만 줄여요",
+    "to_crypto_cap": "코인 전체가 최대 비중을 넘은 만큼 나눠서 줄여요",
+    "below_stop": "지금 손절선 아래인 종목이에요. 늘리기 전에 손절선부터 확인해 보세요",
+    "own_zero": "이 종목의 목표를 0%로 적어 둬서 모두 줄여요",
+    "stock_zero": (
+        "주식 목표를 0%로 정해 둬서 모두 줄여요. "
+        "그럴 생각이 아니었다면 세부 조정에서 목표를 바꿔 주세요"
+    ),
+    "crypto_zero": (
+        "코인 목표를 0%로 정해 둬서 모두 줄여요. "
+        "그럴 생각이 아니었다면 세부 조정에서 목표를 바꿔 주세요"
+    ),
+}
 # Before a stop-line total that leaves out holdings already under their stop lines (ISSUE-114).
 STOP_TOTAL_LEFT_OUT_KO = "손절선 아래 {n}종목은 빼고"
 # Before a class line whose shares leave the written-down cash out.
 CLASS_OF_INVESTED_KO = "가진 종목 안에서 "
-NO_PICK_NOTE_KO = "어떤 종목을 살지는 제안하지 않습니다"
+NO_PICK_NOTE_KO = "어떤 종목을 살지는 제안하지 않아요"
 # A class target with no holding behind it (D-042 4): left out, the held classes share it.
 EMPTY_CLASS_NOTE_KO = (
-    "{cls} 목표 {target}%가 있지만 보유가 없어, 가진 자산의 목표를 합 100%로 다시 맞췄습니다. "
+    "{cls} 목표 {target}%가 있지만 보유가 없어, 가진 자산의 목표를 합 100%로 다시 맞췄어요. "
     + NO_PICK_NOTE_KO
 )
 REBALANCE_HEADLINE_KO = "점검 기준과 지금 비중의 차이예요. 예측이 아니고, 주문은 내지 않습니다."
@@ -172,7 +265,7 @@ NOT_A_FORECAST_KO = "산수이지 예측이 아닙니다"
 WINDOW_LABELS_KO: dict[str, str] = {"1y": "1년", "3y": "3년"}
 REMAINDER_ZERO_NOTE_KO = (
     "{cls}에서 목표를 적지 않은 종목 {n}개({symbols})는 종목 목표 합이 {cls} 전체 목표를 "
-    "다 채워 목표 0%가 됩니다"
+    "다 채워 목표 0%가 돼요"
 )
 TWR_NEGATIVE_VALUE_KO = "{day}: 평가액이 음수라 입금을 뺀 수익 흐름을 계산할 수 없습니다"
 TWR_RETURN_FLOOR_KO = (
@@ -262,6 +355,7 @@ ROOM_WITHHELD_KO: dict[str, str] = {
     "crypto_over_cap": (
         "코인 전체 비중이 이미 최대 비중을 넘어 더 넣을 수 있는 돈을 계산하지 않아요"
     ),
+    "cash_under": "현금 비중이 이미 목표보다 적어 더 넣을 수 있는 돈을 계산하지 않아요",
 }
 # Which check the room runs into first (ISSUE-112), `PretradeCheck.room_limit`.
 ROOM_LIMIT_NAMES_KO: dict[str, str] = {
@@ -354,6 +448,10 @@ PRETRADE_ALREADY_OUT_BETTER_KO = "사기 전부터 기준 밖이지만, 이 매�
 PRETRADE_ALREADY_OUT_WORSE_KO = "사기 전부터 기준 밖인데, 이 매수로 더 멀어져요"
 PRETRADE_PUSHED_OVER_KO = "이 매수로 기준을 넘어요"
 PRETRADE_PUSHED_OUT_KO = "이 매수로 허용 범위를 벗어나요"
+# A class that ends outside its range on the other side of its target from where it started
+# (ISSUE-130): neither "가까워져요" nor "더 멀어져요" says that.
+PRETRADE_PASSED_TARGET_KO = "이 매수로 목표를 지나쳐 허용 범위를 벗어나요"
+PRETRADE_PASSED_TARGET_LABEL_KO = "이 매수로 목표를 지나쳐요"
 PRETRADE_SUB_WON_KO = "1원 미만"
 # The smallest buy the check takes (V-5): below one won no line can be worded honestly.
 PRETRADE_MIN_BUY_KRW = 1.0
@@ -526,6 +624,26 @@ def _fmt_pct(x: float, digits: int = 1) -> str:
     gets the Unicode minus, never an ASCII dash before a number (ISSUE-085)."""
     text = f"{abs(x):.{digits}f}"
     return f"−{text}%" if x < 0 and float(text) != 0.0 else f"{text}%"
+
+
+def _short_pct(x: float) -> str:
+    """A target without its percent sign, as the user wrote it or at one decimal when it was
+    worked out ("20", "11.1", never "11.1111")."""
+    return f"{round(x, 1):g}"
+
+
+def _short_pcts(a: float, b: float) -> tuple[str, str]:
+    """Two targets said to differ: `_short_pct`, with more decimals only while they read the
+    same."""
+    for digits in (1, 2, 3, 4):
+        if round(a, digits) != round(b, digits):
+            break
+    return f"{round(a, digits):g}", f"{round(b, digits):g}"
+
+
+def _names_ko(symbols: Iterable[str]) -> str:
+    """Symbols as a sentence lists them: "BTC·ETH"."""
+    return "·".join(display_symbol(s) for s in symbols)
 
 
 # Most decimals `band_pt_ko` prints: one candidate at this many decimals is always within
@@ -1312,7 +1430,7 @@ def _window_basis(
     if not held:
         return empty("보유 종목이 없습니다")
     if not included:
-        short = ", ".join(e.symbol for e in excluded)
+        short = _names_ko(e.symbol for e in excluded)
         return empty(f"모든 종목의 이력이 {min_rows}일보다 짧습니다({short})")
 
     data = frame[included].dropna()
@@ -1340,7 +1458,7 @@ def _window_basis(
 
     reasons: list[str] = []
     if coverage_pct < min_coverage * 100 - EPS:
-        short = ", ".join(e.symbol for e in excluded)
+        short = _names_ko(e.symbol for e in excluded)
         reasons.append(
             f"이력이 {min_rows}일보다 짧은 종목({short})을 빼면 비중의 "
             f"{coverage_pct:.0f}%만 남아 {min_coverage:.0%}에 못 미칩니다"
@@ -1838,6 +1956,11 @@ class TargetPlan:
     base) is what a held class cannot place (every holding of it has an explicit target of 0
     while the class target is above 0); it stays cash. `cash_kept`: recorded cash is left
     where it is (no cash target set), and `rebalance_plan` pays for buys from sells alone.
+    `crypto` (the coins of the book) and `max_crypto_weight` (the crypto cap, a fraction of
+    equity) are what `rebalance_plan` needs to keep coins as a whole at or under that cap.
+    `holdings`, `policy`, `limits` and `cash_known` are what the plan was made from:
+    `rebalance_plan` makes the targets again from them as the book moves. Without them (a plan
+    written by hand) the targets stay as they are.
     """
 
     targets: dict[str, float]
@@ -1847,6 +1970,12 @@ class TargetPlan:
     capped: tuple[str, ...]
     notes: tuple[str, ...] = ()
     cash_kept: bool = False
+    crypto: tuple[str, ...] = ()
+    max_crypto_weight: float = 1.0
+    holdings: tuple["HoldingView", ...] = ()
+    policy: "Policy | None" = None
+    limits: RiskLimits | None = None
+    cash_known: bool = False
 
 
 def cap_class_weights(
@@ -1995,7 +2124,7 @@ def _remainder_zero_note(label: str, rest: Sequence[HoldingView]) -> str:
     """Note for symbols without a target that end at 0% because the explicit targets of
     their class already fill the class target."""
     return REMAINDER_ZERO_NOTE_KO.format(
-        cls=label, n=len(rest), symbols=", ".join(h.symbol for h in rest)
+        cls=label, n=len(rest), symbols=_names_ko(h.symbol for h in rest)
     )
 
 
@@ -2006,9 +2135,13 @@ def construct_targets(
     *,
     cash_known: bool,
     cash_krw: float | None = None,
+    proceeds_krw: float = 0.0,
 ) -> TargetPlan:
     """Target weights from the policy's class targets and the user's per-symbol targets,
     over the holdings passed in and nothing else.
+
+    `proceeds_krw`: money from the sells so far that is in the book while cash is not recorded
+    (`_settle` only). It is part of equity, which the caps are fractions of, and of no class.
 
     `cash_known`: cash is recorded. `cash_krw` is its amount; it is needed (ValueError
     without it) when cash is recorded but the policy has no cash target (ISSUE-109), and
@@ -2055,20 +2188,21 @@ def construct_targets(
     classes = basis.targets
     written = _class_targets(policy, basis.cash_compared)
     # Fractions of the class base → fractions of equity (the orders, the caps): less than 1
-    # only when recorded cash is left out of the base.
-    equity = sum(invested.values()) + (cash or 0.0)
-    to_equity = basis.base / equity if basis.cash_left_out and equity > 0 else 1.0
+    # only when cash is left out of the base.
+    equity = sum(invested.values()) + (cash or 0.0) + proceeds_krw
+    to_equity = basis.base / equity if not basis.cash_compared and equity > 0 else 1.0
     cash_kept = basis.cash_left_out and (cash or 0.0) > 0
     pct: dict[str, float] = {}
     source: dict[str, TargetSource] = {}
     notes: list[str] = []
     unallocated = 0.0
     if cash_kept:
-        notes.append(CASH_KEPT_NOTE_KO)
-        if any(h.target_pct is not None for h in holdings):
-            notes.append(CASH_KEPT_SYMBOL_TARGET_NOTE_KO)
+        own = any(h.target_pct is not None for h in holdings)
+        more = f". {CASH_KEPT_SYMBOL_TARGET_NOTE_KO}" if own else ""
+        notes.append(CASH_KEPT_NOTE_KO + more)
     elif not basis.cash_compared:
-        notes.append(_cash_left_out_note(policy))
+        unknown = policy.target_cash_pct > EPS
+        notes.append(REBALANCE_CASH_UNKNOWN_KO if unknown else REBALANCE_NO_CASH_TARGET_KO)
 
     for cls in ("stock", "crypto"):
         target = classes[cls] or 0.0
@@ -2076,7 +2210,7 @@ def construct_targets(
         label = CLASS_LABELS_KO[cls]
         if not members:
             if (written[cls] or 0.0) > EPS:
-                notes.append(EMPTY_CLASS_NOTE_KO.format(cls=label, target=f"{written[cls]:g}"))
+                notes.append(EMPTY_CLASS_NOTE_KO.format(cls=label, target=_short_pct(written[cls])))
             continue
         if target <= EPS:
             for h in members:
@@ -2085,18 +2219,19 @@ def construct_targets(
         explicit = {h.symbol: h.target_pct for h in members if h.target_pct is not None}
         rest = [h for h in members if h.target_pct is None]
         total_explicit = sum(explicit.values())
+        sum_ko, target_ko = _short_pcts(total_explicit, target)
         if total_explicit > target + EPS:
             scale = target / total_explicit
             for s, t in explicit.items():
                 pct[s], source[s] = t * scale, "scaled"
             for h in rest:
                 pct[h.symbol], source[h.symbol] = 0.0, "remainder"
-            notes.append(
-                f"{label} 종목 목표의 합 {total_explicit:g}%가 {label} 전체 목표 {target:g}%를 "
-                f"넘어 비례로 줄였습니다"
+            scaled_ko = (
+                f"{label} 종목 목표의 합 {sum_ko}%가 {label} 전체 목표 {target_ko}%를 "
+                f"넘어 비례로 줄였어요"
             )
-            if rest:
-                notes.append(_remainder_zero_note(label, rest))
+            # One line with what it does to the symbols without a target.
+            notes.append(scaled_ko + (f". {_remainder_zero_note(label, rest)}" if rest else ""))
         elif rest:
             for s, t in explicit.items():
                 pct[s], source[s] = t, "symbol"
@@ -2112,15 +2247,15 @@ def construct_targets(
                 pct[s], source[s] = 0.0, "symbol"
             unallocated += target
             notes.append(
-                f"{label} 종목 목표가 모두 0%라 {label} 전체 목표 {target:g}%를 나누지 못했습니다"
+                f"{label} 종목 목표가 모두 0%라 {label} 전체 목표 {target_ko}%를 나누지 못했어요"
             )
         elif total_explicit < target - EPS:
             scale = target / total_explicit
             for s, t in explicit.items():
                 pct[s], source[s] = t * scale, "scaled"
             notes.append(
-                f"{label} 종목 목표의 합 {total_explicit:g}%가 {label} 전체 목표 {target:g}%에 "
-                f"못 미쳐 비례로 늘렸습니다"
+                f"{label} 종목 목표의 합 {sum_ko}%가 {label} 전체 목표 {target_ko}%에 "
+                f"못 미쳐 비례로 늘렸어요"
             )
         else:
             for s, t in explicit.items():
@@ -2133,9 +2268,8 @@ def construct_targets(
     )
     final = cap_weights(after_class, limits)
     capped = tuple(s for s in final if final[s] < fractions[s] - EPS)
-    left = sum(fractions.values()) - sum(final.values())
-    if left > EPS:
-        notes.append(f"최대 비중 때문에 전체의 {left * 100:.1f}%는 현금으로 남습니다")
+    # How much stays cash is not said here: the targets are not where the book ends (the
+    # allowed difference, the per-order maximum). `rebalance_notes` says it (ISSUE-126).
     return TargetPlan(
         targets=final,
         source=source,
@@ -2144,43 +2278,307 @@ def construct_targets(
         capped=capped,
         notes=tuple(notes),
         cash_kept=cash_kept,
+        crypto=tuple(h.symbol for h in holdings if h.asset_class == "crypto"),
+        max_crypto_weight=policy.max_crypto_weight_pct / 100,
+        holdings=tuple(holdings),
+        policy=policy,
+        limits=limits,
+        cash_known=cash_known,
     )
+
+
+def _retarget(plan: TargetPlan, positions: Mapping[str, float], equity: float) -> TargetPlan:
+    """`plan` made again for `positions` (won) inside the same `equity`, the rest being cash."""
+    if plan.policy is None or plan.limits is None:
+        return plan
+    held = [
+        replace(h, value_krw=positions[h.symbol]) for h in plan.holdings if h.symbol in positions
+    ]
+    cash = max(equity - sum(positions.values()), 0.0)
+    if plan.cash_known:
+        return construct_targets(held, plan.policy, plan.limits, cash_known=True, cash_krw=cash)
+    return construct_targets(held, plan.policy, plan.limits, cash_known=False, proceeds_krw=cash)
+
+
+def _cash_floor(plan: TargetPlan, book: Book) -> float:
+    """The cash (won) no buy may go under: the cash target when cash is compared with one, else
+    the cash already there, which the orders leave alone."""
+    if plan.policy is None:
+        return max(1.0 - sum(plan.targets.values()), 0.0) * book.equity
+    target = plan.class_targets["cash"]
+    return book.cash if target is None else target / 100 * book.equity
+
+
+def _settle(book: Book, plan: TargetPlan, limits: RiskLimits, band: float) -> list[OrderDecision]:
+    """The orders from `book` to where following this standard stops, one per symbol.
+
+    1. Sold whatever else happens: what stands above a symbol cap, the whole of a symbol whose
+       target the user wrote as 0%, the whole of a class whose target is 0% once it is outside
+       its allowed range (ISSUE-139 F: "not wanted"; inside the range it is left alone, and it
+       is looked at again after every move), and what coins have above the crypto cap together.
+    2. The targets are then made again for what is left: a class target is split by value, and
+       without a cash target each target is a share of what stays invested, not of the book
+       before those sells. A coin bought up to 20% of a book that is about to become half cash
+       would stand at 40%, and the next visit would sell it again.
+    3. Holdings short of that target by more than `band` percent are bought, each up to the
+       per-order maximum, with the cash above `_cash_floor` (the money of (1) first). When that
+       is not enough, for the buys or for the cash target itself, the holdings above their
+       targets by more than `band` are reduced by the same share of their gaps, by no more than
+       is missing: nothing is sold only to sit as cash above its target. Buys that share too
+       little money get the same share of what each still needs.
+    4. Every move changes the targets a little, so 2 and 3 repeat until nothing moves. Asking
+       again with the cash of the book after the orders starts where this ended: no orders,
+       unless a per-order maximum cut one."""
+    equity = book.equity
+    tiny = MIN_ORDER_SHARE * max(equity, 1.0)
+    now = {s: v for s, v in book.positions.items() if v > 0}
+    per_order = limits.max_order_fraction * equity
+    if limits.max_order_krw is not None:
+        per_order = min(per_order, limits.max_order_krw)
+    coin_cap = plan.max_crypto_weight * equity
+    cash = book.cash
+    floor = cash
+    cash_compared = plan.policy is None or plan.class_targets["cash"] is not None
+
+    def sell(s: str, amount: float) -> None:
+        nonlocal cash
+        left = now[s] - amount
+        cash += now[s] if left <= tiny else amount
+        if left <= tiny:
+            del now[s]
+        else:
+            now[s] = left
+
+    def sell_shared(amount: float, gaps: Mapping[str, float]) -> None:
+        gaps = {s: g for s, g in gaps.items() if g > 0}
+        total = sum(gaps.values())
+        if amount > 0 and total > 0:
+            for s, gap in gaps.items():
+                sell(s, min(amount / total, 1.0) * gap)
+
+    def targets() -> dict[str, float]:
+        """What each holding is to be worth now; the cash to keep goes to `floor`."""
+        nonlocal floor
+        if not now:
+            return {}
+        made = _retarget(plan, now, equity)
+        floor = _cash_floor(made, book)
+        return {s: made.targets.get(s, 0.0) * equity for s in now}
+
+    def coins_over(buys: Mapping[str, float]) -> float:
+        coins = sum(now.get(s, 0.0) + buys.get(s, 0.0) for s in plan.crypto)
+        over = limit_status(coins / equity * 100, plan.max_crypto_weight * 100) == "over"
+        return coins - coin_cap if over else 0.0
+
+    def allowed_gap() -> float:
+        # `tiny` past it: a gap on the edge to the last digit must read the same on every visit.
+        return band / 100 * (equity if cash_compared else sum(now.values())) + tiny
+
+    coins = set(plan.crypto)
+    unwanted: list[set[str]] = []  # the classes whose target is 0%
+    if plan.policy is not None and plan.policy.target_crypto_pct <= EPS:
+        unwanted.append(coins)
+    if plan.policy is not None and plan.policy.target_stock_pct <= EPS:
+        unwanted.append(set(book.positions) - coins)
+    in_unwanted = set().union(*unwanted)
+
+    def sell_unwanted() -> None:
+        """Again after each one: without cash in the base, selling one raises the other's share."""
+        while True:
+            over = [c for c in unwanted if sum(now.get(s, 0.0) for s in c) > allowed_gap()]
+            if not over:
+                return
+            for s in over[0] & now.keys():
+                sell(s, now[s])
+
+    closing = {h.symbol for h in plan.holdings if h.target_pct is not None and h.target_pct <= EPS}
+    for s, held in list(now.items()):
+        cap = limits.symbol_cap(s)
+        if s in closing:
+            sell(s, held)
+        elif limit_status(held / equity * 100, cap * 100) == "over":
+            sell(s, held - cap * equity)
+    goal = targets()
+    sell_shared(coins_over({}), {s: now[s] - goal[s] for s in plan.crypto if s in now})
+
+    wanted: dict[str, float] = {}
+    asked: dict[str, float] = {}  # the whole buy to the target when it was last bought
+    broke = False  # the money ran out with holdings still short
+    for _ in range(REBALANCE_ROUNDS):
+        sell_unwanted()
+        goal = targets()
+        allowed = allowed_gap()
+        wanted = {s: goal[s] - now[s] for s in sorted(now) if goal[s] - now[s] > allowed}
+        buys = {s: min(w, per_order - (now[s] - book.positions[s])) for s, w in wanted.items()}
+        buys = {s: n for s, n in buys.items() if n > tiny}
+        had = cash
+        # Coins at their cap change places among themselves only.
+        if buys:
+            sell_shared(coins_over(buys), {s: now[s] - goal[s] for s in plan.crypto if s in now})
+        above = {
+            s: v - goal[s]
+            for s, v in now.items()
+            if v - goal[s] > allowed or (goal[s] <= 0 and s not in in_unwanted)
+        }
+        sell_shared(sum(buys.values()) + floor - cash, above)
+        spare = cash - floor
+        if spare <= tiny or not buys:
+            if cash - had > tiny:
+                continue  # sold for the cash target alone: the targets have moved
+            broke = bool(buys)
+            break
+        part = min(spare / sum(buys.values()), 1.0)
+        for s, n in buys.items():
+            asked[s] = goal[s] - book.positions[s]
+            now[s] += part * n
+            cash -= part * n
+
+    out: list[OrderDecision] = []
+    for s in sorted(book.positions):
+        sold = book.positions[s] - now.get(s, 0.0)
+        if sold > tiny or (sold > 0 and s not in now):
+            out.append(OrderDecision(Order(s, "sell", sold), "accepted", sold))
+    no_money = "cash_kept" if plan.cash_kept else "cash"
+    if cash_compared and floor > tiny:
+        no_money = "cash_target"
+    for s in sorted(now):
+        held, bought = book.positions[s], now[s] - book.positions[s]
+        if bought <= tiny:
+            if broke and s in wanted:
+                # Short of its target with no sale to pay for it: said, as before, at 0 won.
+                out.append(OrderDecision(Order(s, "buy", wanted[s]), "rejected", 0.0, (no_money,)))
+            continue
+        order = Order(s, "buy", max(bought + wanted.get(s, 0.0), asked.get(s, 0.0)))
+        # Against a book of this symbol and cash only: every limit but the money at hand.
+        cut = check_order(order, Book(equity - held, {s: held}), limits)
+        reasons = cut.reasons
+        if bought < cut.notional - tiny:
+            reasons = (*reasons, no_money)
+        out.append(OrderDecision(order, "clipped" if reasons else "accepted", bought, reasons))
+    return out
 
 
 def rebalance_plan(
     book: Book, plan: TargetPlan, limits: RiskLimits, band_pt: float
 ) -> list[OrderDecision]:
-    """Checked orders from `book` to `plan.targets` (sells first, each checked against the
-    book as updated by the previous ones), skipping changes smaller than `band_pt` percent
-    of the class base (equity; the invested amount when `plan.cash_kept`, the base the class
-    lines use the same band on). With `cash_kept` the book's cash is set aside: buys are paid
-    from the sells alone, so their sum never exceeds the sells'. Positions whose target is 0
-    are sold in full. Fees are 0 here; the UI says so. Nothing is executed."""
+    """The orders (sells first) from `book` to where following `plan` stops (`_settle`),
+    skipping changes up to `band_pt` percent of the class base. A symbol the user's own target
+    of 0% closes is sold in full, and so is a class with a target of 0% outside its allowed
+    range. Nothing is borrowed, buys never take cash under its target,
+    and without one they are paid from the sells alone. Fees are 0 here; the UI says so.
+    Nothing is executed.
+
+    The caps are limits, not targets, so no allowed difference applies above them
+    (ISSUE-126). A symbol above its cap whose gap to its target is inside the difference is
+    reduced to the cap, no further. Coins as a whole above the crypto cap give up the same
+    share of their gaps to their targets, down to that cap; the targets add up to at most the
+    cap, so there always is one. Fees being 0, the orders only move money between positions
+    and cash: in the book after them, with the sale proceeds counted as cash, no symbol and no
+    coin total is above its cap. This is the coach's own rule: `risk.py` is as paper trading
+    uses it."""
     band = _num("band_pt", band_pt, lo=0.0)
-    if not plan.cash_kept:
-        return rebalance_orders(book, plan.targets, limits, min_notional=band / 100 * book.equity)
-    # The same sequence as `rebalance_orders` (plan → check → apply), plus one rule of the
-    # coach's own: a buy may only spend what the sells before it brought in. It lives here and
-    # not in `risk.py`, which paper trading and the backtest share (D-033).
-    invested = sum(book.positions.values())
-    decisions: list[OrderDecision] = []
-    proceeds = 0.0
-    for order in plan_rebalance(book, plan.targets, limits, min_notional=band / 100 * invested):
-        d = check_order(order, book, limits)
-        if order.side == "sell":
-            proceeds += d.notional
-        else:
-            # Float noise is not a clip: a buy equal to the proceeds goes through whole.
-            if d.notional > proceeds + 1e-12 * book.equity:
-                reasons = (*d.reasons, "cash_kept")
-                if proceeds <= MIN_ORDER_SHARE * book.equity:
-                    d = OrderDecision(order, "rejected", 0.0, reasons)
-                else:
-                    d = OrderDecision(order, "clipped", proceeds, reasons)
-            proceeds = max(proceeds - d.notional, 0.0)
-        decisions.append(d)
+    return _settle(book, plan, limits, band) if book.equity > 0 else []
+
+
+def book_after(book: Book, decisions: Sequence[OrderDecision]) -> Book:
+    """`book` once every order is followed, fees 0. No order borrows, so cash a hair under 0
+    is float noise."""
+    for d in decisions:
         book = apply_decision(book, d)
-    return decisions
+    return Book(max(book.cash, 0.0), book.positions)
+
+
+def plan_after(plan: TargetPlan, book: Book, decisions: Sequence[OrderDecision]) -> TargetPlan:
+    """The plan whose `targets` the orders stopped at (`_settle`), so a row never reads "20%"
+    beside an order that ends at 9%. A symbol sold in full has a target of 0."""
+    if plan.policy is None or book.equity <= 0:
+        return plan
+    after = book_after(book, decisions)
+    if not after.positions:
+        return replace(plan, targets=dict.fromkeys(plan.targets, 0.0), capped=())
+    last = _retarget(plan, after.positions, after.equity)
+    targets = {s: last.targets.get(s, 0.0) for s in plan.targets}
+    # Capped: a cap holds the target where the orders stop down (the symbol's own, or the coins'
+    # together), or held it down before them and it ends on that cap.
+    on_cap = {s for s in plan.capped if targets[s] >= plan.limits.symbol_cap(s) - EPS}
+    capped = tuple(s for s in plan.targets if s in on_cap | set(last.capped) and targets[s] > 0)
+    return replace(plan, targets=targets, capped=capped)
+
+
+def rebalance_order_notes(
+    plan: TargetPlan,
+    book: Book,
+    decisions: Sequence[OrderDecision],
+    limits: RiskLimits,
+    band_pt: float,
+    below_stop_symbols: Iterable[str] = (),
+) -> dict[str, str]:
+    """One short remark per order row that needs one (symbol → sentence):
+
+    - a sell a cap brought (ISSUE-126): a symbol above its cap that ends on it, or a coin while
+      coins above their cap together end on theirs;
+    - a symbol sold in full because the user typed 0% for it, or else because its class target
+      is 0% (a preset saved with a large cash target by the old split can hold one unmeant);
+    - a buy of a symbol under its stop line (`below_stop_symbols`, the rule check's
+      `below_stop`), which the before-buy check gives no room for (ISSUE-132 a).
+
+    A sell that pays for buys or for the cash target needs no remark, whatever the allowed
+    difference (`band_pt`) it was past."""
+    under = set(below_stop_symbols)
+    equity = book.equity
+    after = book_after(book, decisions)
+    tol = PCT_TOL / 100 * equity
+    coin_cap = plan.max_crypto_weight * equity
+    coins_before = sum(book.positions.get(s, 0.0) for s in plan.crypto)
+    coins_after = sum(after.positions.get(s, 0.0) for s in plan.crypto)
+    coins_cut = coins_before > coin_cap + tol and coins_after >= coin_cap - tol
+    own_zero = {h.symbol for h in plan.holdings if h.target_pct is not None and h.target_pct <= EPS}
+    class_zero = {
+        "stock": plan.policy is not None and plan.policy.target_stock_pct <= EPS,
+        "crypto": plan.policy is not None and plan.policy.target_crypto_pct <= EPS,
+    }
+    out: dict[str, str] = {}
+    for d in decisions:
+        s = d.order.symbol
+        if d.order.side == "buy":
+            if s in under:
+                out[s] = REBALANCE_ORDER_NOTES_KO["below_stop"]
+            continue
+        left, cap = after.positions.get(s, 0.0), limits.symbol_cap(s) * equity
+        if left <= 0:
+            cls = "crypto" if s in plan.crypto else "stock"
+            if s in own_zero:
+                out[s] = REBALANCE_ORDER_NOTES_KO["own_zero"]
+            elif class_zero[cls]:
+                out[s] = REBALANCE_ORDER_NOTES_KO[f"{cls}_zero"]
+            continue
+        if book.positions.get(s, 0.0) > cap + tol and left >= cap - tol:
+            out[s] = REBALANCE_ORDER_NOTES_KO["to_symbol_cap"]
+        elif s in plan.crypto and coins_cut:
+            out[s] = REBALANCE_ORDER_NOTES_KO["to_crypto_cap"]
+    return out
+
+
+def _class_gaps(policy: Policy, plan: TargetPlan, book: Book, cash_known: bool) -> dict[str, float]:
+    """How far each class line of `book` is outside its allowed range, in percent of the class
+    base (0 inside); a class without a line is left out. The targets are over the classes held
+    in `book`, as the diagnosis will read it."""
+    return {c: abs(gap) for c, gap in _class_sides(policy, plan, book, cash_known).items()}
+
+
+def _class_sides(
+    policy: Policy, plan: TargetPlan, book: Book, cash_known: bool
+) -> dict[str, float]:
+    """`_class_gaps` with a sign: above the range positive, below it negative."""
+    crypto = sum(v for s, v in book.positions.items() if s in plan.crypto)
+    stock = sum(book.positions.values()) - crypto
+    held = {"crypto" if s in plan.crypto else "stock" for s in book.positions}
+    basis = class_basis(policy, max(stock, 0.0), crypto, book.cash if cash_known else None, held)
+    return {
+        c: math.copysign(max(abs(share - target) - policy.rebalance_band_pt, 0.0), share - target)
+        for c in CLASSES
+        if (target := basis.targets[c]) is not None and (share := basis.shares[c]) is not None
+    }
 
 
 def rebalance_notes(
@@ -2189,35 +2587,290 @@ def rebalance_notes(
     decisions: Sequence[OrderDecision],
     policy: Policy,
     cash_krw: float | None,
+    limits: RiskLimits,
 ) -> tuple[str, ...]:
-    """What the orders alone would leave unsaid about a class that stands above its allowed
-    range (ISSUE-112): the class line judges the class as a whole, the orders each symbol, and
-    the two can look as if they disagreed.
+    """What the orders alone would leave unsaid.
 
-    - no symbol of that class is reduced, because each one's own gap is inside the allowed
-      difference: `REBALANCE_NOTHING_TO_REDUCE_KO`;
-    - a symbol of it is increased: it changes places inside the class
-      (`REBALANCE_WITHIN_CLASS_KO`), paid by the symbols of the class being reduced."""
+    At most three lines without a symbol target of the user's own, so that with the plan's line
+    about cash and the fees line an ordinary book reads four:
+    - a class above its allowed range (or coins over their cap) in which a symbol is increased
+      by no more than the others give up: it changes places inside the class
+      (`REBALANCE_WITHIN_CLASS_KO`, ISSUE-112, 139 B);
+    - what the sells leave uninvested, as the share of everything that is cash then, and with
+      cash not written down, in the same line, which weights would go on reading "기준 넘음"
+      unless that leftover is written down as cash (ISSUE-126);
+    - every class still outside its range once the orders are followed, always, in one sentence
+      with the class names and "목표", and why (`_outside_ko`), so an empty order list never
+      reads as "inside" and a class the orders push out is never left unsaid;
+    - the symbols that stay above a target the user typed (`_own_target_ko`)."""
     asset_class = {h.symbol: h.asset_class for h in holdings}
     amounts = {
         c: sum(h.value_krw for h in holdings if h.asset_class == c) for c in ("stock", "crypto")
     }
+    cash = _cash(cash_krw)
     basis = class_basis(
-        policy, amounts["stock"], amounts["crypto"], _cash(cash_krw), set(asset_class.values())
+        policy, amounts["stock"], amounts["crypto"], cash, set(asset_class.values())
     )
+    before = Book(cash or 0.0, {h.symbol: h.value_krw for h in holdings})
+    equity = before.equity
+    crypto_cap = policy.max_crypto_weight_pct
+    coins_over = equity > 0 and limit_status(amounts["crypto"] / equity * 100, crypto_cap) == "over"
     out: list[str] = []
     for cls in ("stock", "crypto"):
         target, share = plan.class_targets[cls], basis.shares[cls]
-        if target is None or share is None or share - target <= policy.rebalance_band_pt + PCT_TOL:
+        if target is None or share is None:
             continue
-        label = CLASS_LABELS_KO[cls]
+        above = share - target > policy.rebalance_band_pt + PCT_TOL
+        if not above and not (cls == "crypto" and coins_over):
+            continue
         moves = [d for d in decisions if asset_class[d.order.symbol] == cls and d.notional > 0]
         up = [display_symbol(d.order.symbol) for d in moves if d.order.side == "buy"]
-        if not any(d.order.side == "sell" for d in moves):
-            out.append(REBALANCE_NOTHING_TO_REDUCE_KO.format(cls=label))
-        elif up:
+        grows = sum(d.notional if d.order.side == "buy" else -d.notional for d in moves)
+        if up and grows <= MIN_ORDER_SHARE * equity:
+            label = CLASS_LABELS_KO[cls]
             out.append(REBALANCE_WITHIN_CLASS_KO.format(cls=label, symbols="·".join(up)))
+
+    if equity <= 0:
+        return tuple(out)
+    after = book_after(before, decisions)
+    if after.cash - before.cash >= PRETRADE_MIN_BUY_KRW:
+        words = REBALANCE_LEFT_OVER_KO if cash is None else REBALANCE_LEFT_OVER_CASH_KO
+        # Of the book after the orders: selling a class in full scales the others' targets up.
+        left = {asset_class[s] for s in after.positions}
+        cash_target = held_class_targets(policy, cash is not None, left)["cash"]
+        if cash_target is not None and after.cash <= (cash_target + 0.05) / 100 * after.equity:
+            words = REBALANCE_CASH_RAISED_KO
+        cash_pct = after.cash / after.equity * 100
+        said = [words.format(pct=_fmt_pct(cash_pct))] if cash_pct >= 0.05 else []  # "0.0%"
+        names = _still_over(after, plan, limits, crypto_cap) if cash is None else ""
+        if names:
+            said.append(REBALANCE_WRITE_CASH_KO.format(names=names))
+        if said:
+            out.append(". ".join(said))
+    elif before.cash - after.cash >= PRETRADE_MIN_BUY_KRW:
+        cash_pct = after.cash / after.equity * 100
+        out.append(REBALANCE_CASH_USED_KO.format(pct=_fmt_pct(cash_pct)))
+    sides = {
+        c: gap
+        for c, gap in _class_sides(policy, plan, after, cash is not None).items()
+        if abs(gap) > PCT_TOL
+    }
+    why = None
+    if sides:
+        head, why = _outside_ko(sides, policy, plan, before, after, decisions, limits, cash)
+        out.append(f"{head}. {REBALANCE_OUTSIDE_WHY_KO[why]}")
+    own = _own_target_ko(plan, before, after, decisions, limits, policy.rebalance_band_pt)
+    if own is not None:
+        head, own_why = own
+        same = why is not None and own_why == why.removesuffix("_after")
+        out.append(head if same else f"{head}. {REBALANCE_OWN_TARGET_WHY_KO[own_why]}")
     return tuple(out)
+
+
+def _outside_ko(
+    sides: Mapping[str, float],
+    policy: Policy,
+    plan: TargetPlan,
+    before: Book,
+    after: Book,
+    decisions: Sequence[OrderDecision],
+    limits: RiskLimits,
+    cash: float | None,
+) -> tuple[str, str]:
+    """The one sentence for the classes still outside their ranges after every order (`sides`,
+    signed gaps), and why, a key of `REBALANCE_OUTSIDE_WHY_KO` (ISSUE-138 a: the reason must be
+    true of this book):
+    - "max_order": without the per-order maximum one of them would end nearer its target, and
+      the next list goes on with it; "max_order_only" when it does not (`_goes_on`);
+    - "cap": nothing held in the class that is short has room, every symbol of it being at its
+      own cap; "cap_coins" when it is coins together that are at theirs;
+    - "cap_rest": some have room, but most of what is missing is what the symbols at their caps
+      cannot take, which is not passed on to the others;
+    - "no_use": a symbol stays above its target by more than the allowed difference, because no
+      one is short by more than it, so there is nothing to spend its money on;
+    - "no_money": the other way round, a symbol is short by more than it and no one is above by
+      as much, so nothing is sold to pay for it;
+    - "small": otherwise each symbol's own gap is inside the allowed difference.
+    "no_use_after" beside an increase and "no_money_after" beside a reduction say they are
+    about what is left. Shares without cash in them are said to be shares of what is held. A
+    class whose every symbol target is 0% is sold in full, so it is never one of `sides`; the
+    plan's note is about it, the reason here about the other class."""
+    groups: dict[str, list[str]] = {}  # in the order the classes come
+    for c in CLASSES:
+        if c in sides:
+            groups.setdefault("below" if sides[c] < 0 else "above", []).append(CLASS_LABELS_KO[c])
+    parts = [
+        REBALANCE_OUTSIDE_PART_KO[side].format(classes="·".join(names))
+        for side, names in groups.items()
+    ]
+    head = REBALANCE_OUTSIDE_KO.format(parts=", ".join(parts))
+    if plan.class_targets["cash"] is None:
+        head = CLASS_OF_INVESTED_KO + head
+    why = None
+    band = policy.rebalance_band_pt
+    unclipped = _without_order_cap(plan, before, decisions, limits, band)
+    if unclipped is not None:
+        then = _class_gaps(policy, plan, unclipped, cash is not None)
+        if any(then.get(c, 0.0) < abs(gap) - PCT_TOL for c, gap in sides.items()):
+            why = "max_order"
+    if why is None:
+        why = _outside_why(sides, policy, plan, after, limits)
+    if why == "max_order" and not _goes_on(plan, after, decisions, limits, band):
+        why = "max_order_only"
+    row = {"no_use": "buy", "no_money": "sell"}.get(why)
+    if any(d.order.side == row and d.notional > 0 for d in decisions):
+        why = f"{why}_after"
+    return head, why
+
+
+def _outside_why(
+    sides: Mapping[str, float], policy: Policy, plan: TargetPlan, after: Book, limits: RiskLimits
+) -> str:
+    """The reason of `_outside_ko` when no per-order maximum is behind it."""
+    equity, now = after.equity, after.positions
+    if plan.policy is None or not now:
+        return "small"
+    goal = {s: w * equity for s, w in _retarget(plan, now, equity).targets.items()}
+    # What each would be given without any cap: the difference is what the caps keep out.
+    free = replace(
+        plan,
+        policy=replace(plan.policy, max_crypto_weight_pct=100.0 - PCT_TOL),
+        limits=replace(plan.limits, max_position_weight=1.0, max_index_fund_weight=1.0),
+    )
+    asked = {s: w * equity for s, w in _retarget(free, now, equity).targets.items()}
+    tol = PCT_TOL / 100 * equity
+    coins_full = sum(now.get(s, 0.0) for s in plan.crypto) >= plan.max_crypto_weight * equity - tol
+    members = {
+        c: [s for s in now if (s in plan.crypto) == (c == "crypto")] for c in ("stock", "crypto")
+    }
+    short = [c for c in members if sides.get(c, 0.0) < 0] or [
+        c for c, names in members.items() if sum(asked[s] - now[s] for s in names) > tol
+    ]
+    names = [s for c in short for s in members[c]]
+    room = [
+        s
+        for s in names
+        if now[s] < limits.symbol_cap(s) * equity - tol and not (s in plan.crypto and coins_full)
+    ]
+    if names and not room:
+        return "cap_coins" if coins_full and "crypto" in short else "cap"
+    kept_out = sum(max(asked[s] - goal[s], 0.0) for s in names)
+    if kept_out > tol and kept_out >= sum(max(goal[s] - now[s], 0.0) for s in names):
+        return "cap_rest"
+    allowed = policy.rebalance_band_pt / 100 * _target_base(plan, after)
+    above = any(now[s] - goal[s] > allowed + tol for s in now)
+    if any(goal[s] - now[s] > allowed + tol for s in now):
+        return "max_order" if above else "no_money"
+    return "no_use" if above else "small"
+
+
+def _cut_by_order_cap(decisions: Sequence[OrderDecision]) -> set[str]:
+    """The symbols whose buy the per-order maximum cut."""
+    return {d.order.symbol for d in decisions if any(r.startswith("max_order") for r in d.reasons)}
+
+
+def _without_order_cap(
+    plan: TargetPlan,
+    before: Book,
+    decisions: Sequence[OrderDecision],
+    limits: RiskLimits,
+    band_pt: float,
+) -> Book | None:
+    """The book the orders would end in without a per-order maximum; None when it cut none."""
+    if not _cut_by_order_cap(decisions):
+        return None
+    free = replace(limits, max_order_fraction=1.0, max_order_krw=None)
+    return book_after(before, rebalance_plan(before, plan, free, band_pt))
+
+
+def _goes_on(
+    plan: TargetPlan,
+    after: Book,
+    decisions: Sequence[OrderDecision],
+    limits: RiskLimits,
+    band_pt: float,
+) -> bool:
+    """Whether the next list, made on the book after these orders, buys a symbol the per-order
+    maximum cut ("나머지는 다음에 이어서", ISSUE-139 A). Being short of the target is not enough:
+    the money left over is cash the next list may not touch, and there may be nothing above its
+    target to pay for it. With cash not written down it must be so whether the user writes the
+    leftover down or not."""
+    cut = _cut_by_order_cap(decisions)
+    held = sum(after.positions.values())
+    if not cut or held <= 0:
+        return False
+
+    def next_buys(following: TargetPlan, cash: float) -> bool:
+        book = Book(cash, after.positions)
+        following = _retarget(following, after.positions, book.equity)
+        orders = rebalance_plan(book, following, limits, band_pt)
+        return any(
+            d.order.side == "buy" and d.notional > 0 and d.order.symbol in cut for d in orders
+        )
+
+    return next_buys(replace(plan, cash_known=True), after.cash) and (
+        plan.cash_known or next_buys(plan, 0.0)
+    )
+
+
+def _target_base(plan: TargetPlan, book: Book) -> float:
+    """What the targets are shares of: everything when cash is compared, else what is held."""
+    compared = plan.class_targets["cash"] is not None
+    return book.equity if compared else sum(book.positions.values())
+
+
+def _own_target_ko(
+    plan: TargetPlan,
+    before: Book,
+    after: Book,
+    decisions: Sequence[OrderDecision],
+    limits: RiskLimits,
+    band_pt: float,
+) -> tuple[str, str] | None:
+    """One line naming the symbols that stay above the target the user typed for them by more
+    than the allowed difference (ISSUE-138 c), and why, a key of `REBALANCE_OWN_TARGET_WHY_KO`:
+    nothing is sold only to sit as cash. A target the class sum scaled up is judged by the
+    scaled one, which the plan's own note explains. The per-order maximum is the reason when
+    without it one of them would be reduced further."""
+    base = _target_base(plan, after)
+    if base <= 0:
+        return None
+    goal = _retarget(plan, after.positions, after.equity).targets
+    allowed = (band_pt + PCT_TOL) / 100 * base
+    above = [
+        h.symbol
+        for h in plan.holdings
+        if h.target_pct is not None
+        and (now := after.positions.get(h.symbol, 0.0)) - h.target_pct / 100 * base > allowed
+        and now - goal.get(h.symbol, 0.0) * after.equity > allowed
+    ]
+    if not above:
+        return None
+    why = "no_use"
+    unclipped = _without_order_cap(plan, before, decisions, limits, band_pt)
+    tol = PCT_TOL / 100 * after.equity
+    if unclipped is not None and any(
+        unclipped.positions.get(s, 0.0) < after.positions[s] - tol for s in above
+    ):
+        later = _goes_on(plan, after, decisions, limits, band_pt)
+        why = "max_order" if later else "max_order_only"
+    return REBALANCE_OWN_TARGET_KO.format(names=_names_ko(above)), why
+
+
+def _still_over(book: Book, plan: TargetPlan, limits: RiskLimits, crypto_cap_pct: float) -> str:
+    """The names that read above their caps when `book`'s cash is in no one's whole, the
+    heaviest first; "" for none. Coins as a whole are no symbol, so they are named beside a
+    count ("AAA 등 5개와 코인 전체"), never in it."""
+    shares = holding_shares(book.positions)
+    over = [
+        s for s, pct in shares.items() if limit_status(pct, limits.symbol_cap(s) * 100) == "over"
+    ]
+    over.sort(key=lambda s: -round(shares[s], 6))  # several on one cap: in the book's order
+    coins = sum(pct for s, pct in shares.items() if s in plan.crypto)
+    total = ["코인 전체"] if limit_status(coins, crypto_cap_pct) == "over" else []
+    if len(over) > REBALANCE_MAX_NAMES:
+        return "와 ".join([f"{display_symbol(over[0])} 등 {len(over)}개", *total])
+    return "·".join([*map(display_symbol, over), *total])
 
 
 # --- policy violations -------------------------------------------------------------------------
@@ -2282,7 +2935,7 @@ def violations(
                 _violation(
                     "position_over_cap",
                     "warn",
-                    f"{w.symbol} 비중 {_fmt_pct(w.weight_pct)}가 한 종목 최대 비중 "
+                    f"{display_symbol(w.symbol)} 비중 {_fmt_pct(w.weight_pct)}가 한 종목 최대 비중 "
                     f"{_fmt_pct(cap, 0)}를 넘어요",
                     w.weight_pct,
                     cap,
@@ -2353,7 +3006,10 @@ def violations(
                 _violation(
                     "total_risk_over_cap",
                     "warn",
-                    f"{stop_total_left_out_ko(below_stop_count)}모든 손절선에 닿으면 전체의 "
+                    f"{stop_total_left_out_ko(below_stop_count)}모든 손절선에 닿으면 "
+                    # The stop total is a share of the holdings alone; with cash written down
+                    # "전체" elsewhere has that cash in it, so the share names its own (ISSUE-125).
+                    f"{'전체' if cash is None else '현금을 뺀 가진 종목'}의 "
                     f"{_fmt_pct(risk)}를 잃어 손절선 손실 한도 "
                     f"{_fmt_pct(policy.max_total_risk_pct, 0)}를 넘어요",
                     risk,
@@ -2385,12 +3041,13 @@ def violations(
         target = basis.targets[cls]
         explicit = sum(w.target_pct for w in weights if w.asset_class == cls and w.target_pct)
         if target is not None and explicit > target + EPS:
+            sum_ko, target_ko = _short_pcts(explicit, target)
             out.append(
                 _violation(
                     "targets_exceed_class",
                     "info",
-                    f"{CLASS_LABELS_KO[cls]} 종목 목표의 합 {explicit:g}%가 "
-                    f"{CLASS_LABELS_KO[cls]} 전체 목표 {target:g}%를 넘어 비례로 줄여 적용했어요",
+                    f"{CLASS_LABELS_KO[cls]} 종목 목표의 합 {sum_ko}%가 "
+                    f"{CLASS_LABELS_KO[cls]} 전체 목표 {target_ko}%를 넘어 비례로 줄여 적용했어요",
                     explicit,
                     target,
                     cls,
@@ -2496,8 +3153,9 @@ class PretradeItem:
     - `position_cap`, `crypto_cap`, `total_risk`: the figure after against the figure before;
       higher is "worse", lower "better" (a stock buy with new money dilutes the coin share).
     - `class_drift`: |after − target| against |before − target|, both against the target after
-      the buy (a first buy of a class re-shares it, ISSUE-113); larger is "worse". Passing
-      through the target to the far side is judged by that absolute distance alone.
+      the buy (a first buy of a class re-shares it, ISSUE-113); larger is "worse". Ending
+      outside the range on the other side of the target from where it started is "worse"
+      whatever the two distances are (ISSUE-130): `passed_target` then, and the text says so.
     - `cash`: "worse" when the buy is larger than the recorded cash (a shortfall), "same"
       when the cash covers it (how low the cash class ends is the `class_drift` line's job).
     - "same" within `PCT_TOL` percentage points (float noise); "unknown" when either figure
@@ -2516,6 +3174,8 @@ class PretradeItem:
     # Last, with defaults, so items built by hand keep working.
     status_before: CheckStatus = "unknown"
     effect: Effect = "unknown"
+    # `class_drift` only: the buy took the class past its target and out on the other side.
+    passed_target: bool = False
 
 
 @dataclass(frozen=True)
@@ -2589,9 +3249,11 @@ class PretradeCheck:
       the buy worsens nothing that ends "warn" or "over". Checks that are "unknown" are not
       counted: this says what could be compared, the unknown lines stay in `checks`.
     - `already_outside`: how many checks were outside the policy before the buy and still
-      are after it, without the buy making them worse (caps, stop-line total: "over" before
+      are after it, known not to be made worse by the buy (caps, stop-line total: "over" before
       and after; `class_drift`: outside its band before and after, so a line the buy brings
-      nearer its target but leaves outside counts too).
+      nearer its target but leaves outside counts too). A line whose `effect` is "unknown" is
+      not counted (ISSUE-128): nobody can say the buy does not make it worse, so it belongs
+      with what could not be checked.
     No number in the answer is ever NaN or infinite: `pretrade_check` raises ValueError
     instead of returning one.
     """
@@ -2643,8 +3305,8 @@ class PretradeCheck:
     stop_price_before: float | None = None
     stop_price_after: float | None = None
     # Why `room_krw` is None although the cap would bind (ISSUE-097): "below_stop",
-    # "rebalance_reduce", "class_over" or "crypto_over_cap"; `room_withheld_ko` says it in
-    # one sentence. None when the room is given (or the cap is 100%).
+    # "rebalance_reduce", "class_over", "crypto_over_cap" or "cash_under"; `room_withheld_ko`
+    # says it in one sentence. None when the room is given (or the cap is 100%).
     room_withheld: str | None = None
     room_withheld_ko: str | None = None
     # Which check the room runs into first (ISSUE-112): "position_cap", "crypto_cap" or
@@ -2687,12 +3349,15 @@ def pretrade_new_symbol_trail_ko(days: int, trail: str, asset_class: str) -> str
     )
 
 
-def pretrade_effect_label_ko(code: str, effect: str) -> str:
+def pretrade_effect_label_ko(code: str, effect: str, passed_target: bool = False) -> str:
     """The words for one line's `effect`, naming the line's own figure ("이 종목 비중이
-    커져요" on a cap line, "목표 비중에서 멀어져요" on a class line). Falls back to the
-    generic `PRETRADE_EFFECT_LABELS_KO`; an unknown effect is a ValueError."""
+    커져요" on a cap line, "목표 비중에서 멀어져요" on a class line, "목표를 지나쳐요" when
+    `passed_target`). Falls back to the generic `PRETRADE_EFFECT_LABELS_KO`; an unknown
+    effect is a ValueError."""
     if effect not in PRETRADE_EFFECT_LABELS_KO:
         raise ValueError(f"unknown effect {effect!r}")
+    if passed_target and effect == "worse":
+        return PRETRADE_PASSED_TARGET_LABEL_KO
     return PRETRADE_EFFECT_BY_CODE_KO.get(code, {}).get(effect, PRETRADE_EFFECT_LABELS_KO[effect])
 
 
@@ -2904,9 +3569,10 @@ def pretrade_check(
     and the cap line's text says it instead of a won figure, ISSUE-097) when the bought
     symbol is under its stop line, when `reduce_symbols` (the symbols the rebalance of the
     same policy and book would reduce, `rebalance_reduces`) holds it, when its asset class
-    is already above its target outside the band, or for a coin when coins as a whole are
-    already over the crypto cap. "더 넣을 수 있는 돈" never sits beside a reason the same
-    standard gives to hold back. With a cap of 100% there is no room to withhold:
+    is already above its target outside the band, for a coin when coins as a whole are
+    already over the crypto cap, or when cash is a compared class already under its range
+    (a buy is paid from it first, ISSUE-132). "더 넣을 수 있는 돈" never sits beside a reason
+    the same standard gives to hold back. With a cap of 100% there is no room to withhold:
     `room_withheld` is None whatever the reason. Class targets are over the classes held
     (`class_basis`): a class nobody holds has no line and its target is shared out over
     the others. A class line's state after the buy reads the classes held after it; its state
@@ -2936,8 +3602,8 @@ def pretrade_check(
     - `class_drift`: a drift of exactly the band is inside ("ok"); outside the band after the
       buy it is "over", nearer the target than before or not ("warn" is "기준 가까움", inside
       the limit). Nearer is `effect` "better" (|after − target| smaller than before by more
-      than `PCT_TOL`); passing through the target to the far side counts as nearer when that
-      distance is smaller (+10 → −8 is "better", +10 → −10 is "same"), both "over".
+      than `PCT_TOL`). Out on the far side of the target is "worse" even when that distance
+      is smaller (+10 → −8, ISSUE-130); inside the range on the far side it is not.
     - With no holdings and no cash record `room_krw` is 0: any buy is 100% of the book. A
       cap of 100% gives `room_krw = None`.
     - A negative `room_after_krw` is how much this buy exceeds the largest buy that stays
@@ -3075,28 +3741,37 @@ def pretrade_check(
         *,
         outside: tuple[bool, bool] = (False, False),
         pushed: str = PRETRADE_PUSHED_OVER_KO,
+        passed: bool = False,
     ) -> None:
         """Append one check; `outside` is (before, after) the buy and decides the tail of
-        the text and whether the line counts as outside already."""
+        the text and whether the line counts as outside already. `passed`: the buy took the
+        class past its target and out on the other side (its own tail, ISSUE-130)."""
         nonlocal outside_already
         # As `PretradeItem` says: with either state unknown there is nothing to compare, so
         # the effect is "unknown" too, never a direction read off a partial figure (eval-097).
         if "unknown" in (status, status_before):
             effect = "unknown"
         was_out, is_out = outside
-        if was_out and is_out and effect != "worse":
+        # "unknown" is not "not worse" (ISSUE-128): that line is one that could not be checked.
+        if was_out and is_out and effect not in ("worse", "unknown"):
             outside_already += 1
+        tail = (
+            f" · {PRETRADE_PASSED_TARGET_KO}"
+            if passed
+            else _origin_note(was_out, is_out, effect, pushed)
+        )
         checks.append(
             PretradeItem(
                 code,
                 status,
                 PRETRADE_LABELS_KO[code],
-                detail + _origin_note(was_out, is_out, effect, pushed),
+                detail + tail,
                 value,
                 limit,
                 subject,
                 status_before,
                 effect,
+                passed,
             )
         )
 
@@ -3195,6 +3870,14 @@ def pretrade_check(
         room_withheld = "class_over"
     elif asset_class == "crypto" and crypto_before_pct > crypto_cap + PCT_TOL:
         room_withheld = "crypto_over_cap"
+    elif (
+        targets_before["cash"] is not None
+        and class_before["cash"] is not None
+        and targets_before["cash"] - class_before["cash"] > band + PCT_TOL
+    ):
+        # Cash is already under its allowed range, and a buy is paid from it first
+        # (ISSUE-132 b). Only with a cash target above 0: else cash has no line.
+        room_withheld = "cash_under"
     # The room is the smallest of what each weight check still allows (ISSUE-112): buying
     # exactly that takes no cap and no class range over. The stop-line total is not one of
     # them (see the docstring). A cap of 100% gives no room at all, so there is nothing to
@@ -3301,6 +3984,11 @@ def pretrade_check(
         # first buy of a class the two differ, and distances to two different targets do not
         # compare (100 → 99 against 80 is nearer, not "further out than 0 from 100").
         moved = _effect(abs(was - target), abs(drift))
+        # Out on the other side of the target from where it started (0% → 28.6% of 20%): the
+        # buy went too far, however the two distances compare (ISSUE-130).
+        passed = not inside and (was - target < -PCT_TOL if drift > 0 else was - target > PCT_TOL)
+        if passed:
+            moved = "worse"
         pushed = PRETRADE_PUSHED_OUT_KO
         if moved != "worse":
             pushed = (
@@ -3328,6 +4016,7 @@ def pretrade_check(
             cls,
             outside=(not inside_before, not inside),
             pushed=pushed,
+            passed=passed,
         )
 
     # --- stop-line risk ------------------------------------------------------------------
@@ -4244,7 +4933,7 @@ class Preset:
     max_crypto_weight_pct: float
     max_total_risk_pct: float
     rebalance_band_pt: float
-    target_crypto_pct: float
+    target_crypto_pct: float  # without a cash target; with one, see `preset_policy`
     # Rule settings: the global layer and the coin layer (None keeps the global value)
     cut_loss_pct: float
     trailing_drop_pct: float
@@ -4378,12 +5067,29 @@ def resolved_preset(name: str, settings: "Settings") -> Preset:
 def preset_policy(name: str, settings: "Settings", current: Policy | None = None) -> Policy:
     """The policy after choosing preset `name`: its limits, with the goal, the monthly
     contribution and the cash target kept from `current` (the settings' defaults when there
-    is none). The coin target is the preset's, but never above its coin cap or what the cash
-    target leaves; stocks take the rest. Validated like any policy (ValueError)."""
+    is none). Validated like any policy (ValueError).
+
+    What the cash target leaves is shared in the preset's own stock:coin proportion
+    (ISSUE-139): "보통" is 80:20, so 72/18/10 with 10% cash. Coins first would give "과감하게"
+    5/30/65, and 0% of stocks from 70% cash on, a 0% nobody wrote that the rebalance would read
+    as "not wanted". The coin target is rounded to one decimal (not down to 0, nor up to all of
+    it), stays within the preset's coin cap, and stocks take the rest."""
     preset = resolved_preset(name, settings)
-    base = current if current is not None else Policy.from_config(settings)
-    cash = base.target_cash_pct
-    crypto = min(preset.target_crypto_pct, preset.max_crypto_weight_pct, 100.0 - cash)
+    default = Policy.from_config(settings)
+    cash = (current if current is not None else default).target_cash_pct
+    # The preset's own split and the cash it is written for: "normal" is the settings' policy.
+    own_crypto = preset.target_crypto_pct
+    own_cash = default.target_cash_pct if name == "normal" else 0.0
+    rest = 100.0 - cash
+    if _same(cash, own_cash):
+        crypto = own_crypto
+    else:
+        share = own_crypto / (100.0 - own_cash) if own_cash < 100.0 else 0.0
+        crypto = round(rest * share, 10)
+        if 0.0 < round(crypto, 1) < rest:
+            crypto = round(crypto, 1)
+    crypto = min(crypto, preset.max_crypto_weight_pct)
+    base = current if current is not None else default
     return replace(
         base,
         drawdown_tolerance_pct=preset.drawdown_tolerance_pct,
@@ -4391,7 +5097,7 @@ def preset_policy(name: str, settings: "Settings", current: Policy | None = None
         max_crypto_weight_pct=preset.max_crypto_weight_pct,
         max_total_risk_pct=preset.max_total_risk_pct,
         rebalance_band_pt=preset.rebalance_band_pt,
-        target_stock_pct=100.0 - cash - crypto,
+        target_stock_pct=round(rest - crypto, 10),  # no float noise in what is stored
         target_crypto_pct=crypto,
         target_cash_pct=cash,
     )
@@ -4437,7 +5143,8 @@ def _same(a: object, b: object) -> bool:
 
 def matching_preset(policy: Policy, rules: "RuleSettings", settings: "Settings") -> str | None:
     """The preset whose fields `policy` and `rules` carry, or None when the user has changed
-    one of those numbers by hand (the screen then says "직접 정함")."""
+    one of those numbers by hand (the screen then says "직접 정함"). The class targets are not
+    among them: they follow the cash target, which is the user's own."""
     for name in PRESET_NAMES:
         p = resolved_preset(name, settings)
         over = preset_rule_overrides(name, settings)
@@ -4512,13 +5219,31 @@ __all__ = [
     "CLASS_OF_INVESTED_KO",
     "PRETRADE_RETARGET_OUT_BETTER_KO",
     "PRETRADE_RETARGET_OUT_KO",
-    "REBALANCE_NOTHING_TO_REDUCE_KO",
+    "PRETRADE_PASSED_TARGET_KO",
+    "PRETRADE_PASSED_TARGET_LABEL_KO",
+    "REBALANCE_LEFT_OVER_CASH_KO",
+    "REBALANCE_LEFT_OVER_KO",
+    "REBALANCE_CASH_RAISED_KO",
+    "REBALANCE_CASH_USED_KO",
+    "REBALANCE_OWN_TARGET_KO",
+    "REBALANCE_OWN_TARGET_WHY_KO",
+    "REBALANCE_CASH_UNKNOWN_KO",
+    "REBALANCE_NO_CASH_TARGET_KO",
+    "REBALANCE_ORDER_NOTES_KO",
+    "REBALANCE_OUTSIDE_KO",
+    "REBALANCE_OUTSIDE_PART_KO",
+    "REBALANCE_OUTSIDE_WHY_KO",
+    "REBALANCE_ROUNDS",
     "REBALANCE_WITHIN_CLASS_KO",
+    "REBALANCE_WRITE_CASH_KO",
     "ROOM_LIMIT_KO",
     "ROOM_LIMIT_NAMES_KO",
     "ROOM_LIMIT_REACHED_KO",
     "STOP_TOTAL_LEFT_OUT_KO",
+    "book_after",
+    "plan_after",
     "rebalance_notes",
+    "rebalance_order_notes",
     "room_withheld_ko",
     "stop_total_left_out_ko",
     "rebalance_reduces",
@@ -4579,7 +5304,6 @@ __all__ = [
     "DRAWDOWN_TOLERANCE_EXPLAIN_KO",
     "MAX_TOTAL_RISK_PCT",
     "NOT_A_FORECAST_KO",
-    "NO_CASH_NOTE_KO",
     "NO_PICK_NOTE_KO",
     "PAST_CAVEAT_KO",
     "PATTERN_LABELS_KO",

@@ -1,5 +1,5 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 
 import {
   api,
@@ -16,6 +16,7 @@ import {
   type ImportCommit,
   type LessonProgressInput,
   type ManualImport,
+  type News,
   type ProjectionInput,
   type RuleSettingsInput,
   type TransactionInput,
@@ -212,13 +213,36 @@ export const useProjection = (input: ProjectionInput) =>
   })
 
 // News fetches are slow the first time (GDELT throttling, FinBERT model load).
-export const useNews = (symbol: string) =>
-  useQuery({
+/** How often, and how many times at most, the news is asked again while the server is still fetching. */
+export const NEWS_ASK_AGAIN_MS = 5000
+export const NEWS_ASK_AGAIN_MAX = 6
+
+type NewsState = { data?: News; dataUpdateCount: number; errorUpdateCount: number }
+/** Answers a query has had so far, failures included, so a failing server is not asked for ever. */
+const answersOf = (s: NewsState | undefined) => (s ? s.dataUpdateCount + s.errorUpdateCount : 0)
+
+/**
+ * News about one symbol. The server answers with what it has and `refreshing: true` while it is still
+ * fetching; only then is it asked again, every 5s, at most `NEWS_ASK_AGAIN_MAX` times for one visit.
+ * What is already shown stays through every re-ask (`data` is kept while fetching and on a failure).
+ * `askingAgain`: more may still come by itself; false with `data.refreshing` true means it gave up.
+ */
+export function useNews(symbol: string) {
+  const client = useQueryClient()
+  // Answers from earlier visits to the same page do not count against this one.
+  const before = useMemo(() => answersOf(client.getQueryState<News>(['news', symbol])), [client, symbol])
+  const more = (s: NewsState | undefined) => s?.data?.refreshing === true && answersOf(s) - before <= NEWS_ASK_AGAIN_MAX
+  const query = useQuery({
     queryKey: ['news', symbol],
     queryFn: () => api.news(symbol),
     staleTime: 10 * 60_000,
     retry: false,
+    refetchInterval: (q) => pollDelay(more(q.state), q.state.error, NEWS_ASK_AGAIN_MS),
+    // The count above moves even when the answer is the same, so every answer draws again.
+    notifyOnChangeProps: 'all',
   })
+  return { data: query.data, error: query.error, askingAgain: more(client.getQueryState<News>(['news', symbol])) }
+}
 
 export const useKimchi = () =>
   useQuery({ queryKey: ['market', 'kimchi'], queryFn: api.kimchi, staleTime: 5 * 60_000 })

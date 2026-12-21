@@ -26,11 +26,9 @@ import {
   PAST_DRAWDOWN_TEXT,
   pastDrawdownLine,
   SAFETY_TEXT,
-  STANDARD_FIGURE_LABELS,
   STANDARD_TEXT as T,
-  standardFigures,
-  STOP_HIGHER_OF_TWO_KO,
-  type StandardFigureKey,
+  STOP_HIGHER_PARTS_KO,
+  toleranceFigure,
 } from '../lib/standard'
 
 const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
@@ -38,7 +36,7 @@ const FOCUS = 'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visi
 /**
  * "내 기준" (`/my-standard`, plan N principle 4: the one place the limits are changed). On top, one
  * of three ready-made sets of limits (plan L-5): each card shows the server's one-line summary in
- * won, its numbers under their names, and what to know before choosing it; the one in use is
+ * won, the one number those sentences leave out, and what to know before choosing it; the one in use is
  * marked. Choosing is one radio and one button, so a stray tap changes nothing.
  *
  * Under it three folds, closed: "세부 조정" (every field of the old rules and coach forms, each
@@ -341,22 +339,11 @@ function LiveTradingLine({ on }: { on: boolean }) {
   )
 }
 
-/** The words of a figure name that open a term card; a tap on them does not pick the card. */
-const FIGURE_TERMS: Partial<Record<StandardFigureKey, { id: string; word: string }>> = {
-  max_position_weight_pct: { id: 'max-single-weight', word: '한 종목 최대 비중' },
-  cut_loss_pct: { id: 'stop-loss-line', word: '손절선' },
-  drawdown_tolerance_pct: { id: 'drawdown-tolerance', word: '견딜 수 있는 하락' },
-}
-
-function FigureName({ k }: { k: StandardFigureKey }) {
-  const label = STANDARD_FIGURE_LABELS[k]
-  const term = FIGURE_TERMS[k]
-  if (!term || !label.startsWith(term.word)) return <>{label}</>
+/** A word of a card that opens its term card. The card is a click target: the term must not pick it. */
+function CardTerm({ id, children }: { id: string; children: string }) {
   return (
-    // The card is a click target; the term's own button must not pick it.
     <span onClick={(e) => e.stopPropagation()}>
-      <Term id={term.id}>{term.word}</Term>
-      {label.slice(term.word.length)}
+      <Term id={id}>{children}</Term>
     </span>
   )
 }
@@ -391,17 +378,17 @@ function PresetCard({
       <p className="mt-1 text-[14px] leading-6 text-ink-2">{p.blurb_ko}</p>
       <p className="num mt-2 text-[15px] leading-6 text-ink">{p.summary_ko}</p>
       <p className="num text-[14px] leading-6 text-ink-2">{p.crypto_summary_ko}</p>
-      <dl className="mt-3 grid grid-cols-1 gap-x-4 gap-y-1 text-[14px] sm:grid-cols-2">
-        {standardFigures(p).map(({ key, value }) => (
-          <div key={key} className="flex justify-between gap-3 border-t border-line pt-1">
-            <dt className="text-ink-2">
-              <FigureName k={key} />
-            </dt>
-            <dd className="num font-semibold text-ink">{value}</dd>
-          </div>
-        ))}
+      {/* The sentences above hold the caps and the stop lines (ISSUE-125 c); this one is in neither. */}
+      <dl className="mt-1 flex flex-wrap items-baseline gap-x-2 text-[14px] leading-6">
+        <dt className="text-ink-2">
+          <CardTerm id="drawdown-tolerance">{T.drawdownName}</CardTerm>
+        </dt>
+        <dd className="num font-semibold text-ink">{toleranceFigure(p.drawdown_tolerance_pct)}</dd>
       </dl>
-      <p className="mt-2 text-[13px] leading-5 text-ink-2">{STOP_HIGHER_OF_TWO_KO}</p>
+      <p className="mt-1 text-[13px] leading-5 text-ink-2">
+        <CardTerm id="stop-loss-line">{STOP_HIGHER_PARTS_KO.term}</CardTerm>
+        {STOP_HIGHER_PARTS_KO.rest}
+      </p>
       {p.notes_ko.length > 0 && (
         <ul className="mt-2 space-y-0.5 text-[13px] leading-5 text-ink-2">
           {p.notes_ko.map((n) => (

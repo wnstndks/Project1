@@ -90,11 +90,16 @@ export const FINE_TUNE_TEXT = {
   saved: '저장했어요.',
 } as const
 
+/** The cash fields of "세부 조정", which "비중 맞추기" opens while no cash is written down. */
+export const CASH_FIELDS_ID = 'cash-fields'
+
 /** "비중 맞추기" (`components/RebalanceList.tsx`): no "%p", no "정책대로라면", no order words. */
 export const REBALANCE_TEXT = {
-  /** The allowed gap as two weights side by side, never "%포인트" (ISSUE-100). */
+  openCash: '현금 적는 칸 열기',
+  /** The allowed gap as two weights side by side, never "%포인트" (ISSUE-100). A maximum has no such
+   * gap: without saying so, a 22% row reduced to its 20% maximum contradicts "15~25%는 그대로". */
   band: (pt: number) =>
-    `목표와 ${pt}만큼 벌어지기 전까지는 그대로 둬요 (목표 20%면 ${Math.max(0, 20 - pt)}~${20 + pt}%는 그대로).`,
+    `목표와 ${pt}만큼 벌어지기 전까지는 그대로 둬요 (목표 20%면 ${Math.max(0, 20 - pt)}~${20 + pt}%는 그대로). 최대 비중을 넘은 만큼은 차이가 작아도 줄여요.`,
   classTargets: '목표 비중',
   unknown: '확인 못 함',
   /** A class nothing is held of: no target for it in this plan (the server's `class_targets` null). */
@@ -106,12 +111,18 @@ export const REBALANCE_TEXT = {
   keep: '그대로',
   /** Today's weight, by the one name it has where it feeds a calculation (ISSUE-104). */
   now: '지금 비중',
-  target: '기준대로면',
-  capped: '최대 비중에 맞춤',
-  blocked: '막힌 이유',
+  /** Where the row's amount takes it: the server's `after` weight, not its target (the two differ). */
+  then: '맞춘 뒤',
+  /** On an increase that stops short of its target: the amount stands, so it is not "막힌". */
+  shortOf: '더 늘리지 않은 이유',
   ifSold: '줄이면 생기는 실현손익(가정)',
-  after: '모두 맞추면',
-  leftover: '남는 돈',
+  /** The money left once every row is followed, while cash is not written down (else a server note says it). */
+  leftover: '모두 맞추면 남는 돈',
+  /** Over the server's notes: what the amounts above leave unsaid. */
+  notesTitle: '함께 볼 점',
+  /** No order at all. Never "모두 기준 안": a class can still be off its target (ISSUE-132). */
+  nothing: '지금 옮길 금액은 없어요.',
+  nothingNote: "모든 비중이 기준 안이라는 뜻은 아니니, 아래 '함께 볼 점'도 봐 주세요.",
 } as const
 
 /** The kill switch and real-trading lines of "내 기준" (read-only; the switch can be turned off). */
@@ -140,7 +151,7 @@ const yearMonth = (iso: string | null | undefined) => {
 /**
  * The figure and its note: `−31.4%` and `2023년 10월~2026년 10월 시세로 본 값이에요. 견딜 수 있는
  * 하락 20%보다 깊어요. 과거는 미래를 보장하지 않아요.` A past figure: no colour, no arrow; the
- * tolerance is written without a minus, as everywhere (`standardFigure`).
+ * tolerance is written without a minus, as everywhere (`toleranceFigure`).
  */
 export function pastDrawdownLine(
   w: Pick<CoachRiskWindow, 'usable' | 'max_drawdown_pct' | 'start' | 'end'>,
@@ -152,7 +163,7 @@ export function pastDrawdownLine(
   const against = dd > tolerancePct + 1e-9 ? '보다 깊어요' : ' 안이에요'
   return {
     value: `−${dd}%`,
-    note: `${span}${STANDARD_FIGURE_LABELS.drawdown_tolerance_pct} ${Number(tolerancePct.toFixed(1))}%${against}. ${PAST_DRAWDOWN_TEXT.past}`,
+    note: `${span}${STANDARD_TEXT.drawdownName} ${Number(tolerancePct.toFixed(1))}%${against}. ${PAST_DRAWDOWN_TEXT.past}`,
   }
 }
 
@@ -175,8 +186,12 @@ export type NowFigure = { key: 'maxPosition' | 'stop' | 'maxCrypto' | 'drawdown'
 
 const pctText = (v: number) => `${Number(v.toFixed(1))}%`
 
-/** Why the stop line has two figures (the server's `StopBasis`): the higher of the two prices. */
-export const STOP_HIGHER_OF_TWO_KO = '손절선은 두 가격 중 높은 쪽이에요.'
+/**
+ * Why the stop line has two figures (the server's `StopBasis`): the higher of the two prices. On a
+ * preset card its first word is the term, so the sentence is kept in two parts.
+ */
+export const STOP_HIGHER_PARTS_KO = { term: '손절선', rest: '은 두 가격 중 높은 쪽이에요.' } as const
+export const STOP_HIGHER_OF_TWO_KO = `${STOP_HIGHER_PARTS_KO.term}${STOP_HIGHER_PARTS_KO.rest}`
 
 export function nowFigures(
   policy: { max_position_weight_pct: number; max_crypto_weight_pct: number; drawdown_tolerance_pct: number },
@@ -252,32 +267,10 @@ export function stopOwner(s: StandardState): string {
 /** The link to pick a standard, shown while none was chosen. */
 export const PICK_STANDARD = { to: STANDARD_PATH, label: '내 기준 고르기' } as const
 
-/** The figures of one card, each under its own name. */
-export const STANDARD_FIGURE_LABELS = {
-  max_position_weight_pct: '한 종목 최대 비중',
-  cut_loss_pct: '손절선 (평균단가 대비)',
-  trailing_drop_pct: '손절선 (최근 고점 대비)',
-  max_crypto_weight_pct: '코인 전체 최대 비중',
-  crypto_cut_loss_pct: '코인 손절선 (평균단가 대비)',
-  crypto_trailing_drop_pct: '코인 손절선 (최근 고점 대비)',
-  drawdown_tolerance_pct: '견딜 수 있는 하락',
-} as const
-
-export type StandardFigureKey = keyof typeof STANDARD_FIGURE_LABELS
-
-const STOP_KEYS: readonly StandardFigureKey[] = ['cut_loss_pct', 'trailing_drop_pct', 'crypto_cut_loss_pct', 'crypto_trailing_drop_pct']
-
-/** The figures of one card, in order, from the server's numbers. */
-export function standardFigures(p: Record<StandardFigureKey, number>): { key: StandardFigureKey; value: string }[] {
-  return (Object.keys(STANDARD_FIGURE_LABELS) as StandardFigureKey[]).map((key) => ({ key, value: standardFigure(key, p[key]) }))
-}
-
 /**
- * `20%`, or `−15%` for a stop line (a distance below the average cost or the recent high). "견딜 수 있는 하락" is a
- * size of fall whose name already says "하락", so it is `20%` with no minus, as on the stress card
- * and in the server's sentences ("견딜 수 있는 하락 30%보다 커요"): one way to write it.
+ * The one number of a preset card that its two sentences (`summary_ko`, `crypto_summary_ko`) do not
+ * say (ISSUE-125 c: the card wrote the other six twice). "견딜 수 있는 하락" is a size of fall whose
+ * name already says "하락", so it is `20%` with no minus, as on the stress card and in the server's
+ * sentences ("견딜 수 있는 하락 30%보다 커요"): one way to write it.
  */
-export function standardFigure(key: StandardFigureKey, value: number): string {
-  const n = `${Number(value.toFixed(1))}%`
-  return STOP_KEYS.includes(key) ? `−${n}` : n
-}
+export const toleranceFigure = (pct: number) => pctText(pct)

@@ -10,6 +10,7 @@ import {
   metricSections,
   NO_FIGURES_KO,
   NO_STATEMENT_KO,
+  periodLine,
   profileLine,
   sourceLine,
   STALE_NOTE_KO,
@@ -68,11 +69,17 @@ function Body({ d }: { d: Fundamentals }) {
   if (d.as_of === null) return <p className="text-sm text-ink-2">{NO_FIGURES_KO}</p>
   const profile = profileLine(d)
   const epsNote = epsSourceNote(d)
+  const period = periodLine(d)
   return (
     <div className="space-y-5">
       <div>
         {profile && <p className="text-[15px] font-medium text-ink">{profile}</p>}
         <p className="mt-1 text-[13px] text-muted">{FUNDAMENTALS_INTRO_KO}</p>
+        {period && (
+          <p className="mt-1 text-[13px] leading-5 text-ink-2" data-testid="fundamentals-period">
+            {period}
+          </p>
+        )}
       </div>
       {d.stale && (
         <p role="status" className="rounded-xl bg-fill px-3 py-2 text-[13px] text-ink-2">

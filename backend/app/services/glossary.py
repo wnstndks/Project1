@@ -32,6 +32,7 @@ from app.services.portfolio import Holding, PortfolioService
 from app.services.stress import CASH_EXCLUDED_KO, StressService
 from app.strategy import coach as engine
 from app.strategy.caps import holding_shares
+from app.strategy.risk import INDEX_FUNDS
 
 log = logging.getLogger(__name__)
 
@@ -48,12 +49,15 @@ SP500_LINE_KO = (
 )
 SP500_MINE_KO = "내 투자는 지금 {mine}이에요."
 SP500_NOTE_KO = "수수료·세금은 빼고 계산했어요."
-TOP_WEIGHT_KO = "가장 큰 종목 {symbol}이 내 투자의 {pct}%예요."
+# No particle right after a ticker: "AAPL이" and "NVDA이" cannot both be right (ISSUE-125).
+TOP_WEIGHT_KO = "가장 큰 종목은 {symbol}, 내 투자의 {pct}%예요."
 # With written-down cash: over the same whole as the cap in the next line (ISSUE-123).
-TOP_WEIGHT_CASH_KO = "가장 큰 종목 {symbol}이 현금까지 넣은 전체의 {pct}%예요."
+TOP_WEIGHT_CASH_KO = "가장 큰 종목은 {symbol}, 현금까지 넣은 전체의 {pct}%예요."
 # Fits a saved standard and the default one alike: no "내 기준" (ISSUE-117).
 CAP_KO = "지금 점검 기준의 한 종목 최대 비중은 {cap}%예요."
-DRAWDOWN_LINE_KO = "{symbol}을 지금 가진 만큼({amount}) 들고 있었다면, {sentence}."
+# A broad index fund has its own cap, the one every other screen uses for it (ISSUE-131).
+CAP_INDEX_KO = "지금 점검 기준의 지수 ETF 최대 비중은 {cap}%예요."
+DRAWDOWN_LINE_KO = "{symbol} 지금 가진 만큼({amount})을 들고 있었다면, {sentence}."
 DRAWDOWN_NONE_KO = "{symbol}의 지난 가격을 불러오지 못했어요: {reason}"
 FX_LINE_KO = "달러로 산 종목에서 환율이 움직여 생긴 손익이 지금 {sign}{amount}이에요."
 FX_ZERO_KO = "달러로 산 종목에서 환율 때문에 생긴 손익은 지금 거의 없어요."
@@ -164,13 +168,15 @@ class GlossaryService:
         try:
             self.coach.get_policy()  # unreadable: no cap line, as the coach refuses it too
             limits = effective_limits(self.coach.db, self.coach.settings)
-            cap: float | None = limits.max_position_weight * 100
+            # The cap of this very symbol: an index fund has its own (ISSUE-131).
+            cap: float | None = limits.symbol_cap(top.symbol) * 100
         except DomainError as exc:
             # A stored policy that cannot be read: the example goes without the cap line.
             log.warning("glossary concentration example without the cap: %s", exc)
             cap = None
         if cap is not None:
-            lines.append(CAP_KO.format(cap=f"{float(cap):g}"))
+            cap_line = CAP_INDEX_KO if top.symbol in INDEX_FUNDS else CAP_KO
+            lines.append(cap_line.format(cap=f"{float(cap):g}"))
         return Mine(term_id, "concentration", True, tuple(lines), None, None)
 
     def _stress_lines(self) -> tuple[str, ...] | None:

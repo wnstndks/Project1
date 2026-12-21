@@ -11,7 +11,7 @@ This is not a signal and places no orders; `AM_LIVE_TRADING` is read for display
 import logging
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import asdict, dataclass, fields
+from dataclasses import asdict, dataclass, fields, replace
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 
@@ -36,7 +36,12 @@ from app.services.corporate_actions import confirmed_events
 from app.services.errors import DomainError
 from app.services.forecasts import ForecastService
 from app.services.ledger import ZERO, split_quantity, timeline
-from app.services.limits import cash_has_target, effective_limits, recorded_cash_krw
+from app.services.limits import (
+    cash_has_target,
+    crypto_cap_pct,
+    effective_limits,
+    recorded_cash_krw,
+)
 from app.services.market_data import MarketDataService, SymbolNotFoundError
 from app.services.portfolio import Holding, PortfolioService, quote_symbol
 from app.strategy.caps import holding_shares
@@ -304,6 +309,16 @@ class RuleService:
         # coach's own arithmetic in won (ISSUE-123).
         values = {h.symbol: float(h.market_value_krw) for h in holdings}
         shares_of_whole = holding_shares(values, cash_krw)
+        # The coins together over the same whole, against the standard's coin cap: a coin's
+        # buy-more review is held back once they are at it (ISSUE-137), as the before-buy
+        # check gives no room.
+        limits = replace(
+            limits,
+            crypto_weight_pct=sum(
+                shares_of_whole[h.symbol] for h in holdings if h.asset_type == AssetType.CRYPTO
+            ),
+            max_crypto_weight_pct=crypto_cap_pct(self.db, self.settings),
+        )
         with_cash = cash_krw is not None and cash_krw > 0
         # The symbol's own target is a share of the holdings alone unless cash has a target
         # too (`coach.construct_targets` reads it over the same base).

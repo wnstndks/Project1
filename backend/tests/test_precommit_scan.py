@@ -764,3 +764,43 @@ def test_119_a_deleted_issues_file_fails(repo, capsys):
 def test_119_the_repository_file_is_in_shape():
     path = Path(__file__).resolve().parents[2] / ISSUES
     assert scan.issues_structure_problems(path.read_text(encoding="utf-8")) == []
+
+
+# --- ISSUE-133: heads in Korean words, fields without words ----------------------------------
+
+
+@pytest.mark.parametrize(
+    "head",
+    ["### 이슈 3", "### 이슈 3 제목", "## 이슈-003 제목", "###이슈3", "### 3. 제목", "#### 메모"],
+)
+def test_133_a_head_in_other_words_is_a_problem(head):
+    text = _issue(1, *FULL) + head + "\n" + "".join(f"- {f}: 내용\n" for f in FULL)
+    assert scan.issues_structure_problems(text) == [
+        f"ISSUES.md 절 구조: 7번째 줄 {HEAD_SHAPE}",
+    ]
+
+
+@pytest.mark.parametrize("field_name", FULL)
+@pytest.mark.parametrize("rest", ["", "   ", " —", " .", "\n", "\n  - ", "\n- 메모: 다른 줄"])
+def test_133_a_field_without_words_is_a_problem(field_name, rest):
+    text = _issue(1, *FULL).replace(f"- {field_name}: 내용", f"- {field_name}:{rest}")
+    text += _issue(2, *FULL)
+    assert scan.issues_structure_problems(text) == [
+        f"ISSUES.md 절 구조: ISSUE-001 {field_name} 줄이 비어 있음",
+    ]
+
+
+@pytest.mark.parametrize(
+    "rest", [" 미확인.", "\n  - 아래 줄에 적음", "\n\n  - 빈 줄 뒤", "\n  ```\n  code\n  ```"]
+)
+def test_133_words_after_the_colon_or_below_it_are_enough(rest):
+    for field_name in FULL:
+        text = _issue(1, *FULL).replace(f"- {field_name}: 내용", f"- {field_name}(메모):{rest}")
+        assert scan.issues_structure_problems(text) == []
+
+
+def test_133_the_gate_fails_on_an_empty_verification_line(repo, capsys):
+    _write(repo, ISSUES, _issue(1, *FULL[:4]) + "- 검증:\n")
+    code, out = _run(capsys, "hygiene", "--repo", str(repo))
+    assert code == 1 and "ISSUE-001 검증 줄이 비어 있음" in out
+    assert "ISSUES.md 절 구조 위반 1개" in _result(out)

@@ -57,6 +57,8 @@ def stmt(columns: dict, rows=("Total Revenue", "Operating Income", "Net Income")
     )
     # Real statements carry dozens of other lines; one is enough to prove they are ignored.
     frame.loc["Gross Profit"] = 1.0
+    if "Net Income" in rows:  # the same without preferred shares
+        frame.loc["Net Income Common Stockholders"] = frame.loc["Net Income"]
     return frame
 
 
@@ -104,6 +106,7 @@ INFO = {
     "bookValue": 40.0,
     "priceToBook": 5.0,  # 200 / 40
     "totalRevenue": 40.0e9,
+    "revenuePerShare": 40.0,  # 40e9 / 1e9 shares on average: EPS 8e9 / 1e9 = 8
     "priceToSalesTrailing12Months": 5.0,  # 200e9 / 40e9
     "netIncomeToCommon": 8.0e9,
     "dividendRate": 2.0,
@@ -192,6 +195,7 @@ def test_contract_field_names_and_order():
         "annual",
         "quarterly",
         "eps_source",
+        "provider_quarter_end",
     ]
 
 
@@ -242,7 +246,7 @@ def test_yfinance_full_response_in_fixed_units(monkeypatch):
             StatementRow(date(2025, 12, 31), 9.5e9, 2.8e9, 1.9e9),
             StatementRow(date(2025, 9, 30), 8.8e9, 2.5e9, 1.76e9),
         ),
-        eps_source="provider",  # no "Diluted EPS" line in this statement
+        eps_source="net_income",  # no "Diluted EPS" line in this statement
     )
     # One Ticker, one read of each of the three sources.
     assert asked == ["AAA", "AAA.info", "AAA.income_stmt", "AAA.quarterly_income_stmt"]
@@ -587,15 +591,17 @@ def test_float_noise_of_yahoo_fractions_is_rounded_away():
         ({"trailingEps": -2.26, "trailingPE": -88.5}, None),  # a negative PER is not a PER
         ({"trailingEps": -2.26, "trailingPE": 15.0}, None),  # nor is a positive one
         ({"trailingEps": 0.0, "trailingPE": 15.0}, None),
-        ({"trailingPE": 50.0}, None),  # not 200 / 8
-        ({"trailingPE": 25.9}, 25.9),  # within 5%: the price moved a little
-        ({"trailingPE": "Infinity"}, None),
-        ({"trailingPE": NAN}, None),
-        ({"trailingPE": ...}, None),  # not recomputed when Yahoo gives none
-        ({"trailingEps": ..., "trailingPE": 25.0}, 25.0),  # nothing to check against
+        # Yahoo's PER plays no part (an earlier close over the EPS, ISSUE-134): 200 / 8.
+        ({"trailingPE": 50.0}, 25.0),
+        ({"trailingPE": 25.9}, 25.0),
+        ({"trailingPE": "Infinity"}, 25.0),
+        ({"trailingPE": NAN}, 25.0),
+        ({"trailingPE": ...}, 25.0),
+        ({"trailingEps": ..., "trailingPE": 25.0}, 25.0),
         ({"trailingEps": ..., "epsTrailingTwelveMonths": 8.0}, 25.0),  # the other EPS key
         ({"trailingEps": ..., "epsTrailingTwelveMonths": -1.0}, None),
-        ({"currentPrice": ..., "regularMarketPrice": ..., "trailingPE": 31.0}, 31.0),
+        # No price, no PER: an older one is not today's.
+        ({"currentPrice": ..., "regularMarketPrice": ..., "trailingPE": 31.0}, None),
     ],
 )
 def test_trailing_per(changes, expected):
@@ -646,6 +652,7 @@ def test_loss_making_company():
         bookValue=4.0,
         priceToBook=2.5,
         totalRevenue=6.3e9,
+        revenuePerShare=4.345,  # 1.45e9 shares on average
         priceToSalesTrailing12Months=2.3016,
         netIncomeToCommon=-2.9e9,
         dividendRate=...,
@@ -660,7 +667,8 @@ def test_loss_making_company():
         debtToEquity=95.0,
     )
     assert f.per_trailing is None and f.per_forward is None
-    assert f.eps_trailing == -2.0 and f.eps_forward == -1.5  # the loss itself is reported
+    # The loss itself is reported: -2.9e9 over 6.3e9 / 4.345 shares.
+    assert f.eps_trailing == -2.0001 and f.eps_forward == -1.5
     assert f.pbr == 2.5 and f.psr == pytest.approx(2.3016)
     assert f.operating_margin_pct == pytest.approx(-40.0)  # -0.8 / 2.0, the newest quarter
     assert f.net_margin_pct == pytest.approx(-2.9 / 6.3 * 100, abs=1e-4)
@@ -883,8 +891,8 @@ def test_annual_eps_only_from_a_twelve_month_year(previous_year_end, uses_annual
     f = parse(annual=annual, quarterly=LAST_Q_EMPTY, **YAHOO_DRIFTED)
     if uses_annual:
         assert (f.eps_trailing, f.per_trailing) == (8.98, 39.6024)
-    else:  # Yahoo's pair stands in
-        assert (f.eps_trailing, f.per_trailing) == (9.16, 38.8242)
+    else:  # neither that column nor Yahoo's pair
+        assert (f.eps_trailing, f.per_trailing) == (None, None)
 
 
 def test_fiscal_year_that_ends_with_the_newest_quarter_gives_the_eps():
@@ -902,55 +910,51 @@ def test_fiscal_year_that_ends_with_the_newest_quarter_gives_the_eps():
     assert f.eps_trailing == 8.98
     assert f.per_trailing == 39.6024
 
-    # A fiscal year that ended three quarters ago is not the last twelve months: Yahoo's
-    # pair stands in (and passes, being consistent with itself).
+    # A fiscal year that ended three quarters ago is not the last twelve months, and Yahoo's
+    # pair does not stand in (the net income here is 8.0 a share, too far from 9.16).
     older = stmt(
         {Y_ENDS[0]: (37.0e9, 10.5e9, 7.2e9, 8.98), Y_ENDS[1]: (33.0e9, 9.0e9, 6.1e9, 7.46)},
         rows=with_eps_row,
     )
     f = parse(annual=older, quarterly=quarterly, **yahoo)
-    assert (f.eps_trailing, f.per_trailing) == (9.16, 38.8242)
+    assert (f.eps_trailing, f.per_trailing) == (None, None)
 
 
 HALF_YEARS = ["2026-09-30", "2026-03-31", "2025-09-30", "2025-03-31", "2024-09-30"]
 
 
 @pytest.mark.parametrize(
-    "quarterly",
+    ("quarterly", "expected"),
     [
-        QUARTERLY,  # no EPS line at all
-        None,
-        with_eps([2.2, 2.0, 1.9, 1.9, 1.76], row="Basic EPS"),  # basic is not a substitute
-        with_eps([2.2, NAN, 1.9, 1.9, 1.76]),  # one of the four quarters not reported
-        with_eps([2.2, 2.0, 1.9, 1.9, 1.76], ends=HALF_YEARS),  # four rows, two years
-        with_eps([2.2, 2.0, 1.9], ends=Q_ENDS[:3]),
+        # The four quarters' net income over the average shares: 8e9 / 1e9.
+        (QUARTERLY, (8.0, 25.0)),  # no EPS line at all
+        (with_eps([2.2, 2.0, 1.9, 1.9, 1.76], row="Basic EPS"), (8.0, 25.0)),
+        (with_eps([2.2, NAN, 1.9, 1.9, 1.76]), (8.0, 25.0)),  # one quarter's EPS not reported
+        # No twelve months to sum: nothing, not Yahoo's pair.
+        (None, (None, None)),
+        (with_eps([2.2, 2.0, 1.9, 1.9, 1.76], ends=HALF_YEARS), (None, None)),  # two years
+        (with_eps([2.2, 2.0, 1.9], ends=Q_ENDS[:3]), (None, None)),
     ],
 )
-def test_without_four_quarters_of_diluted_eps_yahoos_pair_stands_in(quarterly):
-    """Checked as before, which a pair that drifted together still passes: without the
-    statement there is nothing better to hold it against."""
-    assert parse(quarterly=quarterly).eps_trailing == 8.0
-    assert parse(quarterly=quarterly).per_trailing == 25.0
-    drifted = parse(quarterly=quarterly, trailingEps=8.16, trailingPE=24.5098)
-    assert (drifted.eps_trailing, drifted.per_trailing) == (8.16, 24.5098)
-    assert parse(quarterly=quarterly, trailingPE=50.0).per_trailing is None  # not 200 / 8
-    assert parse(quarterly=quarterly, trailingEps=-2.26, trailingPE=15.0).per_trailing is None
+def test_without_four_quarters_of_diluted_eps_yahoos_pair_does_not_stand_in(quarterly, expected):
+    f = parse(quarterly=quarterly)
+    assert (f.eps_trailing, f.per_trailing) == expected
+    # Yahoo's EPS after a 2% rise of the price, with its PER unmoved: no figure follows it.
+    f = parse(quarterly=quarterly, trailingEps=8.16, trailingPE=24.5098)
+    assert (f.eps_trailing, f.per_trailing) == expected
 
 
-def test_adr_keeps_yahoos_per_and_never_the_statement_eps():
-    """The statement's EPS is in the statement currency (491 TWD); the price is in USD."""
+def test_adr_has_neither_eps_nor_per():
+    """The statement's EPS is in the statement currency (491 TWD) and the price in USD, so no
+    PER can be computed, and Yahoo's is not today's price over the EPS."""
     in_twd = with_eps([147.13, 136.25, 110.4, 97.5, 87.2])
     f = parse(quarterly=in_twd, financialCurrency="TWD", trailingEps=16.0, trailingPE=12.5)
-    assert f.eps_trailing is None
-    assert f.per_trailing == 12.5  # Yahoo's: 200 / 16, both in USD
+    assert (f.eps_trailing, f.per_trailing, f.eps_source) == (None, None, None)
 
 
-def test_statement_eps_without_a_price_keeps_yahoos_multiple_unchecked():
-    no_price = {"currentPrice": ..., "regularMarketPrice": ...}
-    f = parse(quarterly=QUARTERLY_EPS, **no_price)
-    assert (f.eps_trailing, f.per_trailing) == (8.0, 25.0)
-    assert parse(quarterly=QUARTERLY_EPS, trailingPE=..., **no_price).per_trailing is None
-    assert parse(quarterly=QUARTERLY_EPS, trailingPE=-3.0, **no_price).per_trailing is None
+def test_statement_eps_without_a_price_has_no_per():
+    f = parse(quarterly=QUARTERLY_EPS, currentPrice=..., regularMarketPrice=...)
+    assert (f.eps_trailing, f.per_trailing, f.eps_source) == (8.0, None, "statement")
 
 
 @pytest.mark.parametrize(
@@ -1007,7 +1011,8 @@ def test_adr_with_statements_in_another_currency():
     assert f.currency == "TWD"
     assert f.market_cap is None and f.pbr is None and f.psr is None
     assert f.eps_trailing is None and f.eps_forward is None and f.book_value_per_share is None
-    assert f.per_trailing == 25.0 and f.per_forward == 20.0  # price / EPS, both in USD
+    assert f.per_trailing is None  # needs an EPS of our own (ISSUE-134)
+    assert f.per_forward == 20.0  # price / estimated EPS, both in USD
     assert f.dividend_yield_pct == 1.0  # dividend / price, both in USD
     assert f.operating_margin_pct == 30.0 and f.net_margin_pct == 20.0
     assert f.revenue_growth_pct == 25.0 and f.earnings_growth_pct == 27.0
@@ -1020,7 +1025,7 @@ def test_adr_with_statements_in_another_currency():
 def test_unknown_currency_is_treated_like_a_mismatch(missing):
     f = parse(**{missing: ...})
     assert f.market_cap is None and f.eps_trailing is None and f.pbr is None and f.psr is None
-    assert f.per_trailing == 25.0
+    assert f.per_trailing is None
     assert f.currency == (None if missing == "financialCurrency" else "USD")
 
 
@@ -1244,9 +1249,12 @@ def test_yfinance_bad_values_are_none_not_errors():
         annual=f.annual,
         quarterly=f.quarterly,
     )
-    # The statement still gives its three ratios.
+    # The statement still gives its three ratios, and the EPS and PER made from it.
     assert f == replace(
         nothing_from_info,
+        eps_trailing=8.0,
+        per_trailing=25.0,
+        eps_source="net_income",
         operating_margin_pct=30.0,
         net_margin_pct=20.0,
         revenue_growth_pct=25.0,
@@ -2095,8 +2103,10 @@ def test_lines_gone_from_the_statement_are_logged(caplog):
 
 
 def older_payload(data: Fundamentals, version: int) -> dict:
-    """`data` as generation 1 (no version field) or 2 stored it: both without `eps_source`."""
-    payload = {k: v for k, v in to_payload(data).items() if k != "eps_source"}
+    """`data` as an older generation stored it: 1 (no version field) and 2 without
+    `eps_source`, all of them without `provider_quarter_end`."""
+    later = {"provider_quarter_end"} | ({"eps_source"} if version < 3 else set())
+    payload = {k: v for k, v in to_payload(data).items() if k not in later}
     if version == 1:
         del payload["payload_version"]
     else:
@@ -2104,7 +2114,7 @@ def older_payload(data: Fundamentals, version: int) -> dict:
     return payload
 
 
-@pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("version", [1, 2, 3])
 def test_row_of_an_older_parser_is_fetched_again_once_inside_the_ttl(db, clock, version):
     """Cached an hour ago with the revenue missing: not shown for another 23 hours. And when
     the new answer has no revenue either, it is held for the TTL like any other."""
@@ -2166,22 +2176,21 @@ def test_payload_with_a_damaged_version_is_unreadable(version):
     [
         ({"quarterly": QUARTERLY_EPS}, "statement"),
         ({"quarterly": with_eps([-0.5, -0.6, 0.1, -0.2, 0.3]), "trailingEps": ...}, "statement"),
-        ({}, "provider"),  # no "Diluted EPS" line: Yahoo's pair
-        ({"trailingEps": -1.2, "trailingPE": ...}, "provider"),  # its loss, without a PER
-        ({"trailingEps": ...}, "provider"),  # its PER alone
-        ({"quarterly": QUARTERLY_EPS, "currency": "TWD"}, "provider"),  # an ADR: its PER
-        ({"trailingEps": ..., "trailingPE": ...}, None),  # nothing given, nothing to label
-        ({"quarterly": QUARTERLY_EPS, "trailingEps": 80.0}, None),  # neither was trusted
-        (  # no price: the statement's EPS beside Yahoo's PER
-            {"quarterly": QUARTERLY_EPS, "currentPrice": ..., "regularMarketPrice": ...},
-            "provider",
-        ),
+        ({}, "net_income"),  # no "Diluted EPS" line
+        ({"trailingEps": ..., "trailingPE": ...}, "net_income"),
+        # Nothing given, nothing to label.
+        ({"revenuePerShare": ...}, None),
+        ({"quarterly": QUARTERLY_EPS, "currency": "TWD"}, None),  # an ADR
+        # Left out by a check, which is another reason.
+        ({"quarterly": QUARTERLY_EPS, "trailingEps": 80.0}, "unconfirmed"),
+        ({"trailingEps": 80.0}, "unconfirmed"),
     ],
 )
 def test_eps_source_says_whose_figure_is_given(changes, source):
     f = parse(**changes)
     assert f.eps_source == source
-    assert (f.eps_trailing is None and f.per_trailing is None) == (source is None)
+    none_given = f.eps_trailing is None and f.per_trailing is None
+    assert none_given == (source in (None, "unconfirmed"))
     assert from_payload(json.loads(json.dumps(to_payload(f)))) == f
 
 
@@ -2189,3 +2198,266 @@ def test_current_payload_without_the_eps_source_is_unreadable():
     """Only a payload of an older generation may lack it."""
     good = to_payload(parse())
     assert from_payload({k: v for k, v in good.items() if k != "eps_source"}) is None
+
+
+# --- the provider's summary a quarter ahead of the table (ISSUE-129) -------------------------
+
+
+def epoch(year: int, month: int, day: int) -> int:
+    return int(datetime(year, month, day, tzinfo=UTC).timestamp())
+
+
+# Real response of 2026-12-11: the summary runs to 2026-10-25, the table to 2026-07-31.
+NVDA_QUARTERLY = real(
+    {
+        "2026-07-31": (96221, 59688),
+        "2026-04-30": (81615, 58321),
+        "2026-01-31": (68127, 42960),
+        "2025-10-31": (57006, 31910),
+    },
+    rows=("Total Revenue", "Net Income Common Stockholders"),
+)
+NVDA_INFO = {
+    "quoteType": "EQUITY",
+    "currency": "USD",
+    "financialCurrency": "USD",
+    "totalRevenue": 361808e6,
+    "revenueGrowth": 1.032,
+    "mostRecentQuarter": 1792886400,
+    "regularMarketTime": epoch(2026, 12, 10),
+    "trailingEps": 9.0,
+    "currentPrice": 125.57,
+    "netIncomeToCommon": 226256994304,
+    "revenuePerShare": 14.938,
+    "impliedSharesOutstanding": 24147000000,
+}
+
+
+def test_summary_a_quarter_ahead_of_the_table_is_dated():
+    f = yfp.parse_fundamentals("NVDA", NVDA_INFO, None, NVDA_QUARTERLY)
+    assert f.provider_quarter_end == date(2026, 10, 25)
+    assert f.quarterly[0].period_end == date(2026, 7, 31)
+    # The EPS is the table's twelve months, 192,879 / (361,808 / 14.938): the filings give
+    # 4.90 - 1.84 + 4.85 = 7.91 to 2026-07-26 and 9.31 to 2026-10-25.
+    assert (f.eps_trailing, f.eps_source) == (7.9634, "net_income")
+    # Why the field is believed: the quarter missing from the table, as `totalRevenue` implies
+    # it, grew by Yahoo's `revenueGrowth` over the same quarter a year before.
+    newest_three = sum(r.revenue for r in f.quarterly[:3])
+    implied = NVDA_INFO["totalRevenue"] - newest_three
+    assert implied / f.quarterly[3].revenue - 1 == pytest.approx(1.032, abs=0.0005)
+
+
+def test_summary_of_the_same_quarter_is_not_dated():
+    """2026-09-26 (exact fiscal day) and the 2026-09-30 column are one quarter."""
+    f = yfp.parse_fundamentals("AAPL", AAPL_INFO, None, AAPL_QUARTERLY)
+    assert f.provider_quarter_end is None
+    assert parse().provider_quarter_end is None
+
+
+AHEAD = {  # `parse()`'s statement with a summary that moved on to the next quarter
+    "mostRecentQuarter": NEWER_QUARTER,
+    "totalRevenue": 43.0e9,
+    "netIncomeToCommon": 8.6e9,
+}
+
+
+@pytest.mark.parametrize(
+    ("changes", "expected"),
+    [
+        ({}, date(2026, 12, 26)),
+        ({"mostRecentQuarter": epoch(2027, 3, 31)}, date(2027, 3, 31)),  # two quarters
+        ({"totalRevenue": ..., "netIncomeToCommon": ...}, date(2026, 12, 26)),  # none to compare
+        ({"regularMarketTime": epoch(2027, 2, 1)}, date(2026, 12, 26)),
+        # Missing, not a time, or speaking against itself: no date rather than a guess.
+        ({"mostRecentQuarter": ...}, None),
+        ({"mostRecentQuarter": None}, None),
+        ({"mostRecentQuarter": "2026-12-26"}, None),
+        ({"mostRecentQuarter": NAN}, None),
+        ({"mostRecentQuarter": 1e30}, None),
+        ({"mostRecentQuarter": NEWER_QUARTER * 1000}, None),  # milliseconds
+        ({"mostRecentQuarter": epoch(2026, 6, 30)}, None),  # the table is the newer one
+        ({"mostRecentQuarter": epoch(2027, 6, 30)}, None),  # three quarters ahead
+        ({"regularMarketTime": epoch(2026, 12, 11)}, None),  # a quarter that has not ended
+        ({"totalRevenue": 40.0e9}, None),  # still the sum of the table's four quarters
+        ({"netIncomeToCommon": 8.0e9}, None),
+    ],
+)
+def test_quarter_end_of_the_summary_only_when_nothing_speaks_against_it(changes, expected):
+    f = parse(**{**AHEAD, **changes})
+    assert f.provider_quarter_end == expected
+    # A date beside the figures: not one of them changes with it.
+    without = parse(**{**AHEAD, **changes, "regularMarketTime": epoch(2000, 1, 1)})
+    assert replace(f, provider_quarter_end=None) == without
+
+
+def test_unused_quarter_end_is_logged(caplog):
+    with caplog.at_level(logging.WARNING, logger=yfp.__name__):
+        parse(**{**AHEAD, "totalRevenue": 40.0e9})
+    assert "AAA: mostRecentQuarter 2026-12-26 is not used" in caplog.text
+    assert "totalRevenue still the table's four quarters" in caplog.text
+
+
+def test_without_quarterly_rows_there_is_nothing_to_be_ahead_of():
+    assert parse(quarterly=None, **AHEAD).provider_quarter_end is None
+
+
+def test_quarter_end_survives_the_cache_and_a_damaged_one_does_not():
+    f = parse(**AHEAD)
+    payload = json.loads(json.dumps(to_payload(f), allow_nan=False))
+    assert payload["provider_quarter_end"] == "2026-12-26"
+    assert from_payload(payload) == f
+    for bad in ("soon", 1792886400, True):
+        assert from_payload({**payload, "provider_quarter_end": bad}) is None
+    assert from_payload({k: v for k, v in payload.items() if k != "provider_quarter_end"}) is None
+
+
+def test_generation_3_row_keeps_its_eps_source_until_it_is_fetched_again():
+    f = replace(parse(**AHEAD), eps_source="provider")  # what generation 3 stored
+    old = older_payload(f, 3)
+    assert from_payload(old) == replace(f, provider_quarter_end=None)
+    assert from_payload(old).eps_source == "provider"
+
+
+@pytest.mark.parametrize(("version", "source"), [(4, "provider"), (5, None)])
+def test_generation_4_and_5_rows_are_due_at_once(db, clock, version, source):
+    """They have every field, but the EPS of 4 is Yahoo's and 5 does not say that a check left
+    the EPS out: replaced on the next request."""
+    old = replace(FakeProvider(today=TODAY).get_fundamentals("AAA"), eps_source=source)
+    payload = {**to_payload(old), "payload_version": version}
+    before = NOW - timedelta(hours=1)
+    db.add(
+        FundamentalsRow(
+            symbol="AAA", fetched_at=before, attempted_at=before, payload=payload, error=None
+        )
+    )
+    db.commit()
+    p = FakeProvider(today=TODAY)
+    svc = make(db, p, clock)
+    assert svc.get("AAA").data.eps_source == "statement"
+    svc.get("AAA")
+    assert p.fundamentals_calls == ["AAA"]
+
+
+# --- EPS from net income and the average share count (ISSUE-134) -----------------------------
+
+
+def common(*net: float) -> pd.DataFrame:
+    """Four quarters of net income to common, in millions, newest first."""
+    ends = ("2026-09-30", "2026-06-30", "2026-03-31", "2025-12-31")
+    return real(
+        {end: (value, value) for end, value in zip(ends, net, strict=True)},
+        rows=("Net Income", "Net Income Common Stockholders"),
+    )
+
+
+def summary(price, eps, pe, net, revenue, per_share, outstanding) -> dict:
+    return {
+        "currency": "USD",
+        "financialCurrency": "USD",
+        "mostRecentQuarter": epoch(2026, 9, 30),
+        "currentPrice": price,
+        "trailingEps": eps,
+        "trailingPE": pe,
+        "netIncomeToCommon": net,
+        "totalRevenue": revenue,
+        "revenuePerShare": per_share,
+        "impliedSharesOutstanding": outstanding,
+    }
+
+
+AAPL_NET = common(30711, 29789, 29578, 42097)
+AAPL_SHARES = (132175003648, 478833999872, 32.658, 14532182000)
+
+
+# Responses of 2026-12-10 and 12-11. `reported` is the diluted EPS of the same twelve months in
+# the filings (SEC XBRL): AAPL 10-K 0000320193-26-000026; MSFT 10-K 0001193125-26-323660 and
+# 10-Q 0001193125-26-436133, 17.95 - 3.72 + 4.92; JPM likewise 20.02 - 15.38 + 19.20.
+@pytest.mark.parametrize(
+    ("net", "info_value", "eps", "per", "reported"),
+    [
+        (AAPL_NET, summary(352.27, 9.05, 38.92486, *AAPL_SHARES), 9.0148, 39.0769, 8.98),
+        (AAPL_NET, summary(341.43, 8.66, 39.426098, *AAPL_SHARES), 9.0148, 37.8744, 8.98),
+        (
+            common(36629, 35766, 31778, 38458),
+            summary(441.6, 18.4, 24.0, 142630993920, 346444988416, 46.645, 7426194552),
+            19.2037,
+            22.9956,
+            19.15,
+        ),
+        (  # a bank: after preferred dividends
+            common(14936, 20752, 16148, 12690),
+            summary(303.18, 23.2, 13.068103, 64526999552, 190732992512, 70.511, 2655609509),
+            23.8543,
+            12.7097,
+            23.84,
+        ),
+    ],
+)
+def test_eps_from_net_income_on_real_responses(net, info_value, eps, per, reported):
+    """The same EPS on both days for AAPL, whose `trailingEps` went from 9.05 to 8.66."""
+    f = yfp.parse_fundamentals("AAA", info_value, None, net)
+    assert (f.eps_trailing, f.per_trailing, f.eps_source) == (eps, per, "net_income")
+    assert f.eps_trailing == pytest.approx(reported, rel=0.005)
+
+
+def test_shares_in_another_unit_or_not_all_vested_leave_the_eps_out(caplog):
+    """BRK-B's revenue per share is per class A share; TSLA's shares outstanding are 22% above
+    the average, and neither count gives the reported 0.91."""
+    brk = summary(563.55, 34.88, 16.156822, 77084000256, 395362009088, 275560.06, 2124519233)
+    tsla = summary(347.87, 0.87, 399.85056, 3220000000, 103569997824, 32.011, 3952757946)
+    with caplog.at_level(logging.WARNING, logger=yfp.__name__):
+        b = yfp.parse_fundamentals("BRK-B", brk, None, common(22112, 25667, 10106, 19199))
+        t = yfp.parse_fundamentals("TSLA", tsla, None, common(787, 1116, 477, 840))
+    for f in (b, t):
+        assert (f.eps_trailing, f.per_trailing, f.eps_source) == (None, None, "unconfirmed")
+    assert "BRK-B: EPS and PER left out" in caplog.text
+    assert "TSLA: EPS and PER left out" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("changes", "given"),
+    [
+        ({"sharesOutstanding": 1.04e9}, True),  # buybacks and issues within the year
+        ({"sharesOutstanding": 1.06e9}, False),
+        ({"sharesOutstanding": 10.0e9}, False),  # a 10-for-1 split only one count reflects
+        ({"impliedSharesOutstanding": 1.0e9, "sharesOutstanding": 0.5e9}, True),  # one class
+        ({"netIncomeToCommon": 8.07e9}, True),  # within 1% of the four quarters
+        ({"netIncomeToCommon": 8.2e9}, False),
+        ({"trailingEps": 8.7}, True),  # what a few days of price moves do
+        ({"trailingEps": 7.2}, False),  # 11%: more likely many options and convertibles
+        ({"trailingEps": -8.0}, False),
+        ({"revenuePerShare": 0.04, "totalRevenue": 40.0e6}, False),  # rounded too coarsely
+        # Nothing to calculate or check it with: not a failed check.
+        ({"revenuePerShare": ...}, None),
+        ({"revenuePerShare": 0.0}, None),
+        ({"totalRevenue": ...}, None),
+        ({"totalRevenue": 0.0}, None),
+        ({"netIncomeToCommon": ...}, None),
+        ({"sharesOutstanding": ...}, None),
+        # The summary is a quarter ahead: its net income is of other twelve months.
+        (AHEAD | {"totalRevenue": 43.0e9, "revenuePerShare": 43.0}, True),
+        (  # it says so, but that far ahead it is not believed
+            AHEAD | {"revenuePerShare": 43.0, "mostRecentQuarter": epoch(2027, 9, 30)},
+            False,
+        ),
+    ],
+)
+def test_eps_from_net_income_only_when_nothing_contradicts_it(changes, given):
+    f = parse(**changes)
+    expected = {
+        True: (8.0, 25.0, "net_income"),
+        False: (None, None, "unconfirmed"),
+        None: (None, None, None),
+    }[given]
+    assert (f.eps_trailing, f.per_trailing, f.eps_source) == expected
+
+
+def test_eps_from_net_income_of_the_fiscal_year_when_a_quarter_is_missing():
+    annual = stmt({Q_ENDS[0]: (40.0e9, 11.0e9, 8.0e9), Q_ENDS[4]: (33.0e9, 9.0e9, 6.1e9)})
+    f = parse(annual=annual, quarterly=THREE_QUARTERS)
+    assert (f.eps_trailing, f.per_trailing, f.eps_source) == (8.0, 25.0, "net_income")
+
+
+def test_statement_eps_line_wins_over_the_net_income():
+    f = parse(quarterly=with_eps([2.1, 2.0, 1.9, 1.9, 1.76]))
+    assert (f.eps_trailing, f.eps_source) == (7.9, "statement")

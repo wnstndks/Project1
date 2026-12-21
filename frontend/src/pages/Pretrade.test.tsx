@@ -815,3 +815,57 @@ describe('사기 전 확인: a first coin re-shares the targets (ISSUE-113), and
     expect(screen.getByTestId('pretrade-room')).toHaveTextContent('500,000원 · 코인 목표 비중의 허용 범위에 먼저 닿는 금액이에요')
   })
 })
+
+describe('사기 전 확인: the named groups hold what their headings count (ISSUE-128, 130)', () => {
+  const headings = () => [...moreFold().querySelectorAll('section')].filter((s) => /^(이미 기준 밖이던 것|확인하지 못한 것) \d+개$/.test(s.getAttribute('aria-label') ?? ''))
+
+  it('counts as many lines already outside as it draws, and as the server counted', () => {
+    const UNCLEAR = '손절선 아래 종목 1개는 이미 손절선을 지나 이 합계에 넣지 못했어요'
+    const unclear: PretradeResult = {
+      ...result,
+      // Over before and after with an unknown effect: the server leaves it out of `already_outside`.
+      checks: result.checks.map((c) =>
+        c.code === 'total_risk'
+          ? { ...c, status: 'over', status_before: 'over', effect: 'unknown', effect_label_ko: '확인 못 함', already_outside: false, detail_ko: UNCLEAR }
+          : c,
+      ),
+    }
+    for (const data of [result, unclear]) {
+      state.query = { data }
+      renderPage('/pretrade?symbol=AAA&amount=1000000')
+      const outside = group(`이미 기준 밖이던 것 ${data.already_outside}개`)
+      expect(rowsOf(outside)).toHaveLength(data.already_outside)
+      for (const section of headings()) {
+        expect(rowsOf(section as HTMLElement)).toHaveLength(Number(/(\d+)개$/.exec(section.getAttribute('aria-label')!)![1]))
+      }
+      if (data === unclear) {
+        expect(outside.textContent).not.toContain(UNCLEAR)
+        expect(group('확인하지 못한 것 2개')).toHaveTextContent(UNCLEAR)
+      }
+      cleanup()
+    }
+  })
+
+  it("shows the server's sentence when cash is already under its target and the buy goes past a target", () => {
+    const WHY = '현금이 이미 목표보다 적어 더 넣을 수 있는 돈을 계산하지 않아요'
+    const PAST = '코인은 지금 0.0%, 사면 28.6%로 목표 20.0%보다 많아요 · 이 매수로 목표를 지나쳐 허용 범위를 벗어나요'
+    state.query = {
+      data: {
+        ...result,
+        room_krw: null,
+        room_after_krw: null,
+        room_withheld: 'cash_under',
+        room_withheld_ko: WHY,
+        already_outside: 1,
+        checks: result.checks.map((c) =>
+          c.subject === 'crypto' && c.code === 'class_drift'
+            ? { ...c, status_before: 'ok' as const, effect: 'worse' as const, effect_label_ko: '이 매수로 목표를 지나쳐요', already_outside: false, detail_ko: PAST, value: null, limit: null }
+            : c,
+        ),
+      },
+    }
+    renderPage('/pretrade?symbol=AAA&amount=1000000')
+    expect(screen.getByTestId('pretrade-room')).toHaveTextContent(WHY)
+    expect(movedBlock()).toHaveTextContent(PAST)
+  })
+})

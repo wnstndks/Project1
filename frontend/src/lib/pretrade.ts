@@ -21,6 +21,7 @@ import type {
 } from '../api/client'
 import { windowLabel } from './coach'
 import { displaySymbol, formatDate, formatKrw, formatKrwShort, formatQty, formatUsd } from './format'
+import { classShareBasis, HOLDINGS_WITHOUT_CASH_KO, WHOLE_WITH_CASH_KO, WITHIN_HOLDINGS_KO } from './rules'
 import { standardOwner, stopOwner, type StandardState, UNKNOWN_STANDARD } from './standard'
 import { pretradeStatusWord } from './status'
 import type { TermSegment } from './terms'
@@ -336,40 +337,50 @@ export function pretradeReasonLine(p: Pick<Pretrade, 'checks' | 'status_from_buy
  * server's sentence as given. No "%포인트" here: the allowed band is in 자세히 보기.
  */
 export function pretradeReason(
-  p: Pick<Pretrade, 'checks' | 'status_from_buy' | 'classes'> & Partial<Pick<Pretrade, 'total_risk_left_out'>>,
+  p: Pick<Pretrade, 'checks' | 'status_from_buy' | 'classes'> & Partial<Pick<Pretrade, 'total_risk_left_out' | 'cash_before_krw'>>,
   std: StandardState = UNKNOWN_STANDARD,
 ): string | undefined {
   const item = pretradeReasonLine(p)
   return item ? pretradeItemSentence(item, p, std) : undefined
 }
 
-/** One line of the check in one plain sentence, each number with its own name (see `pretradeReason`). */
+/**
+ * One line of the check in one plain sentence, each number with its own name (see `pretradeReason`).
+ * With cash written down (`cash_before_krw`) each share names its whole (ISSUE-125): the symbol and
+ * coin weights count that cash, the class weights only when the answer has a cash row to compare,
+ * the stop-line total never.
+ */
 export function pretradeItemSentence(
   item: PretradeItem,
-  p: Pick<Pretrade, 'classes'> & Partial<Pick<Pretrade, 'total_risk_left_out'>>,
+  p: Pick<Pretrade, 'classes'> & Partial<Pick<Pretrade, 'total_risk_left_out' | 'cash_before_krw'>>,
   std: StandardState = UNKNOWN_STANDARD,
 ): string {
   const { value, limit } = item
   if (value === null || limit === null) return item.detail_ko
+  const withCash = (p.cash_before_krw ?? 0) > 0
+  const whole = withCash ? WHOLE_WITH_CASH_KO : '전체'
   // "내가 정한" only once the user chose a standard; before that it is the default's.
   const owner = standardOwner(std)
   if (item.code === 'position_cap') {
     const symbol = displaySymbol(item.subject ?? '')
-    return `사면 ${symbol} 비중이 전체의 ${pct1(value)}가 돼요. ${owner}한 종목 최대 비중은 ${pctG(limit)}예요.`
+    return `사면 ${symbol} 비중이 ${whole}의 ${pct1(value)}가 돼요. ${owner}한 종목 최대 비중은 ${pctG(limit)}예요.`
   }
   if (item.code === 'crypto_cap') {
-    return `사면 코인 전체가 전체의 ${pct1(value)}가 돼요. ${owner}코인 전체 최대 비중은 ${pctG(limit)}예요.`
+    return `사면 코인 전체가 ${whole}의 ${pct1(value)}가 돼요. ${owner}코인 전체 최대 비중은 ${pctG(limit)}예요.`
   }
   if (item.code === 'class_drift') {
     const label = p.classes.find((c) => c.asset_class === item.subject)?.label_ko
     if (!label) return item.detail_ko
-    return `사면 ${label}이 전체의 ${pct1(value)}가 돼요. ${owner}${label} 목표 비중은 ${pctG(limit)}예요.`
+    const cashCompared = p.classes.some((c) => c.asset_class === 'cash' && c.after_pct !== null)
+    const basis = classShareBasis(withCash, cashCompared)
+    const now = basis === 'holdings' ? `사면 ${WITHIN_HOLDINGS_KO} ${label}이` : `사면 ${label}이 ${whole}의`
+    return `${now} ${pct1(value)}가 돼요. ${owner}${label} 목표 비중은 ${pctG(limit)}예요.`
   }
   if (item.code === 'total_risk') {
     // Holdings already under their stop lines are not in the total (ISSUE-114); the server's
     // own sentence on the row starts the same way.
     const who = stopTotalSubject(p.total_risk_left_out)
-    return `${who} 손절선까지 내려가면 평가액의 ${pct1(value)}를 잃게 돼요. ${owner}한도는 ${pctG(limit)}예요.`
+    return `${who} 손절선까지 내려가면 ${withCash ? HOLDINGS_WITHOUT_CASH_KO : '평가액'}의 ${pct1(value)}를 잃게 돼요. ${owner}한도는 ${pctG(limit)}예요.`
   }
   return item.detail_ko
 }

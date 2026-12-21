@@ -40,7 +40,7 @@ import {
   type SymbolForm,
 } from '../lib/rules'
 import { useDemoMode } from '../lib/session'
-import { FINE_TUNE_TEXT as T } from '../lib/standard'
+import { CASH_FIELDS_ID, FINE_TUNE_TEXT as T } from '../lib/standard'
 import { Field } from './FormField'
 import { ErrorBox, Skeleton } from './ui'
 
@@ -65,9 +65,9 @@ export function StandardFineTune() {
 }
 
 /** A titled group inside the fold; `h3` under the page's `h2`-sized fold summary. */
-function Group({ title, note, children }: { title: string; note?: ReactNode; children: ReactNode }) {
+function Group({ id, title, note, children }: { id?: string; title: string; note?: ReactNode; children: ReactNode }) {
   return (
-    <fieldset className="space-y-3">
+    <fieldset id={id} className="space-y-3">
       <legend className="text-[16px] font-bold text-ink">{title}</legend>
       <div className="grid gap-4 sm:grid-cols-2">{children}</div>
       {note && <p className="text-[13px] leading-5 text-ink-2">{note}</p>}
@@ -472,6 +472,7 @@ function PolicyForm({ data, onSave, pending, saved, error }: {
       </Group>
 
       <Group
+        id={CASH_FIELDS_ID}
         title={T.cashGroup}
         note={
           <>

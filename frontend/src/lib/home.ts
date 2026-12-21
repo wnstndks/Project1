@@ -11,6 +11,7 @@
 import { ANALYSIS_TEXT, analysisPath } from './analysis'
 import { displaySymbol, formatDate, formatKrw, formatUsd } from './format'
 import { stopTotalSubject } from './pretrade'
+import { classShareBasis, HOLDINGS_WITHOUT_CASH_KO, WHOLE_WITH_CASH_KO, WITHIN_HOLDINGS_KO } from './rules'
 import { PICK_STANDARD, standardOwner, standardSubject, stopOwner, type StandardState, UNKNOWN_STANDARD } from './standard'
 import type { TermSegment } from './terms'
 
@@ -228,7 +229,7 @@ export function trendEntryDetail(c: AttentionCheck): string | undefined {
 /**
  * One line for each trend condition that fired, in the server's order, each with its own figures
  * (ISSUE-118: a holding "고점에서 내려옴" was shown its 60-day average). Off the recent high: the
- * server's sentence as sent, which has the high and how far below it the price is (`고점 기준:
+ * server's sentence as sent, which has the high and how far below it the price is (`최근 고점 기준:
  * 최근 60거래일 중 가장 높았던 값 $559.15보다 18.1% 내려왔어요(손절선 −15%)`), or the high alone
  * without one. Under the average: `60일 평균 가격 $95.00`. Both when both fired.
  */
@@ -254,8 +255,6 @@ export function trendEntryLines(c: AttentionCheck): string[] {
  */
 export const capDetail = (weight: number, cap: number, withCash = false) =>
   `${withCash ? `${WHOLE_WITH_CASH_KO}의` : '지금'} ${pct0(weight)} · 최대 ${pct0(cap)}`
-
-const WHOLE_WITH_CASH_KO = '현금까지 넣은 전체'
 
 /** The holdings of a row as lines, biggest first, each opening its asset page. */
 function holdingEntries(items: readonly AttentionHolding[], prefix?: (h: AttentionHolding) => string): AttentionEntry[] {
@@ -367,16 +366,18 @@ const pct0 = (v: number) => `${Math.round(v * 10) / 10}%`
 /**
  * What the figures of the diagnosis count. `leftOut` (`total_risk_left_out`): holdings under their
  * stop lines left out of the stop-line total. `withCash`: cash is written down, so a weight and the
- * coin total are shares of the holdings plus that cash.
+ * coin total are shares of the holdings plus that cash, and the stop-line total is a share of the
+ * holdings alone. `cashTarget`: the policy has a cash target, so the class weights count that cash
+ * too; without one they are shares of the holdings alone (the server's `class_basis`, ISSUE-125).
  */
-export type CoachContext = { leftOut?: number; withCash?: boolean }
+export type CoachContext = { leftOut?: number; withCash?: boolean; cashTarget?: boolean }
 
 /**
  * One line inside the row for each line past the policy (ISSUE-098): a symbol over its cap opens
  * its asset page with `지금 27% · 최대 20%`; the other lines name themselves with the server's
  * figures and open where that figure is shown (the mix or the swing of "내 돈 자세히").
  */
-function violationEntry(v: AttentionViolation, i: number, { leftOut = 0, withCash = false }: CoachContext): AttentionEntry {
+function violationEntry(v: AttentionViolation, i: number, { leftOut = 0, withCash = false, cashTarget = false }: CoachContext): AttentionEntry {
   const known = v.value !== null && v.limit !== null
   const figures = known ? capDetail(v.value!, v.limit!, withCash) : undefined
   if (v.code === 'position_over_cap' && v.subject) {
@@ -385,11 +386,13 @@ function violationEntry(v: AttentionViolation, i: number, { leftOut = 0, withCas
   const mix = { to: analysisPath('composition'), linkLabel: '구성 보기' }
   if (v.code === 'crypto_over_cap') return { key: 'crypto', name: '코인 전체', detail: figures, ...mix }
   if (v.code === 'class_drift' && v.subject && CLASS_NAMES_KO[v.subject]) {
-    const detail = known ? `지금 ${pct0(v.value!)} · 목표 ${pct0(v.limit!)}` : undefined
+    const share = { whole: '지금', with_cash: `${WHOLE_WITH_CASH_KO}의`, holdings: WITHIN_HOLDINGS_KO }[classShareBasis(withCash, cashTarget)]
+    const detail = known ? `${share} ${pct0(v.value!)} · 목표 ${pct0(v.limit!)}` : undefined
     return { key: `class-${v.subject}`, name: `${CLASS_NAMES_KO[v.subject]} 비중`, detail, ...mix }
   }
   if (v.code === 'total_risk_over_cap') {
-    const figures = known ? `잃는 몫 ${pct0(v.value!)} · 최대 ${pct0(v.limit!)}` : undefined
+    const share = withCash ? `${HOLDINGS_WITHOUT_CASH_KO}의` : '잃는 몫'
+    const figures = known ? `${share} ${pct0(v.value!)} · 최대 ${pct0(v.limit!)}` : undefined
     // Holdings already under their stop lines are not in the total (ISSUE-114).
     const detail = leftOut > 0 ? [`손절선 아래 ${leftOut}종목은 빼고`, figures].filter(Boolean).join(' · ') : figures
     return { key: 'total-risk', name: '모두 손절선까지 내려가면', detail, to: CHANGE_STANDARD.to, linkLabel: CHANGE_STANDARD.label }
@@ -440,9 +443,12 @@ export function coachAttentionItem(
   }
   if (v.code === 'class_drift' && known && v.subject && CLASS_NAMES_KO[v.subject]) {
     const label = CLASS_NAMES_KO[v.subject]
+    const basis = classShareBasis(ctx.withCash, ctx.cashTarget)
+    // "가진 종목 안에서" first: "주식이 가진 종목 안에서" would read as the stocks owning them.
+    const now = basis === 'holdings' ? `${WITHIN_HOLDINGS_KO} ${label}이` : `${label}이 ${whole}의`
     return {
       ...base,
-      sentence: [`${label}이 전체의 ${pct0(v.value!)}예요. ${standardOwner(std)}${label} 목표는 ${pct0(v.limit!)}예요.${tail}`],
+      sentence: [`${now} ${pct0(v.value!)}예요. ${standardOwner(std)}${label} 목표는 ${pct0(v.limit!)}예요.${tail}`],
     }
   }
   if (v.code === 'total_risk_over_cap' && known) {
@@ -451,7 +457,7 @@ export function coachAttentionItem(
       sentence: [
         `${stopTotalSubject(ctx.leftOut)} `,
         { term: 'stop-loss-line' },
-        `까지 내려가면 전체의 ${pct0(v.value!)}를 잃어요. ${subject}최대 ${pct0(v.limit!)}예요.${tail}`,
+        `까지 내려가면 ${ctx.withCash ? HOLDINGS_WITHOUT_CASH_KO : '전체'}의 ${pct0(v.value!)}를 잃어요. ${subject}최대 ${pct0(v.limit!)}예요.${tail}`,
       ],
     }
   }

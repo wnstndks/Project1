@@ -17,6 +17,7 @@ import type {
   CoachRiskWindow,
 } from '../api/client'
 import { formatKrw, formatKrwShort, formatQty, signed } from './format'
+import { HOLDINGS_WITHOUT_CASH_KO } from './rules'
 
 /**
  * The small print of "이번 달 돌아보기" (the coach page's before; plan N). "투자 조언이 아닙니다" is
@@ -78,7 +79,8 @@ export const POLICY_LABELS_KO: Record<PolicyFormKey, string> = {
   max_position_weight_pct: '한 종목 최대 비중 (%)',
   max_crypto_weight_pct: '코인 전체 최대 비중 (%)',
   // The server's name for this limit everywhere (before-buy check, habits): one name, one meaning.
-  max_total_risk_pct: '손절선 손실 한도 (전체의 %)',
+  // Its share is of the holdings alone, never of the written-down cash (ISSUE-125).
+  max_total_risk_pct: `손절선 손실 한도 (${HOLDINGS_WITHOUT_CASH_KO}의 %)`,
   // A gap between two weights, worded without "%포인트" (ISSUE-100): 목표 20%면 15~25%는 그대로.
   rebalance_band_pt: '목표와 벌어져도 그대로 둘 정도 (5면 목표 20%일 때 15~25%)',
   target_stock_pct: '주식 목표 비중 (%)',
@@ -287,12 +289,20 @@ export function riskWindow(d: Pick<CoachDiagnosis, 'risk'>, name: string): Coach
 
 const qtyUnit = (symbol: string) => (symbol.endsWith('-USD') ? '개' : '주')
 
+/** Reasons whose label is half a sentence ("현금은 목표 비중만큼 남겨 두고"); the others are names. */
+const CLAUSE_REASONS = new Set(['cash_kept', 'cash_target'])
+
+/** Why an amount is cut or blocked: the server's labels, the half sentences finished. */
+export function orderReasons(o: Pick<CoachOrder, 'reasons' | 'labels'>): string {
+  return o.labels.map((label, i) => (CLAUSE_REASONS.has(o.reasons[i]) ? `${label} 계산했어요` : label)).join(', ')
+}
+
 /** `줄이기 120만원 · 약 3주`, `늘리기 …`, or why it is blocked. Never "사세요/파세요". */
 export function rebalanceActionPhrase(o: CoachOrder): string {
   const verb = o.side === 'sell' ? '줄이기' : '늘리기'
-  if (o.status === 'rejected') return `${verb} 막힘 (${o.labels.join(', ') || o.reasons.join(', ') || '사유 없음'})`
+  if (o.status === 'rejected') return `${verb} 막힘 (${orderReasons(o) || o.reasons.join(', ') || '사유 없음'})`
   const qty = o.approx_qty === null ? '' : ` · 약 ${formatQty(o.approx_qty)}${qtyUnit(o.symbol)}`
-  const clipped = o.status === 'clipped' ? ` (요청 ${formatKrwShort(o.requested_krw)} 중)` : ''
+  const clipped = o.status === 'clipped' ? ` (목표까지 ${formatKrwShort(o.requested_krw)} 중)` : ''
   return `${verb} ${formatKrwShort(o.allowed_krw)}${qty}${clipped}`
 }
 
